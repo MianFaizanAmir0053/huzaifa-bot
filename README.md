@@ -6,7 +6,7 @@ Gemini writes the words. Prices, totals, sizes and stock are always rendered fro
 
 ## Workspace
 
-- `apps/web` — Next.js (Vercel): admin console, signed gateway API, agent brain, catalog import CLI
+- `apps/web` — Next.js (Vercel): the online store, admin console, signed gateway API, agent brain, catalog import CLI
 - `apps/gateway` — Fastify + `whatsapp-web.js` (Railway): WhatsApp session, per-chat queue, retries, delivery reports
 - `packages/contracts` — shared Zod contracts between gateway and brain
 - `supabase/migrations` — schema, search, RLS, handoff, orders and meaning-search (pgvector) functions
@@ -32,7 +32,34 @@ pnpm --filter @huzaifa/web dev              # http://localhost:3000/admin
 pnpm --filter @huzaifa/gateway dev          # http://localhost:3001, QR at /admin/whatsapp
 ```
 
+### Without a hosted Supabase
+
+Docker and the Supabase CLI give you the whole backend on this machine, with a demo shop (drawn product pictures, orders, visits):
+
+```powershell
+npx supabase@3.5.0 start -x realtime,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
+npx supabase@3.5.0 status -o env        # ANON_KEY and SERVICE_ROLE_KEY for the file below
+```
+
+Put these in `apps/web/.env.development.local` (it overrides `.env.local` for `next dev` only; delete it to go back): `NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:15421`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `ADMIN_EMAIL=admin@huzaifa.test`, `DEV_ADMIN_PASSWORD=<anything>`, `GATEWAY_BASE_URL=http://127.0.0.1:3001`. Then:
+
+```powershell
+pnpm --filter @huzaifa/web seed:demo            # add --reset to start over; refuses to run against a hosted project
+```
+
+## Online store
+
+The website's front (`/`) is the shop: search and filters (category, colour, size in stock, price, sale), product pages with photos, colours, sizes and size guide, a bag, checkout (cash on delivery or bank transfer), order tracking, saved items and help pages. It needs migration `202612020001_storefront.sql`; before that it can be browsed but not ordered from.
+
+- **Variants:** each product is one colour with its sizes and stock. Products with the same *colour group* link to each other as colours of one design.
+- **Prices and stock** are read from the database on every checkout and set there (`place_web_order`); the browser only says which product, size and quantity. Customers never see stock counts.
+- **Website orders** land in **Admin → Orders** beside WhatsApp ones and you get a WhatsApp alert; as before, stock is taken when you confirm. The customer gets a private page that follows the order.
+- Front-page text, payment options and social links are under **Admin → Online store**; policies and delivery charges come from **Shop info**.
+- Search uses the bot's vocabulary, so "laal kurta" finds red kurtas.
+
 ## Adding many products at once
+
+In the browser: **Admin → Import** takes a CSV or pasted product lines with photos, shows what would change, then imports (**Products → Export** gives a CSV it reads back). From a WhatsApp chat export, use the command line:
 
 The shop sends each product on WhatsApp: its photos, with one line as the first photo's caption, `K12 | 3500 | S2 M3 L1 | lawn, 3 piece` (**code** | **price** | **sizes with how many of each** | anything else). Everything else (name, category, colour, fabric, tags, description) is read from the main photo by Gemini, unless the line already says it. A short guide to send the shop owner is in `docs/catalog/client-guide.md`.
 
@@ -83,9 +110,14 @@ pnpm build
 
 ## Admin
 
-- **Products** — create/edit, images (direct-to-storage upload), sizes and stock, publish/archive, Gemini image suggestions, meaning-search index
+- **Analytics** — sales, orders, average order, visitors and conversion against the period before; sales per day by channel; best sellers, categories, cities, sizes, visit-to-order funnel, stock value; any date range, CSV export
+- **Products** — search, filter and sort; create, edit, duplicate, add another colour, delete; bulk publish, price change, feature and delete; sale price, featured, images (direct-to-storage upload), sizes and stock, Gemini image suggestions, meaning-search index; CSV export
+- **Inventory** — every size with quick stock edits, low and sold-out filters, retail value
+- **Import** — CSV or pasted lines plus photos, with a preview
+- **Customers** — everyone who has ordered, with totals; CSV export
+- **Online store** — front page, checkout, payment, contact and size guide
 - **Conversations** — who needs a person, message history, lead status, orders, private notes, Resume bot, delete customer data
-- **Orders** — new orders to confirm (takes stock), ship (optional tracking number), deliver or cancel (gives stock back), each optionally messaging the customer on WhatsApp; open carts
+- **Orders** — website and WhatsApp orders, search, CSV export and printable slips; new orders to confirm (takes stock), ship (optional tracking number), deliver or cancel (gives stock back), each optionally messaging the customer on WhatsApp; open carts
 - **WhatsApp** — QR linking, connection status, restart/unlink
 - **Shop info** — delivery, payment, returns, hours, address, order taking and delivery charges, order reminders and owner notes, tone notes and real example chats the assistant learns its voice from
 

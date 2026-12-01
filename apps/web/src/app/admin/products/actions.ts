@@ -3,8 +3,11 @@
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import type { PostgrestError } from "@supabase/supabase-js";
+import { z } from "zod";
 import { requireAdmin } from "@/auth/admin";
+import { PRODUCT_IMAGES_BUCKET, afterCatalogChange, describeDatabaseError, writeWithStoreFields } from "@/catalog/admin/catalog-data";
+import { deleteProducts } from "@/catalog/admin/product-removal";
+import { copyProduct } from "@/catalog/admin/product-copy";
 import {
   PRODUCT_IMAGE_MAX_BYTES,
   PRODUCT_IMAGE_MIME_TYPES,
@@ -15,7 +18,6 @@ import {
   productImageExtension,
   type ProductImageMimeType,
 } from "@/catalog/admin/validation";
-import { refreshSearchIndexLater } from "@/catalog/admin/search-index";
 import { refreshProductEmbeddings } from "@/catalog/embeddings";
 import { refreshProductImageEmbeddings } from "@/catalog/image-embeddings";
 import { getVisionEnvironment } from "@/config/env";
@@ -64,24 +66,9 @@ export async function rebuildSearchIndex(): Promise<ActionState> {
   }
 }
 
-const PRODUCT_IMAGES_BUCKET = "product-images";
+const refreshProduct = (productId: string) => afterCatalogChange([productId]);
 
-function describeDatabaseError(error: PostgrestError, fallback: string): string {
-  if (error.code === "23505") {
-    if (error.message.includes("variant_sku")) return "That variant SKU is already used by another size.";
-    if (error.message.includes("sku")) return "Another product already uses this SKU.";
-    return "That value is already in use.";
-  }
-  console.error(fallback, { code: error.code, message: error.message });
-  return fallback;
-}
-
-function refreshProduct(productId: string) {
-  revalidatePath("/admin/products");
-  revalidatePath(`/admin/products/${productId}`);
-  // Meaning search follows name/description/tag/photo edits (skipped when nothing it uses changed).
-  refreshSearchIndexLater(productId);
-}
+const ProductId = z.uuid();
 
 async function loadCounts(productId: string) {
   const supabase = await createSupabaseServerClient();
@@ -118,25 +105,30 @@ export async function createProduct(_previous: ActionState, formData: FormData):
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
 
   const supabase = await createSupabaseServerClient();
-  const { data, error } = await supabase
-    .from("products")
-    .insert({
-      sku: parsed.data.sku,
-      name: parsed.data.name,
-      description: parsed.data.description,
-      category: parsed.data.category,
-      color: parsed.data.color,
-      material: parsed.data.material,
-      style_tags: parsed.data.styleTags,
-      aliases: parsed.data.aliases,
-      price_pkr: parsed.data.pricePkr,
-      status: "draft",
-    })
-    .select("id")
-    .single<{ id: string }>();
+  const saved = await writeWithStoreFields(parsed.data, (storeColumns) =>
+    supabase
+      .from("products")
+      .insert({
+        sku: parsed.data.sku,
+        name: parsed.data.name,
+        description: parsed.data.description,
+        category: parsed.data.category,
+        color: parsed.data.color,
+        material: parsed.data.material,
+        style_tags: parsed.data.styleTags,
+        aliases: parsed.data.aliases,
+        price_pkr: parsed.data.pricePkr,
+        status: "draft",
+        ...storeColumns,
+      })
+      .select("id")
+      .single<{ id: string }>(),
+  );
+  if (!saved.ok) return { error: saved.error };
+  const { data, error } = saved.result;
   if (error) return { error: describeDatabaseError(error, "Could not create the product.") };
 
-  revalidatePath("/admin/products");
+  refreshProduct(data.id);
   redirect(`/admin/products/${data.id}`);
 }
 
@@ -153,20 +145,25 @@ export async function updateProduct(productId: string, _previous: ActionState, f
   }
 
   const supabase = await createSupabaseServerClient();
-  const { error } = await supabase
-    .from("products")
-    .update({
-      sku: parsed.data.sku,
-      name: parsed.data.name,
-      description: parsed.data.description,
-      category: parsed.data.category,
-      color: parsed.data.color,
-      material: parsed.data.material,
-      style_tags: parsed.data.styleTags,
-      aliases: parsed.data.aliases,
-      price_pkr: parsed.data.pricePkr,
-    })
-    .eq("id", productId);
+  const saved = await writeWithStoreFields(parsed.data, (storeColumns) =>
+    supabase
+      .from("products")
+      .update({
+        sku: parsed.data.sku,
+        name: parsed.data.name,
+        description: parsed.data.description,
+        category: parsed.data.category,
+        color: parsed.data.color,
+        material: parsed.data.material,
+        style_tags: parsed.data.styleTags,
+        aliases: parsed.data.aliases,
+        price_pkr: parsed.data.pricePkr,
+        ...storeColumns,
+      })
+      .eq("id", productId),
+  );
+  if (!saved.ok) return { error: saved.error };
+  const { error } = saved.result;
   if (error) return { error: describeDatabaseError(error, "Could not save the product.") };
 
   refreshProduct(productId);
@@ -236,8 +233,37 @@ export async function setProductStatus(
   if (error) return { error: describeDatabaseError(error, "Could not change status.") };
 
   refreshProduct(productId);
-  const labels = { active: "Published. The bot can now offer this product.", draft: "Moved to draft. Hidden from the bot.", archived: "Archived. Hidden from the bot." };
+  const labels = {
+    active: "Published. The store shows it and the bot can offer it.",
+    draft: "Moved to draft. Hidden from the store and the bot.",
+    archived: "Archived. Hidden from the store and the bot.",
+  };
   return { message: labels[status] };
+}
+
+// A copy to edit, as a draft with no photos and no stock. "color": the same design in another colour, so both get one
+// colour group and the copy's colour is left for the owner to fill in.
+export async function duplicateProduct(productId: string, mode: "copy" | "color"): Promise<ActionState> {
+  await requireAdmin();
+  if (!ProductId.safeParse(productId).success || !z.enum(["copy", "color"]).safeParse(mode).success) return { error: "Product not found." };
+  const copy = await copyProduct(productId, mode);
+  if (!copy.ok) return { error: copy.error };
+  afterCatalogChange([productId, copy.id]);
+  redirect(`/admin/products/${copy.id}`);
+}
+
+// Typing the SKU confirms it: this can't be undone (archiving can).
+export async function deleteProduct(productId: string, _previous: ActionState, formData: FormData): Promise<ActionState> {
+  await requireAdmin();
+  if (!ProductId.safeParse(productId).success) return { error: "Product not found." };
+  const current = await loadCounts(productId);
+  if (!current) return { error: "Product not found." };
+  if (String(formData.get("confirm") ?? "").trim().toUpperCase() !== current.candidate.sku.toUpperCase()) return { error: `Type ${current.candidate.sku} to confirm.` };
+
+  const result = await deleteProducts([productId]);
+  if (result.error) return { error: result.error };
+  afterCatalogChange([]);
+  redirect("/admin/products");
 }
 
 export type ImageUploadGrant = { ok: true; objectPath: string; signedUrl: string } | { ok: false; error: string };

@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { requireAdmin } from "@/auth/admin";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { ShopSettingsSchema } from "@/shop/settings";
-import { saveShopSettings } from "@/shop/settings-store";
+import { loadShopSettings, saveShopSettings } from "@/shop/settings-store";
 import type { ActionState } from "../products/actions";
 
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
@@ -19,7 +19,16 @@ function optionalAmount(value: string): number | null {
 export async function saveShopSettingsAction(_previous: ActionState, formData: FormData): Promise<ActionState> {
   await requireAdmin();
   const field = (name: string) => String(formData.get(name) ?? "");
+  let storefront;
+  try {
+    // Edited on its own page; saving this form must not reset it.
+    storefront = (await loadShopSettings(createSupabaseServiceClient(), { fresh: true })).storefront;
+  } catch (error) {
+    console.error("Loading shop settings failed", error);
+    return { error: "Could not save. Try again." };
+  }
   const parsed = ShopSettingsSchema.safeParse({
+    storefront,
     shopName: field("shopName"),
     botName: field("botName"),
     about: field("about"),

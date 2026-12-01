@@ -2,10 +2,13 @@ import "server-only";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { productImagePublicUrl } from "@/lib/supabase/service";
 import { readStoredSuggestion, type StoredSuggestion } from "../image-suggestions";
+import { readAllProducts, readStoreFields, readWithStoreColumns, type StoreColumns } from "./catalog-data";
+import type { InventoryRow } from "./inventory";
+import type { CsvProduct } from "./product-csv";
+import { LOW_STOCK, categoriesOf, filterProducts, paginate, sortProducts, type AdminProductSummary, type ListParams, type Page, type ProductStatus } from "./product-list";
 import { compareSizes } from "./validation";
 
-export type ProductStatus = "draft" | "active" | "archived";
-export const PRODUCT_STATUSES: ProductStatus[] = ["draft", "active", "archived"];
+export { PRODUCT_STATUSES, type AdminProductSummary, type ProductStatus } from "./product-list";
 
 export type AdminProductImage = {
   id: string;
@@ -16,19 +19,6 @@ export type AdminProductImage = {
   suggestion: StoredSuggestion | null;
 };
 export type AdminProductVariant = { id: string; sizeLabel: string; normalizedSize: string; stockQty: number; variantSku: string | null };
-
-export type AdminProductSummary = {
-  id: string;
-  sku: string;
-  name: string;
-  category: string;
-  pricePkr: number;
-  status: ProductStatus;
-  updatedAt: string;
-  thumbnailUrl: string | null;
-  sizeCount: number;
-  sizesInStock: number;
-};
 
 export type AdminProduct = {
   id: string;
@@ -41,13 +31,17 @@ export type AdminProduct = {
   styleTags: string[];
   aliases: string[];
   pricePkr: number;
+  compareAtPricePkr: number | null;
+  featured: boolean;
+  styleGroup: string | null;
   status: ProductStatus;
   updatedAt: string;
+  totalStock: number;
   images: AdminProductImage[];
   variants: AdminProductVariant[];
 };
 
-type ProductRow = {
+type ProductRow = StoreColumns & {
   id: string;
   sku: string;
   name: string;
@@ -80,38 +74,62 @@ function sortImages(images: ProductRow["product_images"]): AdminProductImage[] {
     }));
 }
 
-// PostgREST `or` filters are comma/paren delimited; strip those so user text can't alter the filter.
-function searchTerm(query: string): string {
-  return query.replace(/[,()*%\\]/g, " ").trim().slice(0, 80);
+const sumStock = (variants: readonly { stock_qty: number }[]) => variants.reduce((sum, variant) => sum + variant.stock_qty, 0);
+
+type SummaryRow = Pick<ProductRow, "id" | "sku" | "name" | "category" | "color" | "price_pkr" | "status" | "updated_at"> & {
+  created_at: string;
+  product_variants: { stock_qty: number }[];
+};
+
+// One page of products matching the filters, and every category there is. Photos are only read for that page.
+export async function listAdminProducts(params: ListParams): Promise<{ page: Page<AdminProductSummary>; categories: string[]; totalProducts: number }> {
+  const rows = await readAllProducts<SummaryRow>("id, sku, name, category, color, price_pkr, status, created_at, updated_at, product_variants(stock_qty)");
+  const products = rows.map(
+    (row): AdminProductSummary => ({
+      id: row.id,
+      sku: row.sku,
+      name: row.name,
+      category: row.category,
+      color: row.color,
+      pricePkr: row.price_pkr,
+      ...readStoreFields(row),
+      status: row.status,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      thumbnailUrl: null,
+      sizeCount: row.product_variants.length,
+      sizesInStock: row.product_variants.filter((variant) => variant.stock_qty > 0).length,
+      totalStock: sumStock(row.product_variants),
+      lowStock: row.product_variants.some((variant) => variant.stock_qty <= LOW_STOCK),
+    }),
+  );
+  const page = paginate(sortProducts(filterProducts(products, params), params.sort), params.page);
+  const thumbnails = await loadThumbnails(page.items.map((product) => product.id));
+  return {
+    page: { ...page, items: page.items.map((product) => ({ ...product, thumbnailUrl: thumbnails.get(product.id) ?? null })) },
+    categories: categoriesOf(products),
+    totalProducts: products.length,
+  };
 }
 
-export async function listAdminProducts(filters: { query?: string; status?: ProductStatus }): Promise<AdminProductSummary[]> {
+async function loadThumbnails(productIds: string[]): Promise<Map<string, string>> {
+  if (!productIds.length) return new Map();
   const supabase = await createSupabaseServerClient();
-  let request = supabase.from("products").select(productSelect).order("updated_at", { ascending: false }).limit(200);
-  if (filters.status) request = request.eq("status", filters.status);
-  const term = searchTerm(filters.query ?? "");
-  if (term) request = request.or(`name.ilike.*${term}*,sku.ilike.*${term}*,category.ilike.*${term}*`);
-
-  const { data, error } = await request.returns<ProductRow[]>();
-  if (error) throw new Error(`Could not load products: ${error.message}`);
-
-  return data.map((row) => ({
-    id: row.id,
-    sku: row.sku,
-    name: row.name,
-    category: row.category,
-    pricePkr: row.price_pkr,
-    status: row.status,
-    updatedAt: row.updated_at,
-    thumbnailUrl: sortImages(row.product_images)[0]?.url ?? null,
-    sizeCount: row.product_variants.length,
-    sizesInStock: row.product_variants.filter((variant) => variant.stock_qty > 0).length,
-  }));
+  const { data, error } = await supabase
+    .from("products")
+    .select("id, product_images(storage_path)")
+    .in("id", productIds)
+    .order("sort_order", { referencedTable: "product_images" })
+    .order("id", { referencedTable: "product_images" })
+    .limit(1, { referencedTable: "product_images" })
+    .returns<{ id: string; product_images: { storage_path: string }[] }[]>();
+  if (error) throw new Error(`Could not load product photos: ${error.message}`);
+  return new Map(data.flatMap((row) => (row.product_images[0] ? [[row.id, productImagePublicUrl(row.product_images[0].storage_path)] as const] : [])));
 }
 
 export async function getAdminProduct(productId: string): Promise<AdminProduct | null> {
   const supabase = await createSupabaseServerClient();
-  const { data, error } = await supabase.from("products").select(productSelect).eq("id", productId).maybeSingle<ProductRow>();
+  const { data, error } = await readWithStoreColumns(productSelect, (columns) => supabase.from("products").select(columns).eq("id", productId).maybeSingle<ProductRow>());
   if (error) {
     if (error.code === "22P02") return null; // not a UUID
     throw new Error(`Could not load product: ${error.message}`);
@@ -129,8 +147,10 @@ export async function getAdminProduct(productId: string): Promise<AdminProduct |
     styleTags: data.style_tags,
     aliases: data.aliases,
     pricePkr: data.price_pkr,
+    ...readStoreFields(data),
     status: data.status,
     updatedAt: data.updated_at,
+    totalStock: sumStock(data.product_variants),
     images: sortImages(data.product_images),
     variants: [...data.product_variants]
       .sort((a, b) => compareSizes(a.normalized_size, b.normalized_size))
@@ -142,4 +162,56 @@ export async function getAdminProduct(productId: string): Promise<AdminProduct |
         variantSku: variant.variant_sku,
       })),
   };
+}
+
+// Every product with its sizes, for the CSV export.
+export async function listProductsForExport(): Promise<CsvProduct[]> {
+  type Row = Omit<ProductRow, "updated_at" | "product_images" | "product_variants"> & { product_variants: Omit<ProductRow["product_variants"][number], "id">[] };
+  const rows = await readAllProducts<Row>(
+    "id, sku, name, description, category, color, material, style_tags, aliases, price_pkr, status, product_variants(size_label, normalized_size, stock_qty, variant_sku)",
+  );
+  return rows
+    .map((row) => ({
+      sku: row.sku,
+      name: row.name,
+      description: row.description,
+      category: row.category,
+      color: row.color,
+      material: row.material,
+      styleTags: row.style_tags,
+      aliases: row.aliases,
+      pricePkr: row.price_pkr,
+      ...readStoreFields(row),
+      status: row.status,
+      variants: row.product_variants.map((variant) => ({
+        sizeLabel: variant.size_label,
+        normalizedSize: variant.normalized_size,
+        stockQty: variant.stock_qty,
+        variantSku: variant.variant_sku,
+      })),
+    }))
+    .sort((a, b) => a.sku.localeCompare(b.sku, "en", { numeric: true }));
+}
+
+// Every size of every product that isn't archived, by product code.
+export async function listInventory(): Promise<InventoryRow[]> {
+  type Row = { id: string; sku: string; name: string; color: string | null; price_pkr: number; status: "draft" | "active"; product_variants: { id: string; size_label: string; normalized_size: string; stock_qty: number }[] };
+  const rows = await readAllProducts<Row>("id, sku, name, color, price_pkr, status, product_variants(id, size_label, normalized_size, stock_qty)", { column: "status", in: ["draft", "active"] });
+  return rows
+    .sort((a, b) => a.sku.localeCompare(b.sku, "en", { numeric: true }))
+    .flatMap((row) =>
+      [...row.product_variants]
+        .sort((a, b) => compareSizes(a.normalized_size, b.normalized_size))
+        .map((variant) => ({
+          variantId: variant.id,
+          productId: row.id,
+          name: row.name,
+          sku: row.sku,
+          color: row.color,
+          status: row.status,
+          sizeLabel: variant.size_label,
+          pricePkr: row.price_pkr,
+          stockQty: variant.stock_qty,
+        })),
+    );
 }

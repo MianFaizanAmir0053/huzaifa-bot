@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { requireAdmin } from "@/auth/admin";
+import "../../catalog.css";
 import { createProduct } from "../actions";
 import { ProductForm } from "../_components/product-form";
 

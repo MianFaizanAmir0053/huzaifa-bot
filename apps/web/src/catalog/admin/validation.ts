@@ -23,7 +23,10 @@ const tagList = z
     return [...seen].slice(0, 30);
   });
 
-export const ProductFormSchema = z.object({
+// A ticked box ("on") in the form, or a word in a sheet's "featured" column.
+export const isYes = (value: string) => /^(?:on|yes|y|true|1|haan|featured)$/i.test(value.trim());
+
+const PRODUCT_FIELDS = z.object({
   sku: z
     .string()
     .trim()
@@ -43,10 +46,30 @@ export const ProductFormSchema = z.object({
     .trim()
     .regex(/^\d{1,9}$/, "Price must be a whole number of rupees.")
     .transform(Number),
+  // Price before the discount; the store strikes it through.
+  compareAtPricePkr: z
+    .string()
+    .trim()
+    .regex(/^\d{0,9}$/, "Was price must be a whole number of rupees.")
+    .transform((value) => (value ? Number(value) : null)),
+  featured: z.string().transform(isYes),
+  // Compared exactly by the store, so "k12" and "K12" must be saved as one code.
+  styleGroup: z
+    .string()
+    .trim()
+    .max(64, "Colour group can be at most 64 characters.")
+    .transform((value) => value.replace(/\s+/g, " ").toUpperCase() || null),
+});
+
+export const ProductFormSchema = PRODUCT_FIELDS.refine((product) => product.compareAtPricePkr === null || product.compareAtPricePkr > product.pricePkr, {
+  path: ["compareAtPricePkr"],
+  message: "Was price must be higher than the price. Leave it empty if there's no discount.",
 });
 export type ProductFormValues = z.output<typeof ProductFormSchema>;
 
-export type ProductFieldInput = Record<"sku" | "name" | "description" | "category" | "color" | "material" | "styleTags" | "aliases" | "pricePkr", string | undefined>;
+export type ProductFieldInput = Record<"sku" | "name" | "description" | "category" | "color" | "material" | "styleTags" | "aliases" | "pricePkr", string | undefined> &
+  // Newer than the import sheets, which may not have them.
+  Partial<Record<"compareAtPricePkr" | "featured" | "styleGroup", string>>;
 
 export function parseProductFields(input: ProductFieldInput) {
   const field = (name: keyof ProductFieldInput) => input[name] ?? "";
@@ -60,6 +83,9 @@ export function parseProductFields(input: ProductFieldInput) {
     styleTags: field("styleTags"),
     aliases: field("aliases"),
     pricePkr: field("pricePkr").replace(/[,\s]/g, ""),
+    compareAtPricePkr: field("compareAtPricePkr").replace(/[,\s]/g, ""),
+    featured: field("featured"),
+    styleGroup: field("styleGroup"),
   });
 }
 
@@ -75,6 +101,9 @@ export function parseProductForm(formData: FormData) {
     styleTags: field("styleTags"),
     aliases: field("aliases"),
     pricePkr: field("pricePkr"),
+    compareAtPricePkr: field("compareAtPricePkr"),
+    featured: field("featured"),
+    styleGroup: field("styleGroup"),
   });
 }
 

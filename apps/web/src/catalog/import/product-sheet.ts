@@ -6,7 +6,7 @@ import { imageMimeFromPath, parseCsv, type ManifestImage } from "./manifest";
 // Column names are forgiving ("Price (Rs)", "Colour", "Fabric", "Qeemat"…) and unknown columns are ignored, so a
 // sheet the owner made himself usually works as it is. Photos are matched to rows by code (see matchPhotos).
 
-export type SheetField = "sku" | "name" | "category" | "price_pkr" | "description" | "color" | "material" | "style_tags" | "aliases" | "sizes" | "images";
+export type SheetField = "sku" | "name" | "category" | "price_pkr" | "description" | "color" | "material" | "style_tags" | "aliases" | "sizes" | "images" | "was_price" | "featured" | "style_group";
 
 // Header text (lowercase, letters and digits only) → field.
 const HEADER_ALIASES: Record<SheetField, string[]> = {
@@ -21,6 +21,9 @@ const HEADER_ALIASES: Record<SheetField, string[]> = {
   aliases: ["aliases", "othernames", "alsocalled", "keywords"],
   sizes: ["sizes", "size", "stock", "sizesstock", "sizestock", "sizesandstock", "quantity", "qty"],
   images: ["images", "image", "photos", "photo", "pictures"],
+  was_price: ["wasprice", "waspricepkr", "oldprice", "compareatprice", "compareatpricepkr"],
+  featured: ["featured"],
+  style_group: ["colourgroup", "colorgroup", "stylegroup"],
 };
 
 export type SheetRow = {
@@ -32,14 +35,26 @@ export type SheetRow = {
   variants: VariantInput[];
   // Photos named in an images column (paths relative to the sheet); empty means "find them by code".
   images: ManifestImage[];
+  // The store columns, as written; only there when one of them is filled in. Used by the admin's import page.
+  store?: { wasPrice: string; featured: string; styleGroup: string };
 };
 
 export type SheetRowResult = { ok: true; row: SheetRow } | { ok: false; line: number; sku: string; error: string };
 
 const headerKey = (header: string) => header.toLowerCase().replace(/[^a-z0-9]/g, "");
 
+// Commas, or the semicolons Excel saves in some languages, or the tabs of cells copied out of a spreadsheet.
+function sheetDelimiter(text: string): "," | ";" | "\t" {
+  const header = text.slice(0, text.search(/[\r\n]|$/)).replace(/"[^"]*"/g, "");
+  const count = (char: string) => header.split(char).length;
+  return count("\t") > count(",") ? "\t" : count(";") > count(",") ? ";" : ",";
+}
+
+// The products export puts a ' in front of a cell that a spreadsheet would run as a formula; it isn't part of the text.
+const withoutFormulaGuard = (cell: string) => (/^'[\s']*[=+\-@]/.test(cell) ? cell.slice(1) : cell);
+
 export function parseProductSheet(text: string): { rows: SheetRowResult[]; ignoredColumns: string[] } {
-  const [headerCells, ...dataRows] = parseCsv(text);
+  const [headerCells, ...dataRows] = parseCsv(text, sheetDelimiter(text.trimStart()));
   if (!headerCells) throw new Error("The sheet is empty.");
   const columns = headerCells.map((cell) => {
     const key = headerKey(cell);
@@ -56,7 +71,7 @@ export function parseProductSheet(text: string): { rows: SheetRowResult[]; ignor
       // The first matching column wins, so an extra "Price (sale)" can't overwrite "Price".
       (field) => {
         const position = columns.indexOf(field);
-        return position === -1 ? "" : (cells[position] ?? "").trim();
+        return position === -1 ? "" : withoutFormulaGuard((cells[position] ?? "").trim());
       },
       seen,
     ),
@@ -116,6 +131,8 @@ function parseRow(line: number, cell: (field: SheetField) => string, seen: Map<s
   }
   if (images.length > 10) return { ok: false, line, sku, error: "images: at most 10 per product" };
 
+  const store = { wasPrice: cell("was_price"), featured: cell("featured"), styleGroup: cell("style_group") };
+
   return {
     ok: true,
     row: {
@@ -133,6 +150,7 @@ function parseRow(line: number, cell: (field: SheetField) => string, seen: Map<s
       },
       variants: variants.variants,
       images,
+      ...(Object.values(store).some(Boolean) ? { store } : {}),
     },
   };
 }

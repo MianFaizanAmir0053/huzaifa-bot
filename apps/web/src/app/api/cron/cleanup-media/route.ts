@@ -8,6 +8,7 @@ export const runtime = "nodejs";
 // Customer photos are private and kept 30 days. Message rows stay (for history and stats); only the file goes.
 const RETENTION_DAYS = 30;
 const BATCH = 200;
+const EVENT_RETENTION_DAYS = 740;
 const PHOTO_REMOVED = "[photo removed after 30 days]";
 
 function authorized(request: Request): boolean {
@@ -58,6 +59,9 @@ export async function GET(request: Request): Promise<Response> {
   if (stale && supportChatId) {
     for (const alert of stale.ownerAlerts.slice(0, 5)) await sendGatewayMessage(supportChatId, `(sent again) ${alert}`);
   }
+
+  // Store visit counts are kept a little over a year, for the admin's yearly comparison. Absent before its migration.
+  await client.from("store_events").delete().lt("created_at", new Date(Date.now() - EVENT_RETENTION_DAYS * 24 * 60 * 60 * 1_000).toISOString());
 
   return Response.json({ removed, cutoff, staleMarkedFailed: stale?.failed ?? null });
 }

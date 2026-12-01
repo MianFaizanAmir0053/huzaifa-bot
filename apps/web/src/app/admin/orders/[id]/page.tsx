@@ -5,10 +5,12 @@ import { AutoRefresh } from "../../_components/auto-refresh";
 import { NoteForm } from "../../conversations/note-form";
 import { cancelOrder, confirmOrder, markDelivered, markShipped, saveOrderNote } from "../actions";
 import { OrderActionForm } from "../order-action-form";
+import { PrintButton } from "./print-button";
 import { formatPrice } from "@/agent/compose";
 import { requireAdmin } from "@/auth/admin";
 import { formatPhone } from "@/orders/cart";
-import { ORDER_STATUS_LABELS, getOrder } from "@/orders/admin-queries";
+import { PAYMENT_LABELS } from "@/storefront/checkout";
+import { ORDER_CHANNEL_LABELS, ORDER_STATUS_LABELS, getOrder } from "@/orders/admin-queries";
 
 function formatTime(iso: string | null): string {
   return iso ? new Date(iso).toLocaleString("en-PK", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "—";
@@ -36,9 +38,17 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
           Order #{order.number} <span className={`status-badge order-${order.status}`}>{ORDER_STATUS_LABELS[order.status]}</span>
         </h1>
         <div className="button-row">
-          <Link className="button-link secondary-link" href={`/admin/conversations/${order.conversationId}`}>
-            <MessageSquare size={16} /> Chat
-          </Link>
+          {order.conversationId ? (
+            <Link className="button-link secondary-link" href={`/admin/conversations/${order.conversationId}`}>
+              <MessageSquare size={16} /> Chat
+            </Link>
+          ) : null}
+          {order.accessToken && order.status !== "draft" ? (
+            <Link className="button-link secondary-link" href={`/order/${order.accessToken}`} target="_blank">
+              Customer&apos;s page
+            </Link>
+          ) : null}
+          <PrintButton />
           {order.whatsappPhone ? (
             <a className="button-link" href={`https://wa.me/${order.whatsappPhone}`} target="_blank" rel="noopener noreferrer">
               <ExternalLink size={16} /> Open in WhatsApp
@@ -107,6 +117,20 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
             <dd>{order.address ?? "—"}</dd>
             <dt>City</dt>
             <dd>{order.city ?? "—"}</dd>
+            {order.email ? (
+              <>
+                <dt>Email</dt>
+                <dd><a href={`mailto:${order.email}`}>{order.email}</a></dd>
+              </>
+            ) : null}
+            <dt>Came from</dt>
+            <dd>{ORDER_CHANNEL_LABELS[order.channel]}</dd>
+            {order.payment ? (
+              <>
+                <dt>Payment</dt>
+                <dd>{PAYMENT_LABELS[order.payment]}</dd>
+              </>
+            ) : null}
             <dt>Customer note</dt>
             <dd>{order.note ?? "—"}</dd>
             {order.cancelReason ? (

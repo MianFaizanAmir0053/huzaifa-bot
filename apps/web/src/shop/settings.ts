@@ -2,6 +2,36 @@ import { z } from "zod";
 
 const text = (max: number) => z.string().trim().max(max).default("");
 
+const webAddress = z
+  .string()
+  .trim()
+  .max(300)
+  .refine((value) => value === "" || /^https:\/\/[^\s]+$/.test(value), "Use a full https:// address.")
+  .default("");
+
+export const StorefrontSettingsSchema = z.object({
+  // Off: the store can be browsed, but checkout sends customers to WhatsApp instead.
+  checkoutEnabled: z.boolean().default(true),
+  announcement: text(160),
+  heroTitle: text(80),
+  heroText: text(240),
+  // Digits with country code (923001234567); empty hides the WhatsApp buttons.
+  whatsappNumber: z
+    .string()
+    .trim()
+    .refine((value) => value === "" || /^[1-9]\d{9,14}$/.test(value), "Use digits with the country code, like 923001234567.")
+    .default(""),
+  email: text(200),
+  instagramUrl: webAddress,
+  facebookUrl: webAddress,
+  tiktokUrl: webAddress,
+  codEnabled: z.boolean().default(true),
+  // Shown after ordering to customers who chose bank transfer; empty hides that option.
+  bankDetails: text(800),
+  sizeGuide: text(2000),
+});
+export type StorefrontSettings = z.infer<typeof StorefrontSettingsSchema>;
+
 // Everything the bot may say about the shop itself. Owner-edited in /admin/shop; empty means "unknown",
 // and the bot then promises that a team member will confirm instead of guessing.
 export const ShopSettingsSchema = z.object({
@@ -32,6 +62,8 @@ export const ShopSettingsSchema = z.object({
   cartReminderMinutes: z.number().int().min(15).max(24 * 60).nullable().default(60),
   // WhatsApp notes to the owner about carts that went quiet and placed orders still waiting for confirmation.
   ownerFollowUps: z.boolean().default(true),
+  // The online store (edited in /admin/storefront). The policies above (delivery, payment, returns) show there too.
+  storefront: StorefrontSettingsSchema.default(() => StorefrontSettingsSchema.parse({})),
 });
 export type ShopSettings = z.infer<typeof ShopSettingsSchema>;
 

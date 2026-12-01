@@ -1,11 +1,16 @@
-import { LogOut } from "lucide-react";
-import { NavLink } from "./_components/nav-link";
+import { ExternalLink, LogOut } from "lucide-react";
+import type { Metadata } from "next";
+import Link from "next/link";
+import { AdminNav } from "./_components/admin-nav";
 import { requireAdmin } from "@/auth/admin";
 import { countNeedingHuman } from "@/conversations/admin-queries";
 import { countNewOrders } from "@/orders/admin-queries";
 import { signOut } from "../login/actions";
+import "./admin.css";
 
 export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = { title: { default: "Admin", template: "%s · Admin" }, robots: { index: false, follow: false } };
 
 export default async function AdminLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   const admin = await requireAdmin();
@@ -13,30 +18,20 @@ export default async function AdminLayout({ children }: Readonly<{ children: Rea
 
   return (
     <div className="admin-shell">
-      <header className="admin-header">
-        <nav className="admin-nav" aria-label="Admin">
-          <strong>Huzaifa Commerce Desk</strong>
-          <NavLink href="/admin">Today</NavLink>
-          <NavLink href="/admin/products">Products</NavLink>
-          <NavLink href="/admin/conversations">
-            Conversations
-            {waiting ? <span className="nav-count" aria-label={`${waiting} waiting for a person`}>{waiting}</span> : null}
-          </NavLink>
-          <NavLink href="/admin/orders">
-            Orders
-            {newOrders ? <span className="nav-count" aria-label={`${newOrders} new orders to confirm`}>{newOrders}</span> : null}
-          </NavLink>
-          <NavLink href="/admin/shop">Shop info</NavLink>
-          <NavLink href="/admin/whatsapp">WhatsApp</NavLink>
-        </nav>
+      <header className="admin-side">
+        <div className="admin-brand">
+          <Link href="/admin"><span className="brand-mark" aria-hidden="true">H</span>Huzaifa Commerce Desk</Link>
+        </div>
+        <AdminNav waiting={waiting} newOrders={newOrders} />
         <div className="admin-user">
-          <span>{admin.email}</span>
+          <Link href="/" target="_blank"><ExternalLink size={15} aria-hidden="true" /> View store</Link>
           <form action={signOut}>
-            <button type="submit" aria-label="Sign out"><LogOut size={16} /> Sign out</button>
+            <button type="submit"><LogOut size={15} aria-hidden="true" /> Sign out</button>
           </form>
+          <span title={admin.email}>{admin.email}</span>
         </div>
       </header>
-      {children}
+      <div className="admin-body">{children}</div>
     </div>
   );
 }

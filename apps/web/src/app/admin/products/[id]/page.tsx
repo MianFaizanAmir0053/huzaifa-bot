@@ -1,12 +1,15 @@
-import { ArrowDown, ArrowUp, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, ExternalLink, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireAdmin } from "@/auth/admin";
 import { getAdminProduct } from "@/catalog/admin/queries";
 import { getPublishBlockers } from "@/catalog/admin/validation";
 import { getVisionEnvironment } from "@/config/env";
-import { deleteProductImage, moveProductImage, saveVariants, setProductStatus, updateProduct } from "../actions";
+import { productHref } from "@/storefront/types";
+import "../../catalog.css";
+import { deleteProduct, deleteProductImage, duplicateProduct, moveProductImage, saveVariants, setProductStatus, updateProduct } from "../actions";
 import { ActionButton } from "../_components/action-button";
+import { DeletePanel } from "../_components/delete-panel";
 import { ImageUploader } from "../_components/image-uploader";
 import { ProductForm } from "../_components/product-form";
 import { SuggestionsPanel } from "../_components/suggestions-panel";
@@ -32,7 +35,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
       <section className="panel status-panel" aria-labelledby="status-heading">
         <h2 id="status-heading">Visibility</h2>
         {product.status === "active" ? (
-          <p className="muted">Live. The bot can offer this product to customers.</p>
+          <p className="muted">Live. It&apos;s in the store and the bot can offer it to customers.</p>
         ) : blockers.length ? (
           <ul className="blocker-list">{blockers.map((blocker) => <li key={blocker}>{blocker}</li>)}</ul>
         ) : (
@@ -49,9 +52,14 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
               action={setProductStatus.bind(null, product.id, "archived")}
               label="Archive"
               variant="danger"
-              confirmText="Archive this product? The bot will stop offering it. You can restore it later."
+              confirmText="Archive this product? It leaves the store and the bot stops offering it. You can restore it later."
             />
           ) : null}
+          {product.status === "active" ? (
+            <a className="button-link secondary-link" href={productHref(product.sku)} target="_blank" rel="noopener"><ExternalLink size={15} aria-hidden="true" /> View in store</a>
+          ) : null}
+          <ActionButton action={duplicateProduct.bind(null, product.id, "copy")} label="Duplicate" pendingLabel="Copying…" variant="secondary" />
+          <ActionButton action={duplicateProduct.bind(null, product.id, "color")} label="Add another colour" pendingLabel="Copying…" variant="secondary" />
         </div>
       </section>
 
@@ -92,6 +100,8 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
         {/* Remount on change so uncontrolled inputs never hold stale values (e.g. after AI fill). */}
         <ProductForm key={product.updatedAt} action={updateProduct.bind(null, product.id)} defaults={product} submitLabel="Save details" />
       </section>
+
+      <DeletePanel sku={product.sku} archived={product.status === "archived"} action={deleteProduct.bind(null, product.id)} />
     </main>
   );
 }

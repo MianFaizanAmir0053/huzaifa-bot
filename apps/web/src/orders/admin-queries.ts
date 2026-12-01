@@ -12,6 +12,7 @@ export const ORDER_TABS = {
   done: { label: "Delivered", statuses: ["delivered"] },
   cancelled: { label: "Cancelled", statuses: ["cancelled"] },
   carts: { label: "Open carts", statuses: ["draft"] },
+  all: { label: "All", statuses: ["placed", "confirmed", "shipped", "delivered", "cancelled"] },
 } as const satisfies Record<string, { label: string; statuses: readonly OrderStatus[] }>;
 export type OrderTab = keyof typeof ORDER_TABS;
 
@@ -27,10 +28,15 @@ export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
 type ContactRow = { whatsapp_chat_id: string; display_name: string | null; customer_name: string | null; preferred_language: string | null; phone_number?: string | null };
 type ItemRow = { id: string; product_id: string | null; product_name: string; sku: string; size_label: string; quantity: number; unit_price_pkr: number; line_number: number };
 
+export type OrderChannel = "whatsapp" | "web";
+export const ORDER_CHANNEL_LABELS: Record<OrderChannel, string> = { whatsapp: "WhatsApp", web: "Online store" };
+export const ORDERS_PER_PAGE = 50;
+
 export type OrderSummary = {
   id: string;
   number: number;
   status: OrderStatus;
+  channel: OrderChannel;
   customer: string;
   city: string | null;
   itemsLabel: string;
@@ -43,13 +49,18 @@ export type OrderSummary = {
 };
 
 export type OrderDetail = OrderSummary & {
-  conversationId: string;
+  // Null for website orders: they have no chat.
+  conversationId: string | null;
+  // Where order updates go; for a website order the customer's own number.
   chatId: string;
   language: "en" | "ur" | "roman_ur";
   whatsappPhone: string | null;
   customerName: string | null;
   phone: string | null;
   address: string | null;
+  email: string | null;
+  payment: "cod" | "bank_transfer" | null;
+  accessToken: string | null;
   note: string | null;
   internalNote: string | null;
   cancelReason: string | null;
@@ -71,6 +82,8 @@ function customerLabel(name: string | null, contact: ContactRow | null): string 
 
 type ListRow = {
   id: string;
+  // Missing until the storefront migration is applied; every order then came from WhatsApp.
+  channel?: OrderChannel;
   order_number: number;
   status: OrderStatus;
   customer_name: string | null;
@@ -90,27 +103,49 @@ type ListRow = {
 const LIST_COLUMNS = "id, order_number, status, customer_name, city, items_total_pkr, delivery_fee_pkr, placed_at, updated_at, contacts(*), order_items(product_name, size_label, quantity, line_number)";
 const FOLLOW_UP_COLUMNS = ", summary_sent_at, reminder_sent_at, cart_alerted_at";
 
-export async function listOrders(tab: OrderTab): Promise<OrdersResult<OrderSummary[]>> {
+// PostgREST "or" filters are comma/paren delimited; strip those so user text can't alter the filter.
+function orderSearch(query: string): string | null {
+  const term = query.replace(/[,()*%\\"]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+  if (!term) return null;
+  const digits = term.replace(/[^0-9]/g, "");
+  const parts = [`customer_name.ilike.*${term}*`, `city.ilike.*${term}*`];
+  if (/^#?\d{1,9}$/.test(term)) parts.push(`order_number.eq.${Number(digits)}`);
+  // "0300 1234567" is stored as 923001234567.
+  const local = digits.replace(/^0+/, "");
+  if (local.length >= 4) parts.push(`phone.ilike.*${local}*`);
+  return parts.join(",");
+}
+
+export async function listOrders(tab: OrderTab, options: { query?: string; page?: number } = {}): Promise<OrdersResult<{ orders: OrderSummary[]; total: number }>> {
   const supabase = await createSupabaseServerClient();
-  const select = (columns: string) =>
-    supabase
+  const search = orderSearch(options.query ?? "");
+  const from = (Math.max(1, options.page ?? 1) - 1) * ORDERS_PER_PAGE;
+  const select = (columns: string) => {
+    let request = supabase
       .from("orders")
-      .select(columns)
+      .select(columns, { count: "exact" })
       .in("status", [...ORDER_TABS[tab].statuses])
       .order(tab === "carts" ? "updated_at" : "placed_at", { ascending: false })
-      .limit(100)
-      .returns<ListRow[]>();
-  let { data, error } = await select(tab === "carts" ? LIST_COLUMNS + FOLLOW_UP_COLUMNS : LIST_COLUMNS);
-  // Before the follow-ups migration the extra columns don't exist; the list still works without them.
-  if (error && tab === "carts" && isMissingSchema(error)) ({ data, error } = await select(LIST_COLUMNS));
+      .range(from, from + ORDERS_PER_PAGE - 1);
+    if (search) request = request.or(search);
+    return request.returns<ListRow[]>();
+  };
+  // Newer columns come with their migrations; the list still works without them.
+  const variants = tab === "carts" ? [`${LIST_COLUMNS}, channel${FOLLOW_UP_COLUMNS}`, LIST_COLUMNS + FOLLOW_UP_COLUMNS, LIST_COLUMNS] : [`${LIST_COLUMNS}, channel`, LIST_COLUMNS];
+  let { data, error, count } = await select(variants[0]!);
+  for (const columns of variants.slice(1)) {
+    if (!error || !isMissingSchema(error)) break;
+    ({ data, error, count } = await select(columns));
+  }
+  // A page past the end (an old link) is an empty page, not a failure.
+  if (error?.code === "PGRST103") return { available: true, data: { orders: [], total: 0 } };
   if (error || !data) {
     if (error && isMissingSchema(error)) return { available: false };
     throw new Error(`Could not load orders: ${error?.message ?? "no data"}`);
   }
-  return {
-    available: true,
-    data: data.map((row) => ({
-      id: row.id,
+  const orders = data.map((row) => ({
+    id: row.id,
+    channel: row.channel ?? ("whatsapp" as const),
       number: row.order_number,
       status: row.status,
       customer: customerLabel(row.customer_name, row.contacts),
@@ -123,23 +158,26 @@ export async function listOrders(tab: OrderTab): Promise<OrdersResult<OrderSumma
       ...(row.summary_sent_at !== undefined
         ? { followUp: { summarySentAt: row.summary_sent_at ?? null, remindedAt: row.reminder_sent_at ?? null, ownerAlertedAt: row.cart_alerted_at ?? null } }
         : {}),
-    })),
-  };
+  }));
+  return { available: true, data: { orders, total: count ?? orders.length } };
 }
 
 export async function getOrder(orderId: string): Promise<OrderDetail | null> {
   const supabase = await createSupabaseServerClient();
   const { data: row, error } = await supabase
     .from("orders")
-    .select(
-      "id, order_number, status, conversation_id, customer_name, phone, address, city, customer_note, internal_note, cancel_reason, items_total_pkr, delivery_fee_pkr, created_at, placed_at, confirmed_at, shipped_at, delivered_at, cancelled_at, updated_at, contacts(*), order_items(id, product_id, product_name, sku, size_label, quantity, unit_price_pkr, line_number)",
-    )
+    // "*" so the page works before and after the storefront migration.
+    .select("*, contacts(*), order_items(id, product_id, product_name, sku, size_label, quantity, unit_price_pkr, line_number)")
     .eq("id", orderId)
     .maybeSingle<{
       id: string;
       order_number: number;
       status: OrderStatus;
-      conversation_id: string;
+      conversation_id: string | null;
+      channel?: OrderChannel;
+      email?: string | null;
+      payment_method?: "cod" | "bank_transfer" | null;
+      access_token?: string;
       customer_name: string | null;
       phone: string | null;
       address: string | null;
@@ -164,7 +202,8 @@ export async function getOrder(orderId: string): Promise<OrderDetail | null> {
     throw new Error(`Could not load the order: ${error.message}`);
   }
   if (!row) return null;
-  const chatId = row.contacts?.whatsapp_chat_id ?? "";
+  const channel = row.channel ?? "whatsapp";
+  const chatId = row.contacts?.whatsapp_chat_id ?? (channel === "web" && row.phone ? `${row.phone}@c.us` : "");
   const language = row.contacts?.preferred_language;
   return {
     id: row.id,
@@ -177,13 +216,18 @@ export async function getOrder(orderId: string): Promise<OrderDetail | null> {
     deliveryFeePkr: row.delivery_fee_pkr,
     placedAt: row.placed_at,
     updatedAt: row.updated_at,
+    channel,
     conversationId: row.conversation_id,
     chatId,
-    language: language === "en" || language === "ur" ? language : "roman_ur",
+    // The store is in English; chats default to Roman Urdu.
+    language: language === "en" || language === "ur" || language === "roman_ur" ? language : channel === "web" ? "en" : "roman_ur",
     whatsappPhone: row.contacts?.phone_number || (chatId.endsWith("@c.us") ? chatId.slice(0, -5) : null),
     customerName: row.customer_name,
     phone: row.phone,
     address: row.address,
+    email: row.email ?? null,
+    payment: row.payment_method ?? null,
+    accessToken: row.access_token ?? null,
     note: row.customer_note,
     internalNote: row.internal_note,
     cancelReason: row.cancel_reason,

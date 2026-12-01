@@ -47,6 +47,20 @@ describe("parseProductForm", () => {
     const sku = parseProductForm(form(validProduct.map(([k, v]) => [k, k === "sku" ? "bad sku!" : v])));
     expect(sku.success).toBe(false);
   });
+
+  it("reads the was price, featured box and colour group; all optional", () => {
+    expect(parseProductForm(form(validProduct)).data).toMatchObject({ compareAtPricePkr: null, featured: false, styleGroup: null });
+    const result = parseProductForm(form([...validProduct, ["compareAtPricePkr", "5,200"], ["featured", "on"], ["styleGroup", " k12  rose "]]));
+    expect(result.data).toMatchObject({ compareAtPricePkr: 5200, featured: true, styleGroup: "K12 ROSE" });
+  });
+
+  it("needs a was price above the price", () => {
+    for (const was of ["4500", "4000", "0"]) {
+      const result = parseProductForm(form([...validProduct, ["compareAtPricePkr", was]]));
+      expect(result.error?.issues[0]?.message).toContain("Was price must be higher");
+    }
+    expect(parseProductForm(form([...validProduct, ["compareAtPricePkr", "abc"]])).error?.issues[0]?.message).toBe("Was price must be a whole number of rupees.");
+  });
 });
 
 describe("normalizeSize", () => {
