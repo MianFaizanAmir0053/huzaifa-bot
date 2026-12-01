@@ -8,7 +8,7 @@ import {
 } from "../admin/validation";
 
 // RFC 4180 CSV: quoted fields, doubled quotes, commas/newlines inside quotes, CRLF or LF, optional BOM.
-export function parseCsv(text: string): string[][] {
+export function parseCsv(text: string, delimiter = ","): string[][] {
   const input = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   const rows: string[][] = [];
   let row: string[] = [];
@@ -29,7 +29,7 @@ export function parseCsv(text: string): string[][] {
       continue;
     }
     if (char === '"' && field.length === 0) quoted = true;
-    else if (char === ",") {
+    else if (char === delimiter) {
       row.push(field);
       field = "";
     } else if (char === "\n" || char === "\r") {

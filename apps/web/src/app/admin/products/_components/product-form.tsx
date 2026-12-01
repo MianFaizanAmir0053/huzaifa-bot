@@ -14,6 +14,9 @@ type ProductFormDefaults = {
   styleTags: string[];
   aliases: string[];
   pricePkr: number | null;
+  compareAtPricePkr: number | null;
+  featured: boolean;
+  styleGroup: string | null;
 };
 
 const emptyProduct: ProductFormDefaults = {
@@ -26,6 +29,9 @@ const emptyProduct: ProductFormDefaults = {
   styleTags: [],
   aliases: [],
   pricePkr: null,
+  compareAtPricePkr: null,
+  featured: false,
+  styleGroup: null,
 };
 
 export function ProductForm({
@@ -49,6 +55,16 @@ export function ProductForm({
         <label>
           Price (PKR)
           <input name="pricePkr" defaultValue={defaults.pricePkr ?? ""} required inputMode="numeric" pattern="[0-9,]*" placeholder="4500" />
+        </label>
+        <label>
+          Was price (PKR, optional)
+          <input name="compareAtPricePkr" defaultValue={defaults.compareAtPricePkr ?? ""} inputMode="numeric" pattern="[0-9,]*" aria-describedby="was-price-hint" />
+          <span id="was-price-hint" className="small">Shown crossed out in the store. Must be higher than the price.</span>
+        </label>
+        <label>
+          Colour group (optional)
+          <input name="styleGroup" defaultValue={defaults.styleGroup ?? ""} maxLength={64} autoCapitalize="characters" aria-describedby="colour-group-hint" />
+          <span id="colour-group-hint" className="small">Give the same design in different colours the same group code and the store links them.</span>
         </label>
         <label className="span-2">
           Name
@@ -79,6 +95,9 @@ export function ProductForm({
           <textarea name="description" defaultValue={defaults.description} rows={4} maxLength={4000} />
         </label>
       </div>
+      <label className="check">
+        <input name="featured" type="checkbox" defaultChecked={defaults.featured} /> Featured on the store home page
+      </label>
       <div className="form-footer">
         <button type="submit" disabled={pending}>{pending ? "Saving…" : submitLabel}</button>
         <FormStatus state={state} />

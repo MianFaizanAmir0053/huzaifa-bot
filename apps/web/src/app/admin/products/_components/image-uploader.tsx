@@ -3,9 +3,9 @@
 import { ImagePlus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
-import { PRODUCT_IMAGE_MAX_BYTES, PRODUCT_IMAGE_MIME_TYPES, type ProductImageMimeType } from "@/catalog/admin/validation";
+import { PRODUCT_IMAGE_MIME_TYPES } from "@/catalog/admin/validation";
 import { analyzeProductImage } from "../ai-actions";
-import { attachProductImage, createProductImageUpload } from "../actions";
+import { uploadProductImage } from "./upload-image";
 
 export function ImageUploader({ productId, aiEnabled }: { productId: string; aiEnabled: boolean }) {
   const router = useRouter();
@@ -13,26 +13,12 @@ export function ImageUploader({ productId, aiEnabled }: { productId: string; aiE
   const [status, setStatus] = useState<{ kind: "idle" | "busy" | "error" | "ok"; text?: string }>({ kind: "idle" });
 
   async function uploadOne(file: File): Promise<string | null> {
-    if (!PRODUCT_IMAGE_MIME_TYPES.includes(file.type as ProductImageMimeType)) return `${file.name}: use JPEG, PNG or WebP.`;
-    if (file.size > PRODUCT_IMAGE_MAX_BYTES) return `${file.name}: larger than 10 MB.`;
-
-    const grant = await createProductImageUpload(productId, file.type, file.size);
-    if (!grant.ok) return `${file.name}: ${grant.error}`;
-
-    // Bytes go browser → Supabase Storage directly, keeping them off the Vercel function body limit.
-    const upload = await fetch(grant.signedUrl, {
-      method: "PUT",
-      headers: { "content-type": file.type, "x-upsert": "false", "cache-control": "max-age=31536000" },
-      body: file,
-    });
-    if (!upload.ok) return `${file.name}: upload failed (${upload.status}).`;
-
-    const attached = await attachProductImage(productId, grant.objectPath);
-    if (attached.error || !attached.imageId) return `${file.name}: ${attached.error ?? "not saved"}`;
+    const uploaded = await uploadProductImage(productId, file);
+    if (!uploaded.ok) return uploaded.error;
 
     if (aiEnabled) {
       setStatus({ kind: "busy", text: `Analysing ${file.name}…` });
-      const analysis = await analyzeProductImage(productId, attached.imageId);
+      const analysis = await analyzeProductImage(productId, uploaded.imageId);
       if (analysis.error) return `${file.name} uploaded, but ${analysis.error}`;
     }
     return null;

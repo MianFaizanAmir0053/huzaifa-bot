@@ -8,12 +8,15 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { getOrder } from "@/orders/admin-queries";
 import { customerUpdateText, type OrderUpdateKind } from "@/orders/notifications";
+import { forgetStoreCatalog } from "@/storefront/catalog";
 import type { ActionState } from "../products/actions";
 
 function refresh(orderId: string) {
   revalidatePath("/admin/orders");
   revalidatePath(`/admin/orders/${orderId}`);
   revalidatePath("/admin", "layout");
+  // Confirming and cancelling change stock, which the store shows.
+  forgetStoreCatalog();
 }
 
 function describeRpcError(error: PostgrestError): string {
@@ -32,17 +35,20 @@ function describeRpcError(error: PostgrestError): string {
 // Tells the customer on WhatsApp and keeps the message in their chat history. Returns a note for the owner.
 async function notifyCustomer(orderId: string, kind: OrderUpdateKind, extra?: string): Promise<{ sent: boolean; note: string }> {
   const order = await getOrder(orderId);
-  if (!order?.chatId) return { sent: false, note: "The customer wasn't messaged: no WhatsApp chat found." };
+  if (!order?.chatId) return { sent: false, note: "The customer wasn't messaged: no WhatsApp number found." };
   const text = customerUpdateText(kind, { number: order.number, name: order.customerName, language: order.language, extra });
   // Messages can only be written with the service role (after requireAdmin). Stored first, so history shows it.
   // Stored as the shop's automated side ("agent"), not "human": a "human" message means the owner took the chat
   // over, which would make the bot drop a reply it's preparing for this customer.
   const service = createSupabaseServiceClient();
-  const { data: row } = await service
-    .from("messages")
-    .insert({ conversation_id: order.conversationId, direction: "outbound", source: "agent", content_type: "text", text_content: text, delivery_state: "pending", occurred_at: new Date().toISOString() })
-    .select("id")
-    .single<{ id: string }>();
+  // A website order has no chat to keep it in.
+  const { data: row } = order.conversationId
+    ? await service
+        .from("messages")
+        .insert({ conversation_id: order.conversationId, direction: "outbound", source: "agent", content_type: "text", text_content: text, delivery_state: "pending", occurred_at: new Date().toISOString() })
+        .select("id")
+        .single<{ id: string }>()
+    : { data: null };
   const result = await sendGatewayMessage(order.chatId, text);
   if (row) {
     const update = result.ok

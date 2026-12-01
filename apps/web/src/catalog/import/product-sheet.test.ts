@@ -56,6 +56,20 @@ describe("parseProductSheet", () => {
     expect(() => parseProductSheet("name,sizes\nKurta,M1")).toThrow("The sheet needs a code and a price column.");
     expect(() => parseProductSheet("code,sizes\nK1,M1")).toThrow("The sheet needs a price column.");
   });
+
+  it("reads the store columns when one is filled in", () => {
+    const { rows, ignoredColumns } = parseProductSheet("code,price,was_price,featured,colour group\nK1,100,150,yes,k1\nK2,100,,,");
+    expect(ignoredColumns).toEqual([]);
+    expect(rows.map((row) => row.ok && row.row.store)).toEqual([{ wasPrice: "150", featured: "yes", styleGroup: "k1" }, undefined]);
+  });
+
+  it("reads semicolons and cells copied out of a spreadsheet, and drops the export's formula guard", () => {
+    const semicolons = parseProductSheet("code;price;notes\nK1;100;soft, light");
+    expect(semicolons.rows[0]).toMatchObject({ ok: true, row: { sku: "K1", fields: { description: "soft, light" } } });
+    const tabs = parseProductSheet("\nCode\tPrice\tNotes\nK1\t100\t'=plain text");
+    expect(tabs.rows[0]).toMatchObject({ ok: true, row: { fields: { pricePkr: "100", description: "=plain text" } } });
+    expect(parseProductSheet("code,price,notes\nK1,100,'quoted'").rows[0]).toMatchObject({ row: { fields: { description: "'quoted'" } } });
+  });
 });
 
 describe("sheet cells", () => {

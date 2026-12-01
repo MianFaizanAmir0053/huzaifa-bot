@@ -1,16 +1,19 @@
+import { Download, Search } from "lucide-react";
+import Form from "next/form";
 import { AutoRefresh } from "../_components/auto-refresh";
 import { NavLink } from "../_components/nav-link";
 import { formatPrice } from "@/agent/compose";
 import { requireAdmin } from "@/auth/admin";
-import { ORDER_STATUS_LABELS, ORDER_TABS, listOrders, type OrderSummary, type OrderTab } from "@/orders/admin-queries";
+import { ORDERS_PER_PAGE, ORDER_CHANNEL_LABELS, ORDER_STATUS_LABELS, ORDER_TABS, listOrders, type OrderSummary, type OrderTab } from "@/orders/admin-queries";
 
 const EMPTY_TEXT: Record<OrderTab, string> = {
-  new: "No new orders. When a customer confirms an order in WhatsApp it shows up here, and you get a WhatsApp alert.",
+  new: "No new orders. Orders from the online store and confirmed WhatsApp orders show up here, and you get a WhatsApp alert.",
   confirmed: "No confirmed orders waiting to ship.",
   shipped: "Nothing on its way right now.",
   done: "No delivered orders yet.",
   cancelled: "No cancelled orders.",
-  carts: "No open carts. Carts are orders customers are still filling in with the bot, or haven't confirmed yet.",
+  carts: "No open carts. Carts are WhatsApp orders customers are still filling in with the bot, or haven't confirmed yet.",
+  all: "No orders yet.",
 };
 
 function timeAgo(iso: string): string {
@@ -19,7 +22,7 @@ function timeAgo(iso: string): string {
   if (minutes < 60) return `${minutes} min ago`;
   const hours = Math.round(minutes / 60);
   if (hours < 24) return `${hours} h ago`;
-  return new Date(iso).toLocaleDateString("en-PK", { day: "numeric", month: "short" });
+  return new Date(iso).toLocaleDateString("en-PK", { day: "numeric", month: "short", timeZone: "Asia/Karachi" });
 }
 
 // Where an open cart stands: still being filled in, or waiting for the customer's confirm (and who was nudged).
@@ -35,14 +38,30 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   await requireAdmin();
   const params = await searchParams;
   const tab: OrderTab = typeof params.tab === "string" && params.tab in ORDER_TABS ? (params.tab as OrderTab) : "new";
-  const result = await listOrders(tab);
+  const query = typeof params.q === "string" ? params.q.trim().slice(0, 80) : "";
+  const requested = Number(params.page);
+  const page = Number.isInteger(requested) && requested > 0 && requested < 10_000 ? requested : 1;
+  const result = await listOrders(tab, { query, page });
+  const pages = result.available ? Math.max(1, Math.ceil(result.data.total / ORDERS_PER_PAGE)) : 1;
+  const href = (change: { tab?: OrderTab; page?: number }) => {
+    const search = new URLSearchParams();
+    const nextTab = change.tab ?? tab;
+    if (nextTab !== "new") search.set("tab", nextTab);
+    if (query) search.set("q", query);
+    if (change.page && change.page > 1) search.set("page", String(change.page));
+    const text = search.toString();
+    return text ? `/admin/orders?${text}` : "/admin/orders";
+  };
 
   return (
     <main className="admin-main">
       <AutoRefresh />
       <div className="page-head">
         <h1>Orders</h1>
-        <span className="muted small">Updates every 15 seconds</span>
+        <div className="button-row">
+          <span className="muted small">Updates every 15 seconds</span>
+          <a className="button-link secondary-link" href="/admin/orders/export" download><Download size={15} aria-hidden="true" /> Export CSV</a>
+        </div>
       </div>
 
       {!result.available ? (
@@ -54,18 +73,24 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         <>
           <nav className="tab-row" aria-label="Filter orders">
             {(Object.keys(ORDER_TABS) as OrderTab[]).map((key) => (
-              <NavLink key={key} href={key === "new" ? "/admin/orders" : `/admin/orders?tab=${key}`} aria-current={tab === key ? "page" : undefined}>
+              <NavLink key={key} href={href({ tab: key })} aria-current={tab === key ? "page" : undefined}>
                 {ORDER_TABS[key].label}
               </NavLink>
             ))}
           </nav>
-          {result.data.length === 0 ? (
+          <Form action="/admin/orders" className="search-row" role="search">
+            {tab !== "new" ? <input type="hidden" name="tab" value={tab} /> : null}
+            <input key={query} name="q" defaultValue={query} placeholder="Order number, name, phone or city" aria-label="Search orders" maxLength={80} />
+            <button type="submit" className="secondary"><Search size={15} aria-hidden="true" /> Search</button>
+          </Form>
+          {result.data.orders.length === 0 ? (
             <div className="empty-state">
-              <p>{EMPTY_TEXT[tab]}</p>
+              <p>{query ? `No ${ORDER_TABS[tab].label.toLowerCase()} orders match “${query}”.` : EMPTY_TEXT[tab]}</p>
+              {query && tab !== "all" ? <NavLink href={`/admin/orders?tab=all&q=${encodeURIComponent(query)}`}>Search all orders</NavLink> : null}
             </div>
           ) : (
             <ul className="product-list">
-              {result.data.map((order) => (
+              {result.data.orders.map((order) => (
                 <li key={order.id}>
                   <NavLink href={`/admin/orders/${order.id}`} className="conversation-row">
                     <span className="product-row-main">
@@ -78,7 +103,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
                     <span className="product-row-meta">
                       <span>{formatPrice(order.itemsTotalPkr + (order.deliveryFeePkr ?? 0))}</span>
                       <span className="muted">
-                        {timeAgo(order.placedAt ?? order.updatedAt)}
+                        {ORDER_CHANNEL_LABELS[order.channel]} · {timeAgo(order.placedAt ?? order.updatedAt)}
                         {order.city ? ` · ${order.city}` : ""}
                       </span>
                     </span>
@@ -88,6 +113,13 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
               ))}
             </ul>
           )}
+          {pages > 1 ? (
+            <nav className="pager-row" aria-label="Pages">
+              {page > 1 ? <NavLink href={href({ page: page - 1 })}>Newer</NavLink> : <span />}
+              <span>Page {page} of {pages}, {result.data.total} orders</span>
+              {page < pages ? <NavLink href={href({ page: page + 1 })}>Older</NavLink> : <span />}
+            </nav>
+          ) : null}
         </>
       )}
     </main>

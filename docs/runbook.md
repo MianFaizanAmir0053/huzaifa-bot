@@ -16,6 +16,7 @@ Features that switch on with a migration (the code works without them and turns 
 | `202609290004_product_embeddings.sql` | Meaning search (pgvector). After applying it, press **Products → Update search index** once. |
 | `202610060001_order_followups.sql` | Order follow-ups: one reminder to a customer who saw the priced summary but didn't confirm, and WhatsApp notes to you about quiet carts and placed orders you haven't confirmed (**Shop info → Orders in WhatsApp**). |
 | `202610060002_product_image_embeddings.sql` | Photo search: a customer's photo (often a screenshot of your own post) is matched against your product photos, and the AI compares the closest ones by eye before saying it's the same item. After applying it, press **Products → Update search index** once; new photos are indexed by themselves. |
+| `202612020001_storefront.sql` | The online store's checkout and order tracking, sale prices, featured products and colour groups, stock edits under **Inventory**, visit counting, **Analytics** and **Customers**. Website orders share the orders table (`channel = 'web'`, no chat). |
 
 Each file is safe to run once in the SQL Editor (paste the whole file, Run). They were tested on Postgres 17 with pgvector before release.
 
@@ -34,7 +35,7 @@ Never put the service-role key in a `NEXT_PUBLIC_` variable.
    - `GEMINI_MODEL_PRO` (writes every reply, default `gemini-flash-latest`), `GEMINI_MODEL_FALLBACKS` (tried next when that one is slow or overloaded, e.g. `gemini-3.6-flash`), `GEMINI_MODEL_FAST` (chat summaries, and the last resort for replies, default `gemini-flash-lite-latest`)
    - `GEMINI_EMBEDDING_MODEL` (optional, meaning search, default `gemini-embedding-001`; after changing it press **Products → Update search index**)
    - `GEMINI_IMAGE_EMBEDDING_MODEL` (optional, photo search, default `gemini-embedding-2`, which embeds images; after changing it press **Products → Update search index**)
-   - `APP_BASE_URL` (optional, e.g. `https://shop.example.com`): links in the owner's new-order alerts. On Vercel the production URL is used automatically.
+   - `APP_BASE_URL` (optional, e.g. `https://shop.example.com`): links in the owner's new-order alerts, and the store's sitemap and share links. On Vercel the production URL is used automatically.
    - `CRON_SECRET` — random, 16+ chars; Vercel sends it to the daily media cleanup (`vercel.json`)
    - Gemini free tier: keys from one Google project share its limits (about 20 requests a day on `gemini-flash-latest`, a few per minute on the others). For real traffic enable billing on that project; the bot then keeps using the stronger model.
 3. Deploy, then open `/login`.
@@ -64,6 +65,7 @@ Gateway endpoints (HMAC-signed, `x-huzaifa-timestamp` + `x-huzaifa-signature` = 
 - Orders (after the orders migration): set the delivery charge in **Shop info**, then order from the second phone: item + size → name, number, address → the priced summary → "confirm". You get a "New order" WhatsApp alert; open it under **Orders**, press **Confirm order** (stock goes down, the customer gets a WhatsApp message), then **Mark as shipped**.
 - Meaning search (after the embeddings migration): **Products → Update search index**, then ask for something by another name (e.g. "chadar" for a dupatta).
 - Photo search (after the photo migration and with product photos uploaded): **Products → Update search index**, then send a screenshot of one of your product posts from the second phone. The bot should show that product and say it's the one; a photo of something you don't sell should get "don't have that exact one" plus the closest items. Each run's photo matches and timings are in `agent_runs.candidate_scores.photo`.
+- Online store (after the storefront migration): fill **Admin → Online store**, order something from a phone with a real number, and check that it shows under **Orders**, the WhatsApp alert arrives, **Confirm order** lowers the stock and the customer's page moves on. Then cancel it and check that the stock comes back.
 - Follow-ups (after the follow-ups migration): from the second phone get an order summary and don't answer. During opening hours you get one reminder after the delay set in **Shop info** (default 1 hour), and about an hour later the owner number gets a "🛒 A cart is waiting for a confirm" note; **Orders → Open carts** shows "Summary sent … · reminded …". Reply *confirm* to the reminder and the order is placed as usual.
 
 ## 5. Recovery
@@ -86,6 +88,9 @@ Gateway endpoints (HMAC-signed, `x-huzaifa-timestamp` + `x-huzaifa-signature` = 
 | "Not enough stock" when confirming an order | Someone bought the last piece meanwhile, or stock was edited. Update stock or cancel the order (with a reason; the customer is told). |
 | Order confirmed but the customer wasn't messaged | WhatsApp wasn't connected or the gateway couldn't be reached; the order page says so. Message them from WhatsApp. |
 | Orders page says "off until the migration…" | Apply `202609290003_orders.sql`. |
+| Store shows products but checkout says it isn't switched on | Apply `202612020001_storefront.sql`. |
+| Store or admin can't load anything | Check that the Supabase project is running: free projects are paused after a week without use, and their address then stops resolving. Restore it in the Supabase dashboard. |
+| A customer can't order online ("several orders in the last hour") | The store allows 5 orders per phone number and 15 per internet address an hour. Take the order on WhatsApp. |
 | Meaning search panel says "off" | Apply `202609290004_product_embeddings.sql`, then press **Update search index**. |
 | Photo search panel says "off", or photos never match | Apply `202610060002_product_image_embeddings.sql`, then **Update search index**. Only products with photos can be found by photo; `candidate_scores.photo.error` on a run says why a lookup failed. |
 | No order reminders or cart notes | Apply `202610060001_order_followups.sql`; check **Shop info** (reminder delay not "Never", notes ticked) and opening hours (nothing is sent while closed, and customers never between 10pm and 9am). Gateway log "Brain has no follow-up endpoint yet" = the web app on Vercel is older than the gateway: redeploy it. A customer gets at most one reminder per summary, only if they haven't written since and wrote within the last day. |

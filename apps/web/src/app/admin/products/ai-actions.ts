@@ -1,31 +1,17 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
 import { GeminiError } from "@/ai/gemini";
 import { requireAdmin } from "@/auth/admin";
-import { refreshSearchIndexLater } from "@/catalog/admin/search-index";
+import { afterCatalogChange } from "@/catalog/admin/catalog-data";
+import { describeGeminiFailure } from "@/catalog/admin/gemini-failure";
 import { fillEmptyFields, readStoredSuggestion, suggestFromProductImage, toStoredSuggestion } from "@/catalog/image-suggestions";
 import { getVisionEnvironment } from "@/config/env";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import type { ActionState } from "./actions";
 
-function refresh(productId: string) {
-  revalidatePath(`/admin/products/${productId}`);
-  // New AI photo descriptions and filled-in fields change what meaning search knows about the product.
-  refreshSearchIndexLater(productId);
-}
-
-function describeGeminiFailure(error: unknown): string {
-  if (error instanceof GeminiError) {
-    if (error.kind === "http" && (error.status === 401 || error.status === 403)) return "Gemini rejected every API key. Check GEMINI_API_KEY.";
-    if (error.kind === "http" && error.status === 404) return "Gemini model not found. Check GEMINI_MODEL_PRO.";
-    if (error.kind === "http" && error.status === 429) return "All Gemini keys are rate-limited right now. Try again in a minute.";
-    if (error.kind === "timeout") return "Gemini took too long. Try again.";
-    if (error.kind === "blocked") return "Gemini declined to analyse this image.";
-  }
-  return "Image analysis failed. Try again.";
-}
+// New AI photo descriptions and filled-in fields change what the store and meaning search know about the product.
+const refresh = (productId: string) => afterCatalogChange([productId]);
 
 export async function analyzeProductImage(productId: string, imageId: string): Promise<ActionState> {
   await requireAdmin();
@@ -100,7 +86,6 @@ export async function applyImageSuggestion(productId: string, imageId: string): 
   if (error) return { error: "Could not apply the suggestion." };
 
   refresh(productId);
-  revalidatePath("/admin/products");
   const labels: Record<string, string> = { color: "colour", material: "material", description: "description", styleTags: "tags" };
   return { message: `Filled ${fields.map((field) => labels[field]).join(", ")}. Review them in Details.` };
 }

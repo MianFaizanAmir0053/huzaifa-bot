@@ -26,15 +26,16 @@ export async function ensureConfigBucket(client: SupabaseClient): Promise<void> 
 
 // Only "nothing saved yet" means defaults. Any other failure throws (the admin page must not show an
 // empty form that would overwrite the real settings), falling back to the last good copy if we have one.
-export async function loadShopSettings(client: SupabaseClient): Promise<ShopSettings> {
-  if (cache && Date.now() - cache.at < CACHE_MS) return cache.value;
+// `fresh` skips the copy kept for a minute: used before saving, so another instance's save isn't undone.
+export async function loadShopSettings(client: SupabaseClient, options: { fresh?: boolean } = {}): Promise<ShopSettings> {
+  if (!options.fresh && cache && Date.now() - cache.at < CACHE_MS) return cache.value;
   const { data, error } = await client.storage.from(BUCKET).download(OBJECT);
   if (error || !data) {
     if (!error || isNotFound(error)) {
       cache = { value: DEFAULT_SHOP_SETTINGS, at: Date.now() };
       return DEFAULT_SHOP_SETTINGS;
     }
-    if (cache) return cache.value;
+    if (cache && !options.fresh) return cache.value;
     throw new Error(`Could not load shop settings: ${(error as { message?: string }).message ?? "storage error"}`);
   }
   const value = parseShopSettings(JSON.parse(await data.text()));
