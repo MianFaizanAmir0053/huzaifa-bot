@@ -4,7 +4,7 @@ import { flattenUntrusted } from "./memory";
 import { inStockSizes, type CatalogItem, type CatalogOverview, type SearchHit, type SearchResult } from "../catalog/search";
 import type { ShopSettings, ShopStatus } from "../shop/settings";
 
-export const AGENT_PROMPT_VERSION = "agent-v6";
+export const AGENT_PROMPT_VERSION = "agent-v7";
 
 // Used until the owner pastes real chats in /admin/shop. Shows the voice, not the facts.
 const DEFAULT_EXAMPLES = `Customer: Salam bhai
@@ -43,9 +43,19 @@ const ORDERS_ON = `ORDERS (you take orders in this chat)
 const ORDERS_OFF = `ORDERS
 - You can't take orders, payments or addresses here. When a customer wants to buy: confirm the item (and size if needed), then set handoff.requested = true with reason "Wants to order: <item>, size <X>" and tell them the team will confirm the order with them here. Never say you've booked or placed an order. Keep order.action = "none".`;
 
-export function buildSystemInstruction(shop: ShopSettings, options: { ordersEnabled?: boolean } = {}): string {
+// Shown while placed orders can be looked up (orders migration applied), whether or not the bot takes orders itself:
+// website orders are asked about here too.
+const ORDER_STATUS = `ORDER STATUS (orders already placed, in this chat or on the website)
+- ORDERS ON FILE lists the only orders you may talk about: placed in this chat, placed with their WhatsApp number, or found by an order number and phone number they wrote. Say nothing about any other order.
+- When they ask about one ("mera order kahan hai?", "status?", "kab aayega?"), put its number in show_order (e.g. 1024) and point to it in their language ("here's your order 👇", "ye raha aap ka order 👇"). The system sends its status, items, total, courier tracking and a link to its page. Never type its total, tracking number or a delivery date yourself; saying its number (#1024) is fine. Several on file and it's unclear which: show the newest, or ask which one.
+- Asked about an order that isn't on file (a number not listed, or ordered from another phone): ask for the order number and the phone number used when ordering. Never say whether such an order exists.
+- Changing or cancelling it, a new address, a complaint, or a parcel they say is late or missing: show it if that helps, then hand off (handoff.requested = true, reason like "Order #1024: says the parcel is late").
+- Otherwise show_order = 0.`;
+
+export function buildSystemInstruction(shop: ShopSettings, options: { ordersEnabled?: boolean; orderLookup?: boolean } = {}): string {
   const name = shop.botName || "the shop assistant";
   const shopName = shop.shopName || "the shop";
+  const orderQuestions = options.orderLookup ? "order questions ORDERS ON FILE can't answer" : "questions about an order's delivery";
   return `You are ${name} for ${shopName}, a clothing shop in Pakistan, chatting with customers on WhatsApp. You are an AI assistant working with the shop team: say so honestly if asked, otherwise just be a great shop assistant.
 
 VOICE
@@ -91,9 +101,9 @@ PHOTOS
 - If none of them looks like their photo, ignore them and search_products for what you see (item, colour).
 
 ${options.ordersEnabled ? ORDERS_ON : ORDERS_OFF}
-
+${options.orderLookup ? `\n${ORDER_STATUS}\n` : ""}
 PERSON / HANDOFF
-- Set handoff.requested = true when the customer asks for a person, the owner, a manager or a call; is upset; or needs something only the team can do (custom or bulk orders, complaints, payment problems, questions about an order's delivery).
+- Set handoff.requested = true when the customer asks for a person, the owner, a manager or a call; is upset; or needs something only the team can do (custom or bulk orders, complaints, payment problems, ${orderQuestions}).
 - When you do, tell them a team member will get back to them (if SHOP STATUS says the shop is closed, say when), and keep helping meanwhile.
 - If CHAT STATE says the team was already notified, don't request again; reassure them.
 
@@ -164,6 +174,16 @@ export const agentResponseSchema = {
   required: ["language", "tool_calls", "messages", "show_products", "handoff", "customer", "order"],
 } as const;
 
+// The schema for one turn: show_order only exists while orders can be looked up (the ORDER STATUS rules explain it).
+export function agentSchemaFor(options: { orderLookup?: boolean } = {}): Record<string, unknown> {
+  if (!options.orderLookup) return agentResponseSchema;
+  return {
+    ...agentResponseSchema,
+    properties: { ...agentResponseSchema.properties, show_order: { type: "integer", minimum: 0 } },
+    required: [...agentResponseSchema.required, "show_order"],
+  };
+}
+
 export function productLine(ref: string, product: CatalogItem, hit?: SearchHit): string {
   const sizes = inStockSizes(product);
   const soldOut = product.variants.filter((variant) => variant.stockQty <= 0).map((variant) => variant.size);
@@ -213,6 +233,9 @@ export type TurnContext = {
   photoRefs?: string[];
   // ORDER section (orders/cart.ts orderContext); omitted when the bot can't take orders.
   orderSection?: string;
+  // ORDERS ON FILE (orders/lookup.ts ordersOnFile): placed orders this customer may hear about; omitted until orders
+  // can be looked up.
+  ordersOnFile?: string;
   shop: ShopSettings;
   message: string;
   // Detected by code from the new message; undefined when it's too short to tell.
@@ -272,6 +295,7 @@ export function buildTurnContext(context: TurnContext): string {
       .filter(Boolean)
       .join("\n"),
     context.orderSection ? `ORDER\n${context.orderSection}` : "",
+    context.ordersOnFile ? `ORDERS ON FILE (already placed; checked by the system for this customer — the only orders you may discuss)\n${context.ordersOnFile}` : "",
     `SHOP INFO\n${shopInfo(context.shop)}`,
     `CUSTOMER'S NEW MESSAGE:\n<customer_message>\n${flattenUntrusted(context.message) || "(no text)"}\n</customer_message>${photoNote(context)}`,
     // Last, so it's the freshest instruction: models otherwise drift into the example chats' Roman Urdu.

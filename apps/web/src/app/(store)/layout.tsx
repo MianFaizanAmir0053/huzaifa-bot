@@ -4,6 +4,8 @@ import Link from "next/link";
 import { getAppBaseUrl } from "@/config/env";
 import { getShop, loadStoreItems } from "@/storefront/catalog";
 import { categoryTiles, isOnSale } from "@/storefront/filter";
+import { liveLandingPages, upcomingDrops } from "@/storefront/landing";
+import { landingHref } from "@/landing/pages";
 import { formatRs, titleCase } from "@/storefront/types";
 import { BagDrawer } from "./_components/bag-drawer";
 import { StoreHeader } from "./_components/store-header";
@@ -30,7 +32,8 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function StoreLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  const [shop, items] = await Promise.all([getShop(), loadStoreItems().catch(() => [])]);
+  const [shop, items, collections, drops] = await Promise.all([getShop(), loadStoreItems().catch(() => []), liveLandingPages(), upcomingDrops()]);
+  const hasCollections = collections.length + drops.length > 0;
   const categories = categoryTiles(items);
   const { storefront } = shop;
   const name = shop.shopName || "Shop";
@@ -48,6 +51,11 @@ export default async function StoreLayout({ children }: Readonly<{ children: Rea
       <StoreHeader
         shopName={name}
         categories={categories.map((category) => ({ label: titleCase(category.value), href: `/shop?category=${encodeURIComponent(category.value)}` }))}
+        collections={collections
+          .filter((page) => page.featured)
+          .slice(0, 2)
+          .map((page) => ({ label: page.title, href: landingHref(page.slug) }))}
+        hasCollections={hasCollections}
         hasSale={items.some(isOnSale)}
       />
       <div id="content" tabIndex={-1}>{children}</div>
@@ -63,6 +71,7 @@ export default async function StoreLayout({ children }: Readonly<{ children: Rea
             <h2>Shop</h2>
             <ul>
               <li><Link href="/shop">Everything</Link></li>
+              {hasCollections ? <li><Link href="/collections">Collections</Link></li> : null}
               {categories.slice(0, 6).map((category) => (
                 <li key={category.value}><Link href={`/shop?category=${encodeURIComponent(category.value)}`}>{titleCase(category.value)}</Link></li>
               ))}

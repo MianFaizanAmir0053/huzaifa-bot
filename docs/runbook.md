@@ -4,7 +4,7 @@
 
 1. Apply every file in `supabase/migrations/` in filename order (SQL Editor or `supabase db push`). Later files depend on earlier ones.
 2. The storage buckets (`product-images` public, `inbound-media` private) are created by `202609280004_create_storage_buckets.sql`.
-3. Create the admin: from `apps/web`, run `ADMIN_PASSWORD='…' pnpm create-admin`. It creates the Auth user for `ADMIN_EMAIL` and the `admin_users` row. Safe to re-run.
+3. Create the owner: from `apps/web`, run `ADMIN_PASSWORD='…' pnpm create-admin`. It creates the Auth user for `ADMIN_EMAIL` and its `admin_users` row as the owner. Safe to re-run. Staff accounts are added later under **Admin → Team**.
 4. Check: sign in at `/login`; Products and Conversations load.
 
 Features that switch on with a migration (the code works without them and turns them on by itself once applied):
@@ -17,6 +17,11 @@ Features that switch on with a migration (the code works without them and turns 
 | `202610060001_order_followups.sql` | Order follow-ups: one reminder to a customer who saw the priced summary but didn't confirm, and WhatsApp notes to you about quiet carts and placed orders you haven't confirmed (**Shop info → Orders in WhatsApp**). |
 | `202610060002_product_image_embeddings.sql` | Photo search: a customer's photo (often a screenshot of your own post) is matched against your product photos, and the AI compares the closest ones by eye before saying it's the same item. After applying it, press **Products → Update search index** once; new photos are indexed by themselves. |
 | `202612020001_storefront.sql` | The online store's checkout and order tracking, sale prices, featured products and colour groups, stock edits under **Inventory**, visit counting, **Analytics** and **Customers**. Website orders share the orders table (`channel = 'web'`, no chat). |
+| `202612050001_landing_pages.sql` | **Landing pages**: campaign and collection pages with a cover photo, a short story and hand-picked products, shared at `/collections/<slug>`. |
+| `202612050002_drops.sql` | Drops: a landing page whose products stay hidden until it opens, with a countdown and a list of WhatsApp numbers to tell when it does. |
+| `202612050003_influencers.sql` | **Influencers**: each gets a link (`/r/<code>`); visits are counted and website orders within 30 days are credited to them. |
+| `202612050004_order_packing_history.sql` | The Packed step and tracking numbers (both shown on the customer's order page), and each order's History. |
+| `202612050005_staff_roles.sql` | Owner and staff roles. Add staff under **Team**; they can handle orders and product photos, nothing else. Apply after `202612050004`. |
 
 Each file is safe to run once in the SQL Editor (paste the whole file, Run). They were tested on Postgres 17 with pgvector before release.
 
@@ -24,7 +29,7 @@ Never put the service-role key in a `NEXT_PUBLIC_` variable.
 
 ## 2. Vercel (web + brain)
 
-1. New project from the repo, **Root Directory `apps/web`**, framework Next.js, Node 22.
+1. New project from the repo, **Root Directory `apps/web`**, framework Next.js, Node 22. Also set two build variables: `ENABLE_EXPERIMENTAL_COREPACK=1`, so the install uses the pnpm pinned in the root `package.json` (an older pnpm may refuse the lockfile, whose WhatsApp patch is set up the pnpm 10 way), and `PUPPETEER_SKIP_DOWNLOAD=true`, so the install doesn't download the gateway's Chromium, which the web app never uses.
 2. Environment variables (Production): everything in `apps/web/.env.example`:
    - `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` (or `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`), `SUPABASE_SERVICE_ROLE_KEY`
    - `GATEWAY_HMAC_SECRET`, `GATEWAY_ADMIN_TOKEN` — same values as Railway
@@ -38,6 +43,7 @@ Never put the service-role key in a `NEXT_PUBLIC_` variable.
    - `APP_BASE_URL` (optional, e.g. `https://shop.example.com`): links in the owner's new-order alerts, and the store's sitemap and share links. On Vercel the production URL is used automatically.
    - `CRON_SECRET` — random, 16+ chars; Vercel sends it to the daily media cleanup (`vercel.json`)
    - Gemini free tier: keys from one Google project share its limits (about 20 requests a day on `gemini-flash-latest`, a few per minute on the others). For real traffic enable billing on that project; the bot then keeps using the stronger model.
+   - Optional, replies through an OpenAI-compatible service instead of Google: `AI_BASE_URL` (its `/v1` address) and `AI_API_KEY` (one key or several, comma-separated), with `AI_MODEL_PRO`, `AI_MODEL_FALLBACKS` and `AI_MODEL_FAST` naming its models. When both are set, replies, summaries and photo reading go only there; meaning and photo search keep using `GEMINI_API_KEY`. If that account runs out of credit, every reply falls back to the keyword rules: keep it topped up, or leave `AI_BASE_URL` unset to answer with the Gemini keys.
 3. Deploy, then open `/login`.
 
 Gateway endpoints (HMAC-signed, `x-huzaifa-timestamp` + `x-huzaifa-signature` = hex SHA-256 HMAC of `<timestamp>.<raw body>`, 5-minute window, 64 KB max):
@@ -46,7 +52,7 @@ Gateway endpoints (HMAC-signed, `x-huzaifa-timestamp` + `x-huzaifa-signature` = 
 ## 3. Railway (WhatsApp gateway)
 
 1. New service from the repo. Railway reads `apps/gateway/railway.json` (Dockerfile build from the repo root). If asked, set the config path to `apps/gateway/railway.json`.
-2. Variables: everything in `apps/gateway/.env.example`, with `BRAIN_BASE_URL` = the Vercel URL, `WHATSAPP_AUTH_PATH=/data/wwebjs-auth`, `WEBHOOK_TIMEOUT_MS=45000` and `PRODUCT_MEDIA_ORIGIN` = your Supabase project URL (required: product photos are only fetched from there). `FOLLOWUP_INTERVAL_MS` (default 300000, 0 = off) is how often the gateway asks the brain for due follow-ups (`POST /api/gateway/followups`); it only asks while WhatsApp is connected.
+2. Variables: everything in `apps/gateway/.env.example`, with `BRAIN_BASE_URL` = the Vercel URL, `WHATSAPP_AUTH_PATH=/data/wwebjs-auth`, `WEBHOOK_TIMEOUT_MS=45000` and `PRODUCT_MEDIA_ORIGIN` = your Supabase project URL (required: product photos are only fetched from there). `FOLLOWUP_INTERVAL_MS` (default 300000, 0 = off) is how often the gateway asks the brain for due follow-ups (`POST /api/gateway/followups`); it only asks while WhatsApp is connected. `WHATSAPP_USER_AGENT` (optional) replaces the desktop Chrome identity shown to WhatsApp: set it to a current Chrome only if linking is refused as an outdated browser.
 3. **Volume**: attach a volume mounted at `/data`. Railway mounts volumes as root while the image runs as the `node` user, so also set `RAILWAY_RUN_UID=0`; otherwise the WhatsApp login can't be saved and you'd rescan the QR after every restart.
 4. Generate a public domain for the service (needed for `GATEWAY_BASE_URL`).
 5. Check `GET /health/live` → 200. Open the admin → WhatsApp and scan the QR with the **bot** phone (WhatsApp → Settings → Linked devices).
@@ -67,6 +73,12 @@ Gateway endpoints (HMAC-signed, `x-huzaifa-timestamp` + `x-huzaifa-signature` = 
 - Photo search (after the photo migration and with product photos uploaded): **Products → Update search index**, then send a screenshot of one of your product posts from the second phone. The bot should show that product and say it's the one; a photo of something you don't sell should get "don't have that exact one" plus the closest items. Each run's photo matches and timings are in `agent_runs.candidate_scores.photo`.
 - Online store (after the storefront migration): fill **Admin → Online store**, order something from a phone with a real number, and check that it shows under **Orders**, the WhatsApp alert arrives, **Confirm order** lowers the stock and the customer's page moves on. Then cancel it and check that the stock comes back.
 - Follow-ups (after the follow-ups migration): from the second phone get an order summary and don't answer. During opening hours you get one reminder after the delay set in **Shop info** (default 1 hour), and about an hour later the owner number gets a "🛒 A cart is waiting for a confirm" note; **Orders → Open carts** shows "Summary sent … · reminded …". Reply *confirm* to the reminder and the order is placed as usual.
+- Packing and tracking (after the packing migration): take an order through **Confirm order** → **Mark as packed** → **Mark as shipped** with a tracking number. The customer's order page shows each step and the tracking number, and the order's **History** lists every change and who made it. Packing can be skipped.
+- Order status in WhatsApp: from the phone that placed a website order, ask the bot "mera order kahan hai?". It answers with a status card: order number, status, tracking number once shipped, items, total and the link to the order page. From another phone, asking about that order number gets a request for the phone number it was placed with; only the right number shows the card.
+- Landing pages (after the landing pages migration): **Marketing → Landing pages** → add a page with a cover photo, a short story and a few products, set it **Live now** and open `/collections/<slug>` on a phone.
+- Drops (after the drops migration): make a landing page a drop that opens in a few minutes. Until then its pieces are missing from the store, checkout and the bot's answers, and the page shows a countdown that takes WhatsApp numbers; at the opening time everything appears. The numbers are listed on the page's admin screen: message each one from its WhatsApp link (nothing is sent automatically).
+- Influencers (after the influencers migration): **Marketing → Influencers** → add one, open their `/r/<code>` link in a private window and place a website order. The order shows **Sent by** that influencer and their row counts the visit and the order; commission counts once the order is delivered. For an order taken in WhatsApp, pick the influencer under **Sent by** on the order page.
+- Staff (after the roles migration): **Team** → add a staff account. Its temporary password is shown once; give it to them yourself (no email is sent). Signed in as staff (private window), only **Orders**, **Products** (for photos) and **Account** open; they change the password under **Account**. Remove the test account afterwards.
 
 ## 5. Recovery
 
@@ -95,10 +107,16 @@ Gateway endpoints (HMAC-signed, `x-huzaifa-timestamp` + `x-huzaifa-signature` = 
 | Photo search panel says "off", or photos never match | Apply `202610060002_product_image_embeddings.sql`, then **Update search index**. Only products with photos can be found by photo; `candidate_scores.photo.error` on a run says why a lookup failed. |
 | No order reminders or cart notes | Apply `202610060001_order_followups.sql`; check **Shop info** (reminder delay not "Never", notes ticked) and opening hours (nothing is sent while closed, and customers never between 10pm and 9am). Gateway log "Brain has no follow-up endpoint yet" = the web app on Vercel is older than the gateway: redeploy it. A customer gets at most one reminder per summary, only if they haven't written since and wrote within the last day. |
 | Stuck at "authenticated" after a restart | The gateway restarts its browser automatically after 2 minutes (up to 3 times); if the admin then says to relink, Unlink number and scan again. |
+| A page says "Apply the database migration … to switch them on" | Apply that file from `supabase/migrations/` in the SQL Editor (section 1); the page switches on by itself. |
+| Replies turned plain and rule-based; runs show `HTTP 403: INSUFFICIENT_BALANCE` (or 401) | The account behind `AI_BASE_URL` is out of credit or its key is wrong (the errors are in `agent_runs.candidate_scores.attempts`). Top it up, or remove `AI_BASE_URL` in Vercel and redeploy so replies use the Gemini keys. |
+| The bot won't talk about a customer's order | By design it only discusses orders placed in that chat, with that WhatsApp number, or named by order number together with the phone it was placed with (the same rule as the store's tracking page). Find the order under **Orders** and answer yourself. |
+| A staff member can't open a page | Staff handle orders and product photos only; everything else needs the owner account. |
 
 ## 6. Security and privacy
 
 - Use a dedicated WhatsApp number with no irreplaceable history.
+- The repository is public: keys and secrets live only in Vercel and Railway variables and in git-ignored `.env*` files, never in code or docs.
+- Everyone signs in with their own account: add helpers under **Team** instead of sharing the owner password. Removing someone under **Team** cuts them off at once. Resetting a password stops sign-ins with the old one, but a session already open keeps working until its token expires, within the hour.
 - Rotate `GATEWAY_HMAC_SECRET` and `GATEWAY_ADMIN_TOKEN` together (update Vercel and Railway, redeploy both).
 - Customer photos are deleted after 30 days by `/api/cron/cleanup-media`; message text stays.
 - A customer's data can be deleted from their conversation page (Privacy → Delete customer data).

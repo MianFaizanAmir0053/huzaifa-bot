@@ -6,7 +6,7 @@ import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { normalizePhone } from "@/orders/cart";
 import { StorefrontSettingsSchema } from "@/shop/settings";
 import { loadShopSettings, saveShopSettings } from "@/shop/settings-store";
-import type { ActionState } from "../products/actions";
+import type { ActionState } from "@/components/admin/form-status";
 
 const LABELS: Record<string, string> = { whatsappNumber: "WhatsApp number", instagramUrl: "Instagram", facebookUrl: "Facebook", tiktokUrl: "TikTok", email: "Email" };
 

@@ -136,11 +136,11 @@ export async function readImportPhoto(formData: FormData): Promise<PhotoReading>
   if (!(photo instanceof File) || !PRODUCT_IMAGE_MIME_TYPES.includes(photo.type as ProductImageMimeType) || photo.size === 0 || photo.size > PHOTO_MAX_BYTES) {
     return { ok: false, error: "That photo can't be read." };
   }
-  const { geminiKeys, proModel, fastModel, fallbackModels } = getVisionEnvironment();
-  if (!geminiKeys.length) return { ok: false, error: "AI filling is off. Set GEMINI_API_KEY in the server environment." };
+  const { chatKeys, chatBaseUrl, proModel, fastModel, fallbackModels } = getVisionEnvironment();
+  if (!chatKeys.length) return { ok: false, error: "AI filling is off. Set AI_API_KEY (or GEMINI_API_KEY) in the server environment." };
   try {
     const bytes = Buffer.from(await photo.arrayBuffer());
-    const { suggestion } = await suggestFromProductImage({ apiKey: geminiKeys, model: proModel, fallbackModels: [...fallbackModels, fastModel], imageBase64: bytes.toString("base64"), mimeType: photo.type });
+    const { suggestion } = await suggestFromProductImage({ apiKey: chatKeys, baseUrl: chatBaseUrl, model: proModel, fallbackModels: [...fallbackModels, fastModel], imageBase64: bytes.toString("base64"), mimeType: photo.type });
     if (!suggestion.isProduct) return { ok: false, error: "The photo doesn't look like a product." };
     const { name, category, color, material, description, styleTags } = suggestion;
     return { ok: true, fill: { name, category, color, material, description, styleTags } };

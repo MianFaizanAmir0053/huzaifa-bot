@@ -17,7 +17,7 @@ export type OrderDraft = {
   // Fingerprint of the summary the customer was last shown (see orderFingerprint).
   summaryFingerprint: string | null;
 };
-export type OrderStatus = "draft" | "placed" | "confirmed" | "shipped" | "delivered" | "cancelled";
+export type OrderStatus = "draft" | "placed" | "confirmed" | "packed" | "shipped" | "delivered" | "cancelled";
 export type RecentOrder = { id: string; number: number; status: Exclude<OrderStatus, "draft">; placedAt: string | null };
 // `available` is false until the orders migration is applied; the bot then hands buyers to the team.
 export type OrderState = { available: boolean; draft: OrderDraft | null; recent: RecentOrder | null };
@@ -393,6 +393,7 @@ export function renderOrderAlert(input: {
 const STATUS_TEXT: Record<RecentOrder["status"], string> = {
   placed: "placed, waiting for the shop to confirm",
   confirmed: "confirmed by the shop, being prepared",
+  packed: "packed, about to be handed to the courier",
   shipped: "shipped",
   delivered: "delivered",
   cancelled: "cancelled",
@@ -405,6 +406,8 @@ export function orderContext(input: {
   products: ReadonlyMap<string, CatalogItem>;
   pricing: DeliveryPricing;
   whatsappPhone?: string | null;
+  // False when ORDERS ON FILE (orders/lookup.ts) already lists their placed orders.
+  showRecent?: boolean;
   now?: Date;
 }): string {
   const { state, refs, products, pricing } = input;
@@ -431,7 +434,7 @@ export function orderContext(input: {
     rows.push("No open order.");
   }
   if (input.whatsappPhone) rows.push(`Their WhatsApp number: ${formatPhone(input.whatsappPhone)} (you may ask if it's fine for delivery calls)`);
-  if (state.recent) {
+  if (state.recent && input.showRecent !== false) {
     const placed = state.recent.placedAt ? ` on ${state.recent.placedAt.slice(0, 10)}` : "";
     rows.push(`Their last order: #${state.recent.number}${placed} — ${STATUS_TEXT[state.recent.status]}.`);
   }

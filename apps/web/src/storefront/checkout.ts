@@ -150,6 +150,7 @@ export function describeOrderError(message: string): { text: string; refreshCart
   }
   if (message.startsWith("price_changed")) return { text: "A price in your bag just changed. Check the new total and order again.", refreshCart: true };
   if (message.startsWith("unknown_product_or_size")) return { text: "Something in your bag is no longer available. We've updated your bag.", refreshCart: true };
+  if (message.startsWith("product_not_released")) return { text: "Something in your bag isn't out yet. We've updated your bag.", refreshCart: true };
   if (message.startsWith("too_many_orders")) return { text: "You've placed several orders in the last hour. Message us on WhatsApp and we'll help you with the next one.", refreshCart: false };
   return { text: "We couldn't place your order. Nothing was charged or sent. Please try again.", refreshCart: false };
 }

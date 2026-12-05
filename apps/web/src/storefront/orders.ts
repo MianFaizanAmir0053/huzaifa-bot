@@ -90,7 +90,10 @@ export type CustomerOrder = {
   itemsTotalPkr: number;
   deliveryFeePkr: number | null;
   cancelReason: string | null;
-  times: Partial<Record<"placed" | "confirmed" | "shipped" | "delivered" | "cancelled", string>>;
+  // False until the packing migration is applied: the page then leaves out the Packed step.
+  packing: boolean;
+  trackingNumber: string | null;
+  times: Partial<Record<"placed" | "confirmed" | "packed" | "shipped" | "delivered" | "cancelled", string>>;
   items: { name: string; sku: string; size: string; quantity: number; unitPricePkr: number; href: string | null; image: string | null }[];
 };
 
@@ -113,6 +116,9 @@ type OrderRow = {
   shipped_at: string | null;
   delivered_at: string | null;
   cancelled_at: string | null;
+  // Missing until the packing migration is applied.
+  packed_at?: string | null;
+  tracking_number?: string | null;
   order_items: {
     product_name: string;
     sku: string;
@@ -124,16 +130,17 @@ type OrderRow = {
   }[];
 };
 
+const ORDER_COLUMNS =
+  "order_number, status, customer_name, phone, address, city, customer_note, payment_method, items_total_pkr, delivery_fee_pkr, cancel_reason, placed_at, confirmed_at, shipped_at, delivered_at, cancelled_at";
+const PACKING_COLUMNS = ", packed_at, tracking_number";
+const ITEM_COLUMNS = ", order_items(product_name, sku, size_label, quantity, unit_price_pkr, line_number, products(status, product_images(storage_path, sort_order)))";
+
 export async function getCustomerOrder(token: string): Promise<CustomerOrder | null> {
   if (!UUID.test(token)) return null;
-  const { data, error } = await createSupabaseServiceClient()
-    .from("orders")
-    .select(
-      "order_number, status, customer_name, phone, address, city, customer_note, payment_method, items_total_pkr, delivery_fee_pkr, cancel_reason, placed_at, confirmed_at, shipped_at, delivered_at, cancelled_at, order_items(product_name, sku, size_label, quantity, unit_price_pkr, line_number, products(status, product_images(storage_path, sort_order)))",
-    )
-    .eq("access_token", token)
-    .neq("status", "draft")
-    .maybeSingle<OrderRow>();
+  const select = (columns: string) => createSupabaseServiceClient().from("orders").select(columns).eq("access_token", token).neq("status", "draft").maybeSingle<OrderRow>();
+  let { data, error } = await select(ORDER_COLUMNS + PACKING_COLUMNS + ITEM_COLUMNS);
+  // Before the packing migration the order still shows, without its packing time and tracking number.
+  if (error && isMissingSchema(error)) ({ data, error } = await select(ORDER_COLUMNS + ITEM_COLUMNS));
   if (error) {
     if (isMissingSchema(error)) return null;
     throw new Error(`Could not load the order: ${error.message}`);
@@ -151,9 +158,12 @@ export async function getCustomerOrder(token: string): Promise<CustomerOrder | n
     itemsTotalPkr: data.items_total_pkr,
     deliveryFeePkr: data.delivery_fee_pkr,
     cancelReason: data.cancel_reason,
+    packing: data.packed_at !== undefined,
+    trackingNumber: data.tracking_number ?? null,
     times: {
       placed: data.placed_at ?? undefined,
       confirmed: data.confirmed_at ?? undefined,
+      packed: data.packed_at ?? undefined,
       shipped: data.shipped_at ?? undefined,
       delivered: data.delivered_at ?? undefined,
       cancelled: data.cancelled_at ?? undefined,

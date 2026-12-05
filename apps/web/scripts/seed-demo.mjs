@@ -190,7 +190,10 @@ async function ensureAdmin() {
   let user = list?.users.find((candidate) => candidate.email === email);
   if (user) await must(db.auth.admin.updateUserById(user.id, { password }), "admin password");
   else user = (await must(db.auth.admin.createUser({ email, password, email_confirm: true }), "admin user")).user;
-  await must(db.from("admin_users").upsert({ user_id: user.id }), "admin membership");
+  // The owner: new members default to staff. Before the staff-roles migration there is no role column (PGRST204).
+  const owner = await db.from("admin_users").upsert({ user_id: user.id, role: "owner" });
+  if (owner.error?.code === "PGRST204") await must(db.from("admin_users").upsert({ user_id: user.id }), "admin membership");
+  else if (owner.error) throw new Error(`admin membership: ${owner.error.message}`);
   console.log(`Admin ready: ${email}`);
 }
 

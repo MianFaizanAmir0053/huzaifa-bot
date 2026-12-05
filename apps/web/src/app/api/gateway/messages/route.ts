@@ -70,10 +70,11 @@ export async function POST(request: Request): Promise<Response> {
       shop,
       publicUrl: productImagePublicUrl,
       loadImage: createInboundImageLoader(service),
-      // Without a Gemini key the bot answers with rules (greetings, search, closest items, handoff).
-      agent: vision.geminiKeys.length
+      // Without an AI key the bot answers with rules (greetings, search, closest items, handoff).
+      agent: vision.chatKeys.length
         ? {
-            apiKey: vision.geminiKeys,
+            apiKey: vision.chatKeys,
+            baseUrl: vision.chatBaseUrl,
             // The stronger model writes replies. When it is overloaded (503s are common at peak), the other full
             // models take over before the lite one, which writes plainer replies.
             models: [...new Set([vision.proModel, ...vision.fallbackModels, vision.fastModel])],

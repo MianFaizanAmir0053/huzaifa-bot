@@ -5,6 +5,7 @@ import { OrderError, type AgentRunRecord, type BrainRepository, type Conversatio
 import type { CatalogItem } from "../catalog/search";
 import type { PhotoHit, SemanticHit } from "../catalog/semantic";
 import { EMPTY_DETAILS, NO_ORDERS, orderFingerprint, type OrderDraft, type OrderState } from "../orders/cart";
+import { NO_LOOKUP, type FoundOrder, type OrderLookup, type OrderLookupQuery } from "../orders/lookup";
 import { DEFAULT_SHOP_SETTINGS } from "../shop/settings";
 import type { StoredMessage } from "./memory";
 import { processInboundMessage, type OrchestratorDependencies } from "./orchestrator";
@@ -134,6 +135,13 @@ class FakeRepository implements BrainRepository {
   async matchProductImages(_embedding: readonly number[], count: number, minSimilarity: number): Promise<PhotoHit[]> {
     this.photoQueries.push({ count, minSimilarity });
     return this.photo;
+  }
+  // Placed orders the customer may ask about; NO_LOOKUP is a database without the orders migration.
+  lookup: OrderLookup = NO_LOOKUP;
+  lookupQueries: OrderLookupQuery[] = [];
+  async findCustomerOrders(query: OrderLookupQuery): Promise<OrderLookup> {
+    this.lookupQueries.push(query);
+    return this.lookup;
   }
 }
 
@@ -705,7 +713,7 @@ describe("photo search", () => {
     expect(JSON.parse(bodies[0]!).systemInstruction.parts[0].text).toContain("Never say it's the same item unless it clearly looks the same");
     expect(response.actions.map((action) => action.type)).toEqual(["text", "image"]);
     expect(repository.runs[0]?.diagnostics).toMatchObject({ photo: { hits: ["Ruby Kurta 0.72"], compared: 1 } });
-    expect(repository.runs[0]?.promptVersion).toBe("agent-v6");
+    expect(repository.runs[0]?.promptVersion).toBe("agent-v7");
   });
 
   it("leaves the photo to the model alone when nothing looks like it", async () => {
@@ -832,5 +840,145 @@ describe("repeated product cards (from a real chat)", () => {
     const agentFetch = vi.fn<typeof fetch>(async () => gemini({ messages: ["Ye rahi details 👇"], show_products: ["P1"] }));
     const response = await processInboundMessage(message("iski price dobara batao"), deps(repository, { agent: agentDeps(agentFetch) }));
     expect(texts(response.actions)[1]).toContain("*Emerald Lawn Kurta*");
+  });
+});
+
+// "Mera order kahan hai?": placed orders (WhatsApp or website) the customer may hear about, and only those.
+describe("order status", () => {
+  const shipped: FoundOrder = {
+    number: 1639,
+    status: "shipped",
+    channel: "web",
+    placedAt: "2026-09-26T08:00:00Z",
+    items: [{ name: "Woven Wool Shawl", size: "Free", quantity: 1 }],
+    itemsTotalPkr: 4850,
+    deliveryFeePkr: 0,
+    payment: "cod",
+    trackingNumber: "TCS 7712345678",
+    cancelReason: null,
+    accessToken: "5d6adda3-5f39-441a-8c19-9d99ca9465f2",
+    match: "phone",
+  };
+  const support = "923249469424@c.us";
+
+  it("sends the status card of an order on file right under the message pointing at it", async () => {
+    const repository = new FakeRepository();
+    repository.lookup = { available: true, orders: [shipped] };
+    repository.orders = { available: true, draft: null, recent: { id: "x", number: 1639, status: "shipped", placedAt: "2026-09-26T08:00:00Z" } };
+    const bodies: string[] = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      bodies.push(String(init?.body));
+      return gemini({ messages: ["Ji, ye raha aap ka order #1639 👇", "Aur kuch madad chahiye?"], show_order: 1639 });
+    });
+    const response = await processInboundMessage(
+      message("mera order kahan hai?", { phoneNumber: "923001234567" }),
+      deps(repository, { agent: agentDeps(fetchImpl), adminBaseUrl: "https://shop.example.com/" }),
+    );
+
+    expect(repository.lookupQueries).toEqual([{ conversationId: "conversation-1", whatsappPhone: "923001234567", numbers: [], phones: [] }]);
+    const body = JSON.parse(bodies[0]!);
+    expect(body.systemInstruction.parts[0].text).toContain("ORDER STATUS (orders already placed, in this chat or on the website)");
+    expect(body.generationConfig.responseJsonSchema.required).toContain("show_order");
+    const context: string = body.contents[0].parts[0].text;
+    expect(context).toContain("ORDERS ON FILE (already placed; checked by the system for this customer — the only orders you may discuss)\n- #1639 · website order · placed 26 Sep · shipped (tracking number on file) · Woven Wool Shawl (Free) ×1");
+    // Listed once: ORDERS ON FILE replaces the ORDER section's "last order" line.
+    expect(context).not.toContain("Their last order");
+
+    const replies = texts(response.actions);
+    expect(replies).toHaveLength(3);
+    expect(replies[0]).toBe("Ji, ye raha aap ka order #1639 👇");
+    expect(replies[1]).toBe(
+      [
+        "📦 Order #1639 · 26 Sep",
+        "Status: Courier ke paas hai, raaste mein 🚚",
+        "Tracking: TCS 7712345678",
+        "• Woven Wool Shawl (Free) × 1",
+        "Total: Rs 4,850, cash on delivery",
+        "Poori tafseel: https://shop.example.com/order/5d6adda3-5f39-441a-8c19-9d99ca9465f2",
+      ].join("\n"),
+    );
+    expect(replies[2]).toBe("Aur kuch madad chahiye?");
+    expect(response.actions.some((action) => action.recipientChatId === support)).toBe(false);
+    expect(repository.runs[0]?.outcome).toBe("order_status");
+    expect(repository.runs[0]?.diagnostics).toMatchObject({ orders: { found: [1639], shown: 1639 } });
+  });
+
+  it("never shows an order that isn't on file, and asks for the number and phone instead", async () => {
+    const repository = new FakeRepository();
+    repository.lookup = { available: true, orders: [] };
+    const bodies: string[] = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      bodies.push(String(init?.body));
+      return bodies.length === 1
+        ? gemini({ messages: ["Ye raha aap ka order 👇"], show_order: 1638 })
+        : gemini({ messages: ["Order #1638 ke liye woh phone number bata dein jis se order kiya tha?"], show_order: 0 });
+    });
+    const response = await processInboundMessage(message("order #1638 ka status?"), deps(repository, { agent: agentDeps(fetchImpl) }));
+
+    expect(repository.lookupQueries[0]).toMatchObject({ numbers: [1638], phones: [] });
+    const context: string = JSON.parse(bodies[0]!).contents[0].parts[0].text;
+    expect(context).toContain("None for this chat or their WhatsApp number.");
+    expect(context).toContain("They mentioned order #1638: no order matches");
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toContain("show_order 1638 isn't in ORDERS ON FILE");
+    // Repeating the number they wrote is fine; it says nothing about whether that order exists.
+    expect(texts(response.actions)).toEqual(["Order #1638 ke liye woh phone number bata dein jis se order kiya tha?"]);
+    expect(repository.runs[0]?.diagnostics).toMatchObject({ orders: { found: [] } });
+  });
+
+  it("looks orders up with the order number and phone the customer wrote earlier in the chat", async () => {
+    const repository = new FakeRepository();
+    repository.history = [
+      { id: "h1", direction: "inbound", source: "customer", contentType: "text", text: "Website se order kiya tha, number 1639, phone 0300-1234567", mediaPath: null, occurredAt: "2026-09-28T15:58:00Z" },
+      { id: "h2", direction: "outbound", source: "agent", contentType: "text", text: "Shukriya! Ek minute.", mediaPath: null, occurredAt: "2026-09-28T15:58:10Z" },
+    ];
+    repository.lookup = { available: true, orders: [{ ...shipped, match: "given" }] };
+    const fetchImpl = vi.fn<typeof fetch>(async () => gemini({ messages: ["Ye raha 👇"], show_order: 1639 }));
+    const response = await processInboundMessage(message("status?"), deps(repository, { agent: agentDeps(fetchImpl) }));
+    expect(repository.lookupQueries).toEqual([{ conversationId: "conversation-1", whatsappPhone: null, numbers: [1639], phones: ["923001234567"] }]);
+    expect(texts(response.actions)[1]).toMatch(/^📦 Order #1639/);
+    // No page link without the app's URL.
+    expect(texts(response.actions)[1]).not.toContain("/order/");
+  });
+
+  it("without the AI, answers a status question with the card instead of treating it as a new order", async () => {
+    const repository = new FakeRepository();
+    repository.lookup = { available: true, orders: [shipped] };
+    const response = await processInboundMessage(message("mera order kahan hai?"), deps(repository));
+    const replies = texts(response.actions);
+    expect(replies[0]).toBe("Ye raha aap ke order ka status 👇");
+    expect(replies[1]).toMatch(/^📦 Order #1639 · 26 Sep\nStatus: Courier ke paas hai/);
+    expect(repository.handoffs).toHaveLength(0);
+    expect(repository.runs[0]?.outcome).toBe("order_status");
+  });
+
+  it("without the AI, an order number written with the phone it was placed with counts as asking", async () => {
+    const repository = new FakeRepository();
+    repository.lookup = { available: true, orders: [{ ...shipped, match: "given" }] };
+    const response = await processInboundMessage(message("1639 0300 1234567"), deps(repository));
+    expect(repository.lookupQueries[0]).toMatchObject({ numbers: [1639], phones: ["923001234567"] });
+    expect(texts(response.actions)[1]).toMatch(/^📦 Order #1639/);
+  });
+
+  it("without the AI, hands a status question to the team when no order is on file", async () => {
+    const repository = new FakeRepository();
+    repository.lookup = { available: true, orders: [] };
+    const response = await processInboundMessage(message("mera order kahan hai?"), deps(repository));
+    const alert = response.actions.find((action) => action.recipientChatId === support);
+    expect(alert?.type === "text" ? alert.text : "").toContain("Reason: Asks about an order; none found for this chat or their WhatsApp number (AI unavailable)");
+    expect(texts(response.actions)[0]).toMatch(/team/i);
+    expect(texts(response.actions).some((text) => text.startsWith("📦"))).toBe(false);
+  });
+
+  it("falls back to the rules, never to a stranger's order, when the model keeps naming one not on file", async () => {
+    const repository = new FakeRepository();
+    repository.lookup = { available: true, orders: [shipped] };
+    const fetchImpl = vi.fn<typeof fetch>(async () => gemini({ messages: ["Ye raha 👇"], show_order: 1640 }));
+    const response = await processInboundMessage(message("order 1640 kahan hai?"), deps(repository, { agent: agentDeps(fetchImpl) }));
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(repository.runs[0]?.errorCode).toBe("agent_fact_check");
+    const cards = texts(response.actions).filter((text) => text.startsWith("📦"));
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatch(/^📦 Order #1639/);
   });
 });

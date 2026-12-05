@@ -4,9 +4,10 @@ import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { cache } from "react";
+import { checkAdmin } from "@/auth/admin";
 import { getAppBaseUrl } from "@/config/env";
 import { colorwaysOf, getShop, loadStoreItems, toStoreProduct } from "@/storefront/catalog";
-import { relatedItems } from "@/storefront/filter";
+import { relatedItems, type StoreItem } from "@/storefront/filter";
 import { discountPercent, formatRs, productHref, titleCase } from "@/storefront/types";
 import { ProductCard } from "../../_components/product-card";
 import { SaveButton } from "../../_components/save-button";
@@ -23,9 +24,15 @@ const findItem = cache(async (param: string) => {
   } catch {
     return null;
   }
+  const matches = (candidate: StoreItem) => candidate.sku.toLowerCase() === sku;
   const items = await loadStoreItems();
-  const item = items.find((candidate) => candidate.sku.toLowerCase() === sku);
-  return item ? { item, items } : null;
+  const item = items.find(matches);
+  if (item) return { item, items, preview: false };
+  // A piece waiting for a drop to open: only a signed-in admin can open it, as a preview.
+  const all = await loadStoreItems({ withUnreleased: true });
+  const waiting = all.find(matches);
+  if (!waiting || !(await checkAdmin()).ok) return null;
+  return { item: waiting, items: all, preview: true };
 });
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
@@ -39,6 +46,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     description: description.slice(0, 160),
     alternates: { canonical: product.href },
     openGraph: { title, description: description.slice(0, 160), images: product.images.slice(0, 1) },
+    robots: found.preview ? { index: false, follow: false } : undefined,
   };
 }
 
@@ -48,7 +56,7 @@ const safeJson = (value: unknown) => JSON.stringify(value).replace(/</g, "\\u003
 export default async function ProductPage({ params }: Props) {
   const found = await findItem((await params).sku);
   if (!found) notFound();
-  const { item, items } = found;
+  const { item, items, preview } = found;
   const shop = await getShop();
   const product = toStoreProduct(item);
   const colorways = colorwaysOf(items, item);
@@ -60,8 +68,14 @@ export default async function ProductPage({ params }: Props) {
 
   return (
     <main className="wrap product-page">
-      <ProductViewCounter productId={product.id} />
-      <script
+      {preview ? (
+        <p className="notice product-preview" role="status">
+          Preview: this piece is hidden until its drop opens. Only you can see it.
+        </p>
+      ) : (
+        <ProductViewCounter productId={product.id} />
+      )}
+      {preview ? null : <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{
           __html: safeJson({
@@ -84,7 +98,7 @@ export default async function ProductPage({ params }: Props) {
             },
           }),
         }}
-      />
+      />}
       <nav className="crumbs" aria-label="Breadcrumb">
         <Link href="/shop">Shop</Link>
         <span aria-hidden="true">/</span>

@@ -106,6 +106,19 @@ describe("fact checker (review findings)", () => {
     }
   });
 
+  it("lets the number of one of their orders be said, never as money", () => {
+    const refs = createProductRefs();
+    refFor(refs, kurta);
+    const readBackNumbers = amountsIn("1639");
+    const issues = (text: string) =>
+      composeReply({ draft: { language: "roman_ur", messages: [text], showProducts: [] }, chatId: "c", refs, products: new Map([[kurta.id, kurta]]), publicUrl: () => "", readBackNumbers }).issues.join(" | ");
+    expect(issues("Aap ka order #1639 courier ke paas hai 👇")).toBe("");
+    expect(issues("آپ کا آرڈر #1639 راستے میں ہے")).toBe("");
+    for (const text of ["Order #1639 ka total Rs 1639 hai", "Order #1640 courier ke paas hai", "Ye kurta 1639 ka hai"]) {
+      expect(issues(text), text).toContain("amount");
+    }
+  });
+
   it("treats '2 pieces wala suit' as a style, not a stock count", () => {
     expect(issuesOf("Ye 2 pieces wala suit hai")).toBe("");
     expect(issuesOf("Bas 2 pieces reh gaye")).toContain("quantity");

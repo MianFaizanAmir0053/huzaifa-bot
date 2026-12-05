@@ -216,10 +216,13 @@ async function main() {
   const rulesOnly = args.includes("--rules");
   const env = loadEnv();
   const keys = parseGeminiKeys(env.GEMINI_API_KEY);
-  if (!rulesOnly && keys.length === 0) throw new Error("GEMINI_API_KEY missing (apps/web/.env.local). Use --rules for a rules-only baseline.");
-  const pro = env.GEMINI_MODEL_PRO || "gemini-flash-latest";
-  const fast = env.GEMINI_MODEL_FAST || "gemini-flash-lite-latest";
-  const agent = rulesOnly ? undefined : { apiKey: keys, models: [...new Set([pro, ...parseModelList(env.GEMINI_MODEL_FALLBACKS), fast])], budgetMs: 30_000 };
+  // Replies go through AI_BASE_URL (OpenAI-compatible) when it and AI_API_KEY are set, as in the app.
+  const compatible = env.AI_BASE_URL && parseGeminiKeys(env.AI_API_KEY).length ? { baseUrl: env.AI_BASE_URL, keys: parseGeminiKeys(env.AI_API_KEY) } : null;
+  if (!rulesOnly && !compatible && keys.length === 0) throw new Error("AI_API_KEY or GEMINI_API_KEY missing (apps/web/.env.local). Use --rules for a rules-only baseline.");
+  const pro = compatible ? env.AI_MODEL_PRO || "gemini-3.6-flash" : env.GEMINI_MODEL_PRO || "gemini-flash-latest";
+  const fast = compatible ? env.AI_MODEL_FAST || "deepseek-v4.1-flash" : env.GEMINI_MODEL_FAST || "gemini-flash-lite-latest";
+  const fallbacks = parseModelList(compatible ? env.AI_MODEL_FALLBACKS : env.GEMINI_MODEL_FALLBACKS);
+  const agent = rulesOnly ? undefined : { apiKey: compatible?.keys ?? keys, baseUrl: compatible?.baseUrl, models: [...new Set([pro, ...fallbacks, fast])], budgetMs: 30_000 };
   const prefixes = only ? only.split(",").filter(Boolean) : [];
   const cases = EVAL_CASES.filter((testCase) => prefixes.length === 0 || prefixes.some((prefix) => testCase.id.startsWith(prefix)));
 

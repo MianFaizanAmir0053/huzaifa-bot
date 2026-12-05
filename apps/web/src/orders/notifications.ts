@@ -2,7 +2,7 @@ import type { Language } from "@huzaifa/contracts";
 
 // What the customer receives on WhatsApp when the owner moves their order on in the admin.
 
-export type OrderUpdateKind = "confirmed" | "shipped" | "delivered" | "cancelled";
+export type OrderUpdateKind = "confirmed" | "packed" | "shipped" | "delivered" | "cancelled";
 
 function firstName(name: string | null): string {
   const first = name?.trim().split(/\s+/)[0];
@@ -18,6 +18,11 @@ export function customerUpdateText(kind: OrderUpdateKind, input: { number: numbe
       en: `Hi${name}! Your order #${number} is confirmed ✅ We'll dispatch it soon.`,
       roman_ur: `Assalam o Alaikum${name}! Aap ka order #${number} confirm ho gaya hai ✅ Jald dispatch kar diya jayega.`,
       ur: `السلام علیکم${name}! آپ کا آرڈر #${number} کنفرم ہو گیا ہے ✅ جلد روانہ کر دیا جائے گا۔`,
+    },
+    packed: {
+      en: `Your order #${number} is packed 📦 It goes to the courier soon.`,
+      roman_ur: `Aap ka order #${number} pack ho gaya hai 📦 Jald courier ke hawale kar diya jayega.`,
+      ur: `آپ کا آرڈر #${number} پیک ہو گیا ہے 📦 جلد کوریئر کے حوالے کر دیا جائے گا۔`,
     },
     shipped: {
       en: `Your order #${number} is on its way 🚚${extra ? ` Tracking: ${extra}` : ""}`,

@@ -87,9 +87,11 @@ export function amountsIn(text: string): Set<string> {
   return new Set((text.match(/\d[\d,]*/g) ?? []).map(toAsciiDigits).filter((value) => value.length >= 2));
 }
 
-// The customer's own address or phone read back to them ("House 1500, Street 7" / "0321 7654321"): only in a
-// sentence about the address or number, and never next to money words.
-const READ_BACK_CONTEXT = /\b(?:address|house|street|block|road|plot|sector|phase|flat|apartment|floor|phone|mobile|number|nambar|contact|gali|makan|mohalla)\b|پتہ|فون|نمبر|مکان|گلی/iu;
+// The customer's own address or phone read back to them ("House 1500, Street 7" / "0321 7654321"), or the number of
+// one of their orders ("order #1639"): only in a sentence about the address, number or order, and never next to
+// money words.
+const READ_BACK_CONTEXT =
+  /\b(?:address|house|street|block|road|plot|sector|phase|flat|apartment|floor|phone|mobile|number|nambar|contact|gali|makan|mohalla|order|orders|parcel)\b|پتہ|فون|نمبر|مکان|گلی|آرڈر|پارسل/iu;
 const MONEY_WORDS = /\b(?:rs|pkr|rupees?|rupay|rupaye|price|prices|qeemat|keemat|charges?|fee|off|discount|advance|payment|pay|total|cod|cash|free)\b|روپے|قیمت|₨/iu;
 
 function inventedAmounts(masked: string, allowed: ReadonlySet<string>, readBack: ReadonlySet<string>): boolean {

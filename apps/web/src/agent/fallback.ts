@@ -2,6 +2,7 @@ import type { Language } from "@huzaifa/contracts";
 import { hasProductIntent, type CatalogItem, type CatalogOverview, type SearchFilters, type SearchResult } from "../catalog/search";
 import type { ShopStatus } from "../shop/settings";
 import { refFor, type DraftReply, type ProductRefs } from "./compose";
+import { orderStatusIntro } from "../orders/lookup";
 
 // Rule-based replies for when Gemini is unavailable. Still never dead-ends: greets small talk,
 // shows matches or the closest items, and otherwise lists what the shop has with one question.
@@ -61,6 +62,8 @@ export type FallbackInput = {
   photoRef?: string;
   // The customer has been waiting a long time (the bot was offline when they wrote).
   late?: boolean;
+  // They asked about a placed order of theirs: its status card (written by code) follows the reply's first message.
+  orderStatus?: boolean;
 };
 
 type Lines = Record<Language, string>;
@@ -125,6 +128,8 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
 
   if (input.wantsHuman) {
     messages.push(handoffLine(input));
+  } else if (input.orderStatus) {
+    messages.push(orderStatusIntro(language));
   } else if (WHO_ARE_YOU.test(input.text)) {
     messages.push(
       pick(
@@ -250,7 +255,11 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
   if (input.late) {
     messages[0] = `${pick({ en: "Sorry for the late reply!", roman_ur: "Maazrat, jawab mein der ho gayi.", ur: "معذرت، جواب میں دیر ہو گئی۔" }, language)} ${messages[0]}`;
   }
-  // Mentioned once, after the actual answer, so the reply still opens like a person would.
-  if (input.firstContact && !input.wantsHuman) messages[0] = `${messages[0]}\n\n${disclosure(language)}`;
+  // Mentioned once, after the actual answer, so the reply still opens like a person would. After an order's status
+  // it's a message of its own, so the card stays right under the line pointing at it.
+  if (input.firstContact && !input.wantsHuman) {
+    if (input.orderStatus) messages.push(disclosure(language));
+    else messages[0] = `${messages[0]}\n\n${disclosure(language)}`;
+  }
   return { language, messages: messages.slice(0, 3), showProducts };
 }

@@ -1,25 +1,31 @@
 import "server-only";
+import { cache } from "react";
 import { isMissingSchema } from "@/catalog/repository";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import type { OrderStatus } from "./cart";
+import type { OrderEvent } from "./history";
 
 // Orders as the owner sees them in the admin. Reads go through RLS (admin only).
 
 export const ORDER_TABS = {
   new: { label: "New", statuses: ["placed"] },
   confirmed: { label: "Confirmed", statuses: ["confirmed"] },
+  // Shown once the packing migration is applied (see orderPackingReady).
+  packed: { label: "Packed", statuses: ["packed"] },
   shipped: { label: "Shipped", statuses: ["shipped"] },
   done: { label: "Delivered", statuses: ["delivered"] },
   cancelled: { label: "Cancelled", statuses: ["cancelled"] },
   carts: { label: "Open carts", statuses: ["draft"] },
-  all: { label: "All", statuses: ["placed", "confirmed", "shipped", "delivered", "cancelled"] },
-} as const satisfies Record<string, { label: string; statuses: readonly OrderStatus[] }>;
+  // Every order but carts. Filtered as "not a cart", so it works whichever statuses the database knows.
+  all: { label: "All", statuses: null },
+} as const satisfies Record<string, { label: string; statuses: readonly OrderStatus[] | null }>;
 export type OrderTab = keyof typeof ORDER_TABS;
 
 export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
   draft: "Cart",
   placed: "New",
   confirmed: "Confirmed",
+  packed: "Packed",
   shipped: "Shipped",
   delivered: "Delivered",
   cancelled: "Cancelled",
@@ -64,8 +70,14 @@ export type OrderDetail = OrderSummary & {
   note: string | null;
   internalNote: string | null;
   cancelReason: string | null;
+  // The influencer credited with the order, once the influencers migration is applied.
+  influencerId: string | null;
+  // False until the packing migration is applied: the order page then skips the Packed step.
+  packingReady: boolean;
+  // The courier's tracking number, saved when the order is marked as shipped.
+  trackingNumber: string | null;
   items: { id: string; productId: string | null; name: string; sku: string; size: string; quantity: number; unitPricePkr: number }[];
-  times: { created: string; placed: string | null; confirmed: string | null; shipped: string | null; delivered: string | null; cancelled: string | null };
+  times: { created: string; placed: string | null; confirmed: string | null; packed: string | null; shipped: string | null; delivered: string | null; cancelled: string | null };
 };
 
 export type OrdersResult<T> = { available: true; data: T } | { available: false };
@@ -121,10 +133,9 @@ export async function listOrders(tab: OrderTab, options: { query?: string; page?
   const search = orderSearch(options.query ?? "");
   const from = (Math.max(1, options.page ?? 1) - 1) * ORDERS_PER_PAGE;
   const select = (columns: string) => {
-    let request = supabase
-      .from("orders")
-      .select(columns, { count: "exact" })
-      .in("status", [...ORDER_TABS[tab].statuses])
+    const statuses = ORDER_TABS[tab].statuses;
+    const base = supabase.from("orders").select(columns, { count: "exact" });
+    let request = (statuses ? base.in("status", [...statuses]) : base.neq("status", "draft"))
       .order(tab === "carts" ? "updated_at" : "placed_at", { ascending: false })
       .range(from, from + ORDERS_PER_PAGE - 1);
     if (search) request = request.or(search);
@@ -137,8 +148,9 @@ export async function listOrders(tab: OrderTab, options: { query?: string; page?
     if (!error || !isMissingSchema(error)) break;
     ({ data, error, count } = await select(columns));
   }
-  // A page past the end (an old link) is an empty page, not a failure.
-  if (error?.code === "PGRST103") return { available: true, data: { orders: [], total: 0 } };
+  // A page past the end (an old link) is an empty page, not a failure. So is the Packed tab before the packing
+  // migration (22P02: the database doesn't know the status yet).
+  if (error?.code === "PGRST103" || (error?.code === "22P02" && tab === "packed")) return { available: true, data: { orders: [], total: 0 } };
   if (error || !data) {
     if (error && isMissingSchema(error)) return { available: false };
     throw new Error(`Could not load orders: ${error?.message ?? "no data"}`);
@@ -178,6 +190,9 @@ export async function getOrder(orderId: string): Promise<OrderDetail | null> {
       email?: string | null;
       payment_method?: "cod" | "bank_transfer" | null;
       access_token?: string;
+      influencer_id?: string | null;
+      packed_at?: string | null;
+      tracking_number?: string | null;
       customer_name: string | null;
       phone: string | null;
       address: string | null;
@@ -231,11 +246,56 @@ export async function getOrder(orderId: string): Promise<OrderDetail | null> {
     note: row.customer_note,
     internalNote: row.internal_note,
     cancelReason: row.cancel_reason,
+    influencerId: row.influencer_id ?? null,
+    packingReady: "packed_at" in row,
+    trackingNumber: row.tracking_number ?? null,
     items: [...row.order_items]
       .sort((a, b) => a.line_number - b.line_number)
       .map((item) => ({ id: item.id, productId: item.product_id, name: item.product_name, sku: item.sku, size: item.size_label, quantity: item.quantity, unitPricePkr: item.unit_price_pkr })),
-    times: { created: row.created_at, placed: row.placed_at, confirmed: row.confirmed_at, shipped: row.shipped_at, delivered: row.delivered_at, cancelled: row.cancelled_at },
+    times: {
+      created: row.created_at,
+      placed: row.placed_at,
+      confirmed: row.confirmed_at,
+      packed: row.packed_at ?? null,
+      shipped: row.shipped_at,
+      delivered: row.delivered_at,
+      cancelled: row.cancelled_at,
+    },
   };
+}
+
+// Whether the packing migration is applied (orders have packed_at). Until then the Packed tab and step stay hidden.
+export const orderPackingReady = cache(async (): Promise<boolean> => {
+  const supabase = await createSupabaseServerClient();
+  const { error } = await supabase.from("orders").select("packed_at").limit(1);
+  return !(error && isMissingSchema(error));
+});
+
+export const ORDER_EVENTS_SHOWN = 200;
+
+type EventRow = { id: number; kind: string; actor: OrderEvent["actor"]; actor_email: string | null; detail: Record<string, unknown> | null; created_at: string };
+
+// The order's history, oldest first (the latest ORDER_EVENTS_SHOWN changes). ready is false until the history
+// migration is applied; the page then shows the order's times instead.
+export async function listOrderEvents(orderId: string): Promise<{ ready: false } | { ready: true; events: OrderEvent[]; more: boolean }> {
+  const supabase = await createSupabaseServerClient();
+  const { data, error } = await supabase
+    .from("order_events")
+    .select("id, kind, actor, actor_email, detail, created_at")
+    .eq("order_id", orderId)
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: false })
+    .limit(ORDER_EVENTS_SHOWN + 1)
+    .returns<EventRow[]>();
+  if (error || !data) {
+    if (error && !isMissingSchema(error)) console.error("Could not load the order history", { code: error.code, message: error.message });
+    return { ready: false };
+  }
+  const events = data
+    .slice(0, ORDER_EVENTS_SHOWN)
+    .reverse()
+    .map((row) => ({ id: row.id, kind: row.kind, actor: row.actor, actorEmail: row.actor_email, detail: row.detail ?? {}, at: row.created_at }));
+  return { ready: true, events, more: data.length > ORDER_EVENTS_SHOWN };
 }
 
 // Placed orders waiting for the owner (nav badge). 0 until the orders migration is applied.

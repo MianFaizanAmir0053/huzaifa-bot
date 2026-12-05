@@ -1,5 +1,7 @@
-// Minimal Gemini generateContent client for structured (JSON) output.
+// Minimal Gemini generateContent client for structured (JSON) output. With `baseUrl` the same request goes to an
+// OpenAI-compatible /chat/completions endpoint instead (openai-compatible.ts).
 // Kept free of Next.js/server-only imports so the catalog import CLI can reuse it.
+import { generateCompatibleJson } from "./openai-compatible";
 
 export type GeminiPart = { text: string } | { inline_data: { mime_type: string; data: string } };
 
@@ -7,6 +9,8 @@ export type GeminiPart = { text: string } | { inline_data: { mime_type: string; 
 export type GeminiTurn = { role: "user" | "model"; parts: GeminiPart[] };
 
 export type GeminiJsonRequest = {
+  // An OpenAI-compatible endpoint ("https://…/v1"). Without it Google's Gemini API is called.
+  baseUrl?: string;
   // One key or several (from separate projects/quotas). Several are rotated, with failover on rate limits.
   apiKey: string | readonly string[];
   model: string;
@@ -210,6 +214,7 @@ function attemptOutcome(error: unknown): string {
 }
 
 async function generateWithKey(request: GeminiJsonRequest, model: string, apiKey: string, timeoutMs: number): Promise<GeminiJsonResult> {
+  if (request.baseUrl) return generateCompatibleJson(request, model, apiKey, timeoutMs);
   const fetchImpl = request.fetchImpl ?? fetch;
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   let response: Response;

@@ -1,8 +1,10 @@
 "use server";
 
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { after } from "next/server";
 import { z } from "zod";
+import { parseRefCookie, REF_COOKIE } from "@/influencers/links";
+import { creditWebOrder } from "@/influencers/store";
 import { forgetStoreCatalog, getShop } from "@/storefront/catalog";
 import { mergeLines, parseCartJson, parseCheckout, type CheckoutField } from "@/storefront/checkout";
 import { alertOwner, clientHash, placeWebOrder } from "@/storefront/orders";
@@ -51,5 +53,9 @@ export async function placeOrder(_previous: CheckoutState, formData: FormData): 
     const itemCount = mergeLines(lines).reduce((sum, line) => sum + line.quantity, 0);
     after(() => alertOwner({ number: result.number, totalPkr: result.totalPkr, details: parsed.details, itemCount }));
   }
+  // The influencer whose link the customer came through in the last 30 days, if any. Also on a retried checkout,
+  // in case the first try didn't get that far; an order is only ever credited once.
+  const referral = parseRefCookie((await cookies()).get(REF_COOKIE)?.value);
+  if (referral) after(() => creditWebOrder(result.token, referral.influencerId));
   return { order: { token: result.token, number: result.number } };
 }

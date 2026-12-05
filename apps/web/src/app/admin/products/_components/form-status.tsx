@@ -1,7 +1,2 @@
-import type { ActionState } from "../actions";
-
-export function FormStatus({ state }: { state: ActionState }) {
-  if (state.error) return <p className="form-status error" role="alert">{state.error}</p>;
-  if (state.message) return <p className="form-status ok" role="status">{state.message}</p>;
-  return null;
-}
+// Moved to the shared admin kit; kept so older imports keep working.
+export { FormStatus, type ActionState } from "@/components/admin/form-status";

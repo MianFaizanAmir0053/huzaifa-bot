@@ -1,4 +1,7 @@
+import { CircleAlert } from "lucide-react";
 import { requireAdmin } from "@/auth/admin";
+import { PageBody, PageHeader } from "@/components/admin/page-header";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { loadShopSettings } from "@/shop/settings-store";
 import { saveShopSettingsAction } from "./actions";
@@ -10,14 +13,16 @@ export default async function ShopPage() {
   const settings = await loadShopSettings(createSupabaseServiceClient()).catch(() => null);
 
   return (
-    <main className="admin-main">
-      <h1>Shop info</h1>
-      <p className="muted">What the WhatsApp assistant knows about your shop, and how it should talk. Prices and stock always come from Products.</p>
+    <PageBody>
+      <PageHeader title="Shop info" description="What the WhatsApp assistant knows about your shop, and how it should talk. Prices and stock always come from Products." />
       {settings ? (
         <ShopForm key={JSON.stringify(settings).length} settings={settings} action={saveShopSettingsAction} />
       ) : (
-        <p className="form-status error" role="alert">Couldn&apos;t load the saved shop info right now. Refresh in a moment; nothing was changed.</p>
+        <Alert variant="destructive">
+          <CircleAlert aria-hidden="true" />
+          <AlertDescription className="text-destructive">Couldn&apos;t load the saved shop info right now. Refresh in a moment; nothing was changed.</AlertDescription>
+        </Alert>
       )}
-    </main>
+    </PageBody>
   );
 }

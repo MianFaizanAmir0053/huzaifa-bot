@@ -2,6 +2,8 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { InboundMessage, OutboundAction, OwnerMessage, OwnerMessageResult } from "@huzaifa/contracts";
 import type { StoredMessage } from "../agent/memory";
 import { NO_ORDERS, type OrderDraft, type OrderState, type OrderStatus } from "../orders/cart";
+import { toFoundOrders, type OrderLookup, type OrderLookupQuery, type OrderLookupRow } from "../orders/lookup";
+import { unreleasedProductIds } from "../landing/drops";
 import type { CatalogItem } from "./search";
 import type { PhotoHit, SemanticHit } from "./semantic";
 
@@ -104,6 +106,8 @@ export interface BrainRepository {
   discardOrderDraft(conversationId: string): Promise<void>;
   // Returns the order number; throws OrderError when the database refuses.
   placeOrder(orderId: string, summaryFingerprint: string): Promise<number>;
+  // Placed orders the customer may ask about (orders/lookup.ts); optional so fakes and evals can leave it out.
+  findCustomerOrders?(query: OrderLookupQuery): Promise<OrderLookup>;
   // Closest active products by meaning; [] until the embeddings migration is applied.
   matchProducts(embedding: readonly number[], count: number, minSimilarity: number): Promise<SemanticHit[]>;
   // Active products whose photos look most like a photo's embedding (best photo each); [] until the photo search
@@ -128,6 +132,11 @@ type OrderRow = {
   order_items: { product_id: string | null; size_label: string; normalized_size: string; quantity: number; line_number: number }[];
 };
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// What the bot may tell a customer about their orders (orders/lookup.ts), from the orders migration on.
+const LOOKUP_COLUMNS = "order_number, status, conversation_id, phone, placed_at, created_at, items_total_pkr, delivery_fee_pkr, cancel_reason, order_items(product_name, size_label, quantity, line_number)";
+const LOOKUP_STORE_COLUMNS = ", channel, payment_method, access_token";
+const LOOKUP_PACKING_COLUMNS = ", tracking_number";
 // Earlier orders older than this aren't mentioned to the model.
 const RECENT_ORDER_DAYS = 60;
 // After match_products turns out to be missing, don't ask again for a while.
@@ -350,6 +359,43 @@ export class SupabaseBrainRepository implements BrainRepository {
     if (error && !isMissingSchema(error)) throw error;
   }
 
+  async findCustomerOrders(query: OrderLookupQuery): Promise<OrderLookup> {
+    // Only ids, digits and whole numbers go into the filter.
+    const phones = [...new Set([...query.phones, ...(query.whatsappPhone ? [query.whatsappPhone] : [])])].filter((phone) => /^\d{8,15}$/.test(phone));
+    const numbers = [...new Set(query.numbers)].filter((number) => Number.isInteger(number) && number > 0 && number < 1_000_000_000);
+    const theirs: string[] = [];
+    if (UUID.test(query.conversationId)) theirs.push(`conversation_id.eq.${query.conversationId}`);
+    if (query.whatsappPhone && phones.includes(query.whatsappPhone)) theirs.push(`phone.eq.${query.whatsappPhone}`);
+    // Two lookups, so a long list of their recent orders can't crowd out an older one they named: this chat's and
+    // their number's, and each number they wrote together with the phone it was placed with.
+    const filters = [theirs.join(","), numbers.length && phones.length ? `and(order_number.in.(${numbers.join(",")}),phone.in.(${phones.join(",")}))` : ""].filter(Boolean);
+    if (!filters.length) return { available: true, orders: [] };
+    const select = (columns: string, filter: string) =>
+      this.client
+        .from("orders")
+        .select(columns)
+        .neq("status", "draft")
+        .or(filter)
+        .order("placed_at", { ascending: false, nullsFirst: false })
+        .limit(10)
+        .returns<OrderLookupRow[]>();
+    // Newer columns first; each migration that is still missing drops some (the storefront's, then packing's).
+    const load = async (filter: string) => {
+      let { data, error } = await select(LOOKUP_COLUMNS + LOOKUP_STORE_COLUMNS + LOOKUP_PACKING_COLUMNS, filter);
+      if (error && isMissingSchema(error)) ({ data, error } = await select(LOOKUP_COLUMNS + LOOKUP_STORE_COLUMNS, filter));
+      if (error && isMissingSchema(error)) ({ data, error } = await select(LOOKUP_COLUMNS, filter));
+      return { rows: data ?? [], error };
+    };
+    const results = await Promise.all(filters.map(load));
+    const error = results.find((result) => result.error)?.error;
+    if (error) {
+      if (isMissingSchema(error)) return { available: false };
+      throw error;
+    }
+    // An order found both ways is listed once (toFoundOrders).
+    return { available: true, orders: toFoundOrders(results.flatMap((result) => result.rows), query) };
+  }
+
   async placeOrder(orderId: string, summaryFingerprint: string): Promise<number> {
     const { data, error } = await this.client.rpc("place_order", { p_order_id: orderId, p_summary_fingerprint: summaryFingerprint });
     if (error) {
@@ -423,17 +469,35 @@ export class SupabaseBrainRepository implements BrainRepository {
     }));
   }
 
-  async loadCatalog(): Promise<CatalogItem[]> {
+  // Products waiting for a drop to open stay out, as they do in the store. Before the drops migration, or when the
+  // drops can't be read, nothing is left out; the database refuses an order for one anyway.
+  private async unreleasedIds(): Promise<Set<string>> {
     const { data, error } = await this.client
-      .from("products")
-      .select(
-        "id, sku, name, description, category, color, material, style_tags, aliases, price_pkr, created_at, product_variants(size_label, normalized_size, stock_qty), product_images(storage_path, sort_order, ai_description)",
-      )
-      .eq("status", "active")
-      .limit(2_000)
-      .returns<ProductRow[]>();
+      .from("landing_pages")
+      .select("product_ids, published_at")
+      .eq("is_drop", true)
+      .returns<{ product_ids: string[] | null; published_at: string | null }[]>();
+    if (error) {
+      if (!isMissingSchema(error)) console.warn("Drops unavailable; the bot hides nothing", { code: error.code, message: error.message });
+      return new Set();
+    }
+    return unreleasedProductIds(data.map((row) => ({ isDrop: true, productIds: row.product_ids ?? [], publishedAt: row.published_at })));
+  }
+
+  async loadCatalog(): Promise<CatalogItem[]> {
+    const [{ data, error }, hidden] = await Promise.all([
+      this.client
+        .from("products")
+        .select(
+          "id, sku, name, description, category, color, material, style_tags, aliases, price_pkr, created_at, product_variants(size_label, normalized_size, stock_qty), product_images(storage_path, sort_order, ai_description)",
+        )
+        .eq("status", "active")
+        .limit(2_000)
+        .returns<ProductRow[]>(),
+      this.unreleasedIds(),
+    ]);
     if (error) throw error;
-    return (data ?? []).map((row) => {
+    return (data ?? []).filter((row) => !hidden.has(row.id)).map((row) => {
       const images = [...row.product_images].sort((a, b) => a.sort_order - b.sort_order);
       return {
         id: row.id,

@@ -35,7 +35,8 @@ function CloseOnNavigate({ onNavigate }: { onNavigate: () => void }) {
   return null;
 }
 
-export function StoreHeader({ shopName, categories, hasSale }: { shopName: string; categories: NavItem[]; hasSale: boolean }) {
+// `collections`: featured landing pages, shown by name before the categories.
+export function StoreHeader({ shopName, categories, collections, hasCollections, hasSale }: { shopName: string; categories: NavItem[]; collections: NavItem[]; hasCollections: boolean; hasSale: boolean }) {
   const menu = useRef<HTMLDialogElement>(null);
   const [searching, setSearching] = useState(false);
   const bag = useBag();
@@ -51,7 +52,10 @@ export function StoreHeader({ shopName, categories, hasSale }: { shopName: strin
         <Link href="/" className="wordmark">{shopName}</Link>
         <nav className="header-nav" aria-label="Categories">
           <Link href="/shop?sort=newest">New in</Link>
-          {categories.slice(0, BAR_CATEGORIES).map((item) => (
+          {collections.map((item) => (
+            <Link key={item.href} href={item.href}>{item.label}</Link>
+          ))}
+          {categories.slice(0, Math.max(0, BAR_CATEGORIES - collections.length)).map((item) => (
             <Link key={item.href} href={item.href}>{item.label}</Link>
           ))}
           {hasSale ? <Link href="/shop?sale=1" className="sale-link">Sale</Link> : null}
@@ -90,6 +94,8 @@ export function StoreHeader({ shopName, categories, hasSale }: { shopName: strin
           </Suspense>
           <nav aria-label="Menu" className="sheet-nav">
             <Link href="/shop?sort=newest">New in</Link>
+            {collections.map((item) => <Link key={item.href} href={item.href}>{item.label}</Link>)}
+            {hasCollections ? <Link href="/collections">All collections</Link> : null}
             <Link href="/shop">Everything</Link>
             {categories.map((item) => <Link key={item.href} href={item.href}>{item.label}</Link>)}
             {hasSale ? <Link href="/shop?sale=1" className="sale-link">Sale</Link> : null}
