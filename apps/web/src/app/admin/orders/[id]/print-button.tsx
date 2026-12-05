@@ -1,11 +1,12 @@
 "use client";
 
 import { Printer } from "lucide-react";
+import { Button } from "@/components/ui/button";
 
 export function PrintButton() {
   return (
-    <button type="button" className="secondary" onClick={() => window.print()}>
-      <Printer size={16} aria-hidden="true" /> Print slip
-    </button>
+    <Button type="button" variant="outline" onClick={() => window.print()}>
+      <Printer aria-hidden="true" /> Print slip
+    </Button>
   );
 }

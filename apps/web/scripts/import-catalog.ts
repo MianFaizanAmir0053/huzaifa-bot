@@ -285,15 +285,20 @@ async function main() {
   const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !serviceKey) throw new Error("NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required (apps/web/.env.local).");
   const geminiKeys = parseGeminiKeys(env.GEMINI_API_KEY);
-  const visionModel = env.GEMINI_MODEL_PRO || env.GEMINI_MODEL || "gemini-flash-latest";
-  const visionFallbacks = parseModelList(`${env.GEMINI_MODEL_FALLBACKS ?? ""},${env.GEMINI_MODEL_FAST ?? "gemini-flash-lite-latest"}`);
-  if (suggest && !geminiKeys.length) throw new Error("--suggest needs GEMINI_API_KEY.");
+  // Photos are read through AI_BASE_URL (OpenAI-compatible) when it and AI_API_KEY are set, else through Gemini.
+  const compatible = env.AI_BASE_URL && parseGeminiKeys(env.AI_API_KEY).length ? { baseUrl: env.AI_BASE_URL, keys: parseGeminiKeys(env.AI_API_KEY) } : null;
+  const visionKeys = compatible?.keys ?? geminiKeys;
+  const visionModel = compatible ? env.AI_MODEL_PRO || "gemini-3.6-flash" : env.GEMINI_MODEL_PRO || env.GEMINI_MODEL || "gemini-flash-latest";
+  const visionFallbacks = compatible
+    ? parseModelList(`${env.AI_MODEL_FALLBACKS ?? ""},${env.AI_MODEL_FAST ?? "deepseek-v4.1-flash"}`)
+    : parseModelList(`${env.GEMINI_MODEL_FALLBACKS ?? ""},${env.GEMINI_MODEL_FAST ?? "gemini-flash-lite-latest"}`);
+  if (suggest && !visionKeys.length) throw new Error("--suggest needs AI_API_KEY or GEMINI_API_KEY.");
 
   // Reads one photo with Gemini; a rate limit waits and tries again twice (free-tier keys hit it in bursts).
   const readPhoto = async (image: LoadedImage): Promise<{ suggestion: ImageSuggestion; model: string }> => {
     for (let attempt = 0; ; attempt += 1) {
       try {
-        const result = await suggestFromProductImage({ apiKey: geminiKeys, model: visionModel, fallbackModels: visionFallbacks, imageBase64: image.bytes.toString("base64"), mimeType: image.mimeType });
+        const result = await suggestFromProductImage({ apiKey: visionKeys, baseUrl: compatible?.baseUrl, model: visionModel, fallbackModels: visionFallbacks, imageBase64: image.bytes.toString("base64"), mimeType: image.mimeType });
         await sleep(1_500); // stay well under free-tier request rates
         return result;
       } catch (error) {

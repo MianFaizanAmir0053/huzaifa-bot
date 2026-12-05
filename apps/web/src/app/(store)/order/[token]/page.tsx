@@ -14,6 +14,7 @@ export const metadata: Metadata = { title: "Your order", robots: { index: false,
 const STEPS = [
   { key: "placed", label: "Received" },
   { key: "confirmed", label: "Confirmed" },
+  { key: "packed", label: "Packed" },
   { key: "shipped", label: "On its way" },
   { key: "delivered", label: "Delivered" },
 ] as const;
@@ -22,6 +23,7 @@ const MESSAGES: Record<CustomerOrder["status"], string> = {
   draft: "",
   placed: "We have your order and will confirm it with you shortly.",
   confirmed: "Your order is confirmed and being packed.",
+  packed: "Your order is packed and will be handed to the courier soon.",
   shipped: "Your parcel is on its way.",
   delivered: "Delivered. Thank you for shopping with us.",
   cancelled: "This order was cancelled.",
@@ -35,7 +37,10 @@ export default async function OrderPage({ params, searchParams }: { params: Prom
   if (!order) notFound();
 
   const isNew = query.new === "1" && order.status === "placed";
-  const reached = STEPS.findIndex((step) => step.key === order.status);
+  // Shops that haven't switched packing on don't show the step.
+  const steps = STEPS.filter((step) => step.key !== "packed" || order.packing);
+  const reached = steps.findIndex((step) => step.key === order.status);
+  const tracking = order.trackingNumber && (order.status === "shipped" || order.status === "delivered") ? order.trackingNumber : null;
   const { whatsappNumber, bankDetails } = shop.storefront;
   const total = order.itemsTotalPkr + (order.deliveryFeePkr ?? 0);
 
@@ -45,11 +50,12 @@ export default async function OrderPage({ params, searchParams }: { params: Prom
         <h1>{isNew ? `Thank you${order.name ? `, ${order.name.split(" ")[0]}` : ""}` : `Order #${order.number}`}</h1>
         <p>{isNew ? `Your order number is #${order.number}. ` : ""}{MESSAGES[order.status]}</p>
         {order.status === "cancelled" && order.cancelReason ? <p>Reason: {order.cancelReason}</p> : null}
+        {tracking ? <p>Courier tracking number: <strong>{tracking}</strong></p> : null}
       </div>
 
       {order.status !== "cancelled" ? (
         <ol className="order-steps">
-          {STEPS.map((step, index) => {
+          {steps.map((step, index) => {
             const done = index <= reached;
             const time = order.times[step.key];
             return (

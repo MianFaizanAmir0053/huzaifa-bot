@@ -1,16 +1,23 @@
-import { Download, Search } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, Search } from "lucide-react";
 import type { Metadata } from "next";
 import Form from "next/form";
 import Link from "next/link";
-import { NavLink } from "../_components/nav-link";
 import { listCustomers } from "@/analytics/queries";
 import { requireAdmin } from "@/auth/admin";
+import { AnchorButton, LinkButton } from "@/components/admin/link-button";
+import { PageBody, PageHeader } from "@/components/admin/page-header";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Input } from "@/components/ui/input";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatPhone } from "@/orders/cart";
 import { formatRs } from "@/storefront/types";
 
 export const metadata: Metadata = { title: "Customers" };
 
 const PER_PAGE = 50;
+const LINK = "font-medium underline-offset-4 hover:underline";
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-PK", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Karachi" });
 
 export default async function CustomersPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
@@ -24,65 +31,101 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
   const href = (next: number) => `/admin/customers?${new URLSearchParams({ ...(query ? { q: query } : {}), page: String(next) })}`;
 
   return (
-    <main className="admin-main">
-      <div className="page-head">
-        <h1>Customers</h1>
-        {result.available ? <a className="button-link secondary-link" href="/admin/customers/export" download><Download size={15} aria-hidden="true" /> Export CSV</a> : null}
-      </div>
+    <PageBody>
+      <PageHeader
+        title="Customers"
+        description={result.available ? "Everyone who has ordered, on WhatsApp or in the online store, one per phone number." : undefined}
+        actions={
+          result.available ? (
+            <AnchorButton variant="outline" href="/admin/customers/export" download>
+              <Download aria-hidden="true" /> Export CSV
+            </AnchorButton>
+          ) : undefined
+        }
+      />
       {!result.available ? (
-        <p className="empty-state">Customers are off until the database migration 202612020001_storefront.sql is applied in Supabase.</p>
+        <Empty className="border">
+          <EmptyHeader>
+            <EmptyTitle>Customers are off until the database migration 202612020001_storefront.sql is applied in Supabase.</EmptyTitle>
+          </EmptyHeader>
+        </Empty>
       ) : (
         <>
-          <p className="muted">Everyone who has ordered, on WhatsApp or in the online store, one per phone number.</p>
-          <Form action="/admin/customers" className="search-row" role="search">
-            <input key={query} name="q" defaultValue={query} placeholder="Name, phone or city" aria-label="Search customers" maxLength={80} />
-            <button type="submit" className="secondary"><Search size={15} aria-hidden="true" /> Search</button>
+          <Form action="/admin/customers" className="flex w-full gap-2 sm:max-w-sm" role="search">
+            <Input key={query} name="q" defaultValue={query} placeholder="Name, phone or city" aria-label="Search customers" maxLength={80} className="h-9" />
+            <Button type="submit" variant="outline" size="lg">
+              <Search aria-hidden="true" /> Search
+            </Button>
           </Form>
           {result.customers.length === 0 ? (
-            <p className="empty-state">{query ? `Nobody matches “${query}”.` : "No customers yet. They appear with their first order."}</p>
+            <Empty className="border">
+              <EmptyHeader>
+                <EmptyDescription>{query ? `Nobody matches “${query}”.` : "No customers yet. They appear with their first order."}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
           ) : (
-            <div className="table-scroll">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th scope="col">Customer</th>
-                    <th scope="col">Phone</th>
-                    <th scope="col">City</th>
-                    <th scope="col" className="num">Orders</th>
-                    <th scope="col" className="num">Spent</th>
-                    <th scope="col">Last order</th>
-                  </tr>
-                </thead>
-                <tbody>
+            <Card className="gap-0 py-0">
+              <Table>
+                <TableHeader className="bg-muted/50">
+                  <TableRow>
+                    <TableHead scope="col" className="pl-4">Customer</TableHead>
+                    <TableHead scope="col">Phone</TableHead>
+                    <TableHead scope="col">City</TableHead>
+                    <TableHead scope="col" className="text-right">Orders</TableHead>
+                    <TableHead scope="col" className="text-right">Spent</TableHead>
+                    <TableHead scope="col" className="pr-4">Last order</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {result.customers.map((customer) => (
-                    <tr key={customer.phone}>
-                      <td>
-                        <Link href={`/admin/orders?tab=all&q=${customer.phone}`}>{customer.name ?? "Customer"}</Link>
-                        {customer.email ? <div className="muted small">{customer.email}</div> : null}
-                      </td>
-                      <td><a href={`https://wa.me/${customer.phone}`} target="_blank" rel="noreferrer">{formatPhone(customer.phone)}</a></td>
-                      <td>{customer.city ?? "—"}</td>
-                      <td className="num">
+                    <TableRow key={customer.phone}>
+                      <TableCell className="pl-4">
+                        <Link href={`/admin/orders?tab=all&q=${customer.phone}`} className={LINK}>
+                          {customer.name ?? "Customer"}
+                        </Link>
+                        {customer.email ? <div className="text-xs text-muted-foreground">{customer.email}</div> : null}
+                      </TableCell>
+                      <TableCell>
+                        <a href={`https://wa.me/${customer.phone}`} target="_blank" rel="noreferrer" className="underline-offset-4 hover:underline">
+                          {formatPhone(customer.phone)}
+                        </a>
+                      </TableCell>
+                      <TableCell>{customer.city ?? "—"}</TableCell>
+                      <TableCell className="text-right tabular-nums">
                         {customer.orders}
-                        {customer.cancelled ? <div className="muted small">{customer.cancelled} cancelled</div> : null}
-                      </td>
-                      <td className="num">{formatRs(customer.spentPkr)}</td>
-                      <td>{day(customer.lastOrderAt)}</td>
-                    </tr>
+                        {customer.cancelled ? <div className="text-xs text-muted-foreground">{customer.cancelled} cancelled</div> : null}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">{formatRs(customer.spentPkr)}</TableCell>
+                      <TableCell className="pr-4">{day(customer.lastOrderAt)}</TableCell>
+                    </TableRow>
                   ))}
-                </tbody>
-              </table>
-            </div>
+                </TableBody>
+              </Table>
+            </Card>
           )}
           {pages > 1 ? (
-            <nav className="pager-row" aria-label="Pages">
-              {page > 1 ? <NavLink href={href(page - 1)}>Previous</NavLink> : <span />}
-              <span>Page {page} of {pages}, {result.total} customers</span>
-              {page < pages ? <NavLink href={href(page + 1)}>Next</NavLink> : <span />}
+            <nav className="flex flex-wrap items-center justify-between gap-2 text-sm" aria-label="Pages">
+              {page > 1 ? (
+                <LinkButton variant="outline" href={href(page - 1)}>
+                  <ChevronLeft aria-hidden="true" /> Previous
+                </LinkButton>
+              ) : (
+                <span />
+              )}
+              <span className="text-muted-foreground">
+                Page {page} of {pages}, {result.total} customers
+              </span>
+              {page < pages ? (
+                <LinkButton variant="outline" href={href(page + 1)}>
+                  Next <ChevronRight aria-hidden="true" />
+                </LinkButton>
+              ) : (
+                <span />
+              )}
             </nav>
           ) : null}
         </>
       )}
-    </main>
+    </PageBody>
   );
 }

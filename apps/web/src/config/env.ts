@@ -42,8 +42,13 @@ export function getAuthEnvironment(): AuthEnvironment {
 }
 
 export type VisionEnvironment = {
-  // GEMINI_API_KEY may hold several comma-separated keys; they are rotated with failover.
+  // GEMINI_API_KEY may hold several comma-separated keys; they are rotated with failover. Used for embeddings
+  // (meaning and photo search) always, and for replies unless AI_BASE_URL is set.
   geminiKeys: string[];
+  // Keys and endpoint for replies and photo reading: AI_API_KEY at AI_BASE_URL (OpenAI-compatible) when both are set,
+  // otherwise the Gemini keys. Empty: the bot answers with rules only.
+  chatKeys: string[];
+  chatBaseUrl: string | undefined;
   // Summaries, and the last resort for replies: cheapest, fastest.
   fastModel: string;
   // Writes replies and reads photos: the stronger model.
@@ -59,8 +64,25 @@ export type VisionEnvironment = {
 
 export function getVisionEnvironment(): VisionEnvironment {
   const legacy = process.env.GEMINI_MODEL?.trim() || undefined;
+  const geminiKeys = parseGeminiKeys(process.env.GEMINI_API_KEY);
+  const chatBaseUrl = process.env.AI_BASE_URL?.trim() || undefined;
+  const compatibleKeys = parseGeminiKeys(process.env.AI_API_KEY);
+  if (chatBaseUrl && compatibleKeys.length) {
+    return {
+      geminiKeys,
+      chatKeys: compatibleKeys,
+      chatBaseUrl,
+      fastModel: process.env.AI_MODEL_FAST?.trim() || "deepseek-v4.1-flash",
+      proModel: process.env.AI_MODEL_PRO?.trim() || "gemini-3.6-flash",
+      fallbackModels: parseModelList(process.env.AI_MODEL_FALLBACKS),
+      embeddingModel: process.env.GEMINI_EMBEDDING_MODEL?.trim() || DEFAULT_EMBEDDING_MODEL,
+      imageEmbeddingModel: process.env.GEMINI_IMAGE_EMBEDDING_MODEL?.trim() || DEFAULT_IMAGE_EMBEDDING_MODEL,
+    };
+  }
   return {
-    geminiKeys: parseGeminiKeys(process.env.GEMINI_API_KEY),
+    geminiKeys,
+    chatKeys: geminiKeys,
+    chatBaseUrl: undefined,
     fastModel: process.env.GEMINI_MODEL_FAST?.trim() || legacy || "gemini-flash-lite-latest",
     proModel: process.env.GEMINI_MODEL_PRO?.trim() || legacy || "gemini-flash-latest",
     fallbackModels: parseModelList(process.env.GEMINI_MODEL_FALLBACKS),

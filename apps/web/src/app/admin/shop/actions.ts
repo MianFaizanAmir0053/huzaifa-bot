@@ -5,7 +5,7 @@ import { requireAdmin } from "@/auth/admin";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { ShopSettingsSchema } from "@/shop/settings";
 import { loadShopSettings, saveShopSettings } from "@/shop/settings-store";
-import type { ActionState } from "../products/actions";
+import type { ActionState } from "@/components/admin/form-status";
 
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 

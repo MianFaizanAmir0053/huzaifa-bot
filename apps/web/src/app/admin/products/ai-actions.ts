@@ -14,9 +14,9 @@ import type { ActionState } from "./actions";
 const refresh = (productId: string) => afterCatalogChange([productId]);
 
 export async function analyzeProductImage(productId: string, imageId: string): Promise<ActionState> {
-  await requireAdmin();
-  const { geminiKeys, proModel, fastModel, fallbackModels } = getVisionEnvironment();
-  if (!geminiKeys.length) return { error: "AI suggestions are off. Set GEMINI_API_KEY in the server environment." };
+  await requireAdmin("photos");
+  const { chatKeys, chatBaseUrl, proModel, fastModel, fallbackModels } = getVisionEnvironment();
+  if (!chatKeys.length) return { error: "AI suggestions are off. Set AI_API_KEY (or GEMINI_API_KEY) in the server environment." };
 
   const supabase = await createSupabaseServerClient();
   const { data: image, error } = await supabase
@@ -33,7 +33,7 @@ export async function analyzeProductImage(productId: string, imageId: string): P
   try {
     const bytes = Buffer.from(await file.arrayBuffer());
     const mimeType = file.type || (image.storage_path.endsWith(".png") ? "image/png" : image.storage_path.endsWith(".webp") ? "image/webp" : "image/jpeg");
-    const { suggestion, model: usedModel } = await suggestFromProductImage({ apiKey: geminiKeys, model: proModel, fallbackModels: [...fallbackModels, fastModel], imageBase64: bytes.toString("base64"), mimeType });
+    const { suggestion, model: usedModel } = await suggestFromProductImage({ apiKey: chatKeys, baseUrl: chatBaseUrl, model: proModel, fallbackModels: [...fallbackModels, fastModel], imageBase64: bytes.toString("base64"), mimeType });
 
     const { error: updateError } = await supabase
       .from("product_images")

@@ -67,6 +67,7 @@ export type ImageSuggestion = z.output<typeof ImageSuggestionSchema>;
 
 export type SuggestImageInput = {
   apiKey: string | readonly string[];
+  baseUrl?: string;
   model: string;
   fallbackModels?: readonly string[];
   imageBase64: string;
@@ -79,6 +80,7 @@ export type SuggestImageResult = { suggestion: ImageSuggestion; model: string; i
 export async function suggestFromProductImage(input: SuggestImageInput): Promise<SuggestImageResult> {
   const result = await generateGeminiJson({
     apiKey: input.apiKey,
+    baseUrl: input.baseUrl,
     model: input.model,
     fallbackModels: input.fallbackModels,
     budgetMs: 60_000,

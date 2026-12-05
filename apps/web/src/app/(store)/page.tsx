@@ -5,6 +5,9 @@ import { isPale, swatch } from "@/storefront/colors";
 import { categoryTiles, isInStock, isOnSale, type StoreItem } from "@/storefront/filter";
 import { formatRs, titleCase } from "@/storefront/types";
 import { productImagePublicUrl } from "@/lib/supabase/service";
+import { KARACHI_LAUNCH_SHORT, pageItems } from "@/landing/pages";
+import { landingImage, liveLandingPages, upcomingDrops } from "@/storefront/landing";
+import { CollectionCard } from "./_components/collection-card";
 import { ProductCard } from "./_components/product-card";
 
 const newestFirst = (a: StoreItem, b: StoreItem) => b.createdAt.localeCompare(a.createdAt);
@@ -36,7 +39,10 @@ function Row({ title, href, linkLabel, items, all, eager }: { title: string; hre
 }
 
 export default async function HomePage() {
-  const [shop, items] = await Promise.all([getShop(), loadStoreItems()]);
+  const [shop, items, collections, drops] = await Promise.all([getShop(), loadStoreItems(), liveLandingPages(), upcomingDrops()]);
+  // A drop that's coming is news, so featured ones go first.
+  const featuredCollections = [...drops, ...collections].filter((page) => page.featured).slice(0, 3);
+  const opensAt = new Map(drops.map((page) => [page.id, KARACHI_LAUNCH_SHORT.format(new Date(page.publishedAt!))]));
   const available = items.filter((item) => isInStock(item) && item.imagePaths.length);
   const featured = [...available].sort((a, b) => Number(b.featured) - Number(a.featured) || newestFirst(a, b));
   const picks = oneColorEach(featured).slice(0, 4);
@@ -81,6 +87,27 @@ export default async function HomePage() {
         ) : null}
       </section>
       <div className="ajrak-band" aria-hidden="true" />
+
+      {featuredCollections.length ? (
+        <section className="wrap home-row">
+          <div className="row-head">
+            <h2>Collections</h2>
+            {collections.length + drops.length > featuredCollections.length ? <Link href="/collections">All collections</Link> : null}
+          </div>
+          <div className={`collection-grid home${featuredCollections.length === 1 ? " single" : ""}`}>
+            {featuredCollections.map((page) => (
+              <CollectionCard
+                key={page.id}
+                page={page}
+                image={landingImage(page, items)}
+                count={pageItems(page.productIds, items, isInStock).length}
+                opens={opensAt.get(page.id)}
+                wide={featuredCollections.length === 1}
+              />
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       {items.length === 0 ? (
         <section className="wrap empty-shop">

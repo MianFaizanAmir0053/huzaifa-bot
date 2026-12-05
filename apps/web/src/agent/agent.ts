@@ -4,7 +4,7 @@ import { GeminiError, generateGeminiJson, type GeminiAttempt, type GeminiPart, t
 import { browseCatalog, searchCatalog, type CatalogItem } from "../catalog/search";
 import { applyOrderUpdate, claimsOrderPlaced, formatPhone, isAffirmative, type DeliveryPricing, type OrderCheck, type OrderDraft, type OrderUpdate } from "../orders/cart";
 import { amountsIn, composeReply, refFor, type ComposeResult, type ProductRefs } from "./compose";
-import { agentResponseSchema, buildSystemInstruction, describeFilters, productLine } from "./prompt";
+import { agentSchemaFor, buildSystemInstruction, describeFilters, productLine } from "./prompt";
 import type { ShopSettings } from "../shop/settings";
 
 export type InboundImage = { base64: string; mimeType: string };
@@ -38,10 +38,13 @@ const AgentOutputSchema = z.object({
       note: z.string().catch(""),
     })
     .catch({ action: "none", items: [], name: "", phone: "", address: "", city: "", note: "" }),
+  // Only in the schema while orders can be looked up; 0 = none.
+  show_order: z.number().catch(0),
 });
 
 export type AgentInput = {
   apiKey: string | readonly string[];
+  baseUrl?: string;
   // Writer models, preferred first; later ones are fallbacks when earlier ones are slow or overloaded.
   models: readonly string[];
   shop: ShopSettings;
@@ -60,6 +63,9 @@ export type AgentInput = {
   // Set when the bot may take orders: the chat's open order, how delivery is charged, and the customer's message
   // (an order is only placed on a clear yes).
   orders?: { current: OrderDraft | null; pricing: DeliveryPricing; customerMessage: string };
+  // Set while placed orders can be looked up: the numbers in ORDERS ON FILE (the only ones show_order may name), and
+  // the order numbers the customer wrote, which a reply may repeat ("Order #1638 ke liye phone number bata dein").
+  orderLookup?: { onFile: readonly number[]; mentioned: readonly number[] };
   // Meaning-based search for the search_products tool when keywords find nothing.
   semanticSearch?: (text: string) => Promise<CatalogItem[]>;
   // Products whose card went out in the last replies, and what the customer just wrote: a card is only sent
@@ -77,6 +83,8 @@ export type AgentResult = {
   customer: { name?: string; city?: string };
   // The checked order change to save (null when the bot can't take orders).
   order: OrderCheck | null;
+  // A placed order from ORDERS ON FILE whose status card the system sends; null for none.
+  showOrder: number | null;
   model: string;
   calls: number;
   toolCalls: string[];
@@ -156,7 +164,11 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
   const deadline = Date.now() + (input.budgetMs ?? 30_000);
   const [model, ...fallbackModels] = input.models;
   if (!model) throw new GeminiError("No Gemini model configured", "http", 404);
-  const systemInstruction = buildSystemInstruction(input.shop, { ordersEnabled: Boolean(input.orders) });
+  const orderLookup = input.orderLookup !== undefined;
+  const systemInstruction = buildSystemInstruction(input.shop, { ordersEnabled: Boolean(input.orders), orderLookup });
+  const responseJsonSchema = agentSchemaFor({ orderLookup });
+  const orderNumbers = input.orderLookup?.onFile ?? [];
+  const sayableOrderNumbers = [...orderNumbers, ...(input.orderLookup?.mentioned ?? [])];
   const { shop } = input;
   // Money the shop published (delivery charge, free-delivery threshold, advance…) may be quoted in policy
   // sentences; numbers from its address or "about" text only as what they are (a plot number, a year).
@@ -186,11 +198,12 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
     if (remaining < 2_500) break;
     const result = await generateGeminiJson({
       apiKey: input.apiKey,
+      baseUrl: input.baseUrl,
       model,
       fallbackModels,
       systemInstruction,
       contents,
-      responseJsonSchema: agentResponseSchema,
+      responseJsonSchema,
       // Room for long Urdu replies: a cut-off JSON reply is a wasted call.
       maxOutputTokens: 1_400,
       temperature: 0.5,
@@ -198,7 +211,8 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
       timeoutMs: Math.min(15_000, remaining),
       budgetMs: remaining,
       // The stronger models get ~6.5s; then the last (lite) model answers, so a Gemini overload costs seconds, not tens.
-      lastResortAfterMs: 6_500,
+      // OpenAI-compatible gateways add a few seconds to every answer, so their models get longer before switching.
+      lastResortAfterMs: input.baseUrl ? 12_000 : 6_500,
       onAttempt: input.onAttempt,
       fetchImpl: input.fetchImpl,
     });
@@ -210,7 +224,7 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
     contents.push({ role: "model", parts: [{ text: JSON.stringify(result.json) }] });
 
     const toolCalls = output.tool_calls.map((call) => ToolCallSchema.safeParse(call)).filter((parsed) => parsed.success).map((parsed) => parsed.data);
-    const hasReply = output.messages.some((message) => message.trim()) || output.show_products.length > 0;
+    const hasReply = output.messages.some((message) => message.trim()) || output.show_products.length > 0 || output.show_order > 0;
     // A reply plus tool calls means the model already answered: take the answer, skip the extra round trip.
     if (toolCalls.length && !hasReply && toolRounds < MAX_TOOL_ROUNDS && deadline - Date.now() > 6_000) {
       toolRounds += 1;
@@ -235,7 +249,15 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
 
     const draft = { language: output.language, messages: output.messages, showProducts: output.show_products };
     const order = checkOrder(input, output.order, output.messages);
-    // The customer's own address and phone digits may only be read back (never as a price or charge).
+    // A status card only for an order on file: any other would tell them about someone else's order.
+    const wanted = output.show_order > 0 ? Math.trunc(output.show_order) : null;
+    const showOrder = wanted !== null && orderNumbers.includes(wanted) ? wanted : null;
+    const showProblems =
+      orderLookup && wanted !== null && showOrder === null
+        ? [`show_order ${wanted} isn't in ORDERS ON FILE: don't show or discuss that order; ask for the order number and the phone number used when ordering`]
+        : [];
+    // The customer's own address and phone digits, and order numbers (theirs, or ones they wrote), may only be read
+    // back (never as a price or charge).
     const details = order.check?.next?.details;
     const phone = details?.phone ? `${details.phone} ${formatPhone(details.phone)}` : "";
     const composeInput = {
@@ -245,7 +267,7 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
       products: input.products,
       publicUrl: input.publicUrl,
       allowedAmounts: policyAmounts,
-      readBackNumbers: amountsIn(`${shopPlaceText} ${details?.address ?? ""} ${phone}`),
+      readBackNumbers: amountsIn(`${shopPlaceText} ${details?.address ?? ""} ${phone} ${sayableOrderNumbers.join(" ")}`),
       exampleChats: shop.exampleChats || undefined,
       recentCards: input.recentCards,
       customerText: input.customerText,
@@ -258,6 +280,7 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
       handoff: output.handoff,
       customer,
       order: order.check,
+      showOrder,
       model: usedModel,
       calls,
       toolCalls: toolLog,
@@ -265,7 +288,7 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
       inputTokens,
       outputTokens,
     });
-    const issues = [...composed.issues, ...order.problems.map((problem) => `order: ${problem}`)];
+    const issues = [...composed.issues, ...order.problems.map((problem) => `order: ${problem}`), ...showProblems.map((problem) => `order status: ${problem}`)];
     if (issues.length === 0) return finish(composed, []);
     // A rewrite needs a call left; otherwise sanitize now rather than lose a usable reply.
     if (!repaired && calls < MAX_CALLS && deadline - Date.now() > 5_000) {
@@ -274,14 +297,16 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
         role: "user",
         parts: [
           {
-            text: `Your reply was rejected: ${issues.join("; ")}. Rewrite it following the FACTS${input.orders ? " and ORDERS" : ""} rules (tags for products and sizes, no typed prices or quantities, refs only from the data).`,
+            text: `Your reply was rejected: ${issues.join("; ")}. Rewrite it following the FACTS${input.orders ? " and ORDERS" : ""}${showProblems.length ? " and ORDER STATUS" : ""} rules (tags for products and sizes, no typed prices or quantities, refs only from the data).`,
           },
         ],
       });
       continue;
     }
     // An order change that still doesn't hold can't be sanitized: the rules fallback hands the chat to the team.
-    if (order.problems.length) throw new AgentRejectedError(issues, output.handoff, customer);
+    // Nor can a reply pointing at an order card it may not have ("ye raha aap ka order 👇"): the rules show one of
+    // their own orders instead, or hand the question to the team.
+    if (order.problems.length || showProblems.length) throw new AgentRejectedError(issues, output.handoff, customer);
     // Out of rewrites: keep what's safe and drop invented facts.
     const sanitized = composeReply(composeInput, { sanitize: true });
     if (sanitized.actions.length === 0) throw new AgentRejectedError(issues, output.handoff, customer);

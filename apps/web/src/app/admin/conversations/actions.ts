@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireAdmin } from "@/auth/admin";
+import { isMissingSchema } from "@/catalog/repository";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import type { ActionState } from "../products/actions";
@@ -62,13 +63,15 @@ export async function deleteCustomerData(conversationId: string): Promise<Action
 
   // Admin RLS allows reading but not deleting contacts, so the delete itself uses the service role after requireAdmin.
   const service = createSupabaseServiceClient();
-  // Deleting the customer deletes their orders too: open ones would vanish with their stock still taken.
+  // Deleting the customer deletes their orders too: open ones would vanish with their stock still taken. Open is
+  // anything not finished, so a status added later counts too; if the check fails, nothing is deleted.
   const { data: openOrders, error: ordersError } = await service
     .from("orders")
     .select("order_number")
     .eq("contact_id", conversation.contact_id)
-    .in("status", ["placed", "confirmed", "shipped"]);
-  if (!ordersError && openOrders?.length) {
+    .not("status", "in", "(draft,delivered,cancelled)");
+  if (ordersError && !isMissingSchema(ordersError)) return { error: "Could not check the customer's orders. Nothing was removed." };
+  if (openOrders?.length) {
     return { error: `This customer has open orders (${openOrders.map((order) => `#${order.order_number}`).join(", ")}). Deliver or cancel them first.` };
   }
   const { data: conversations } = await service.from("conversations").select("id").eq("contact_id", conversation.contact_id);

@@ -1,10 +1,17 @@
 import Link from "next/link";
 import { CircleAlert, CircleCheck } from "lucide-react";
 import { AutoRefresh } from "./_components/auto-refresh";
+import { LinkButton } from "@/components/admin/link-button";
+import { PageBody, PageHeader } from "@/components/admin/page-header";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemSeparator, ItemTitle } from "@/components/ui/item";
 import { formatPrice } from "@/agent/compose";
 import { requireAdmin } from "@/auth/admin";
 import { loadOverview, type Overview } from "@/dashboard/queries";
 import { karachiTime } from "@/shop/settings";
+import { cn } from "@/lib/utils";
 
 type Tile = { label: string; value: string; note?: string; href?: string; attention?: boolean };
 type Check = { done: boolean; label: string; detail: string; href?: string; action?: string };
@@ -31,7 +38,7 @@ function tiles(overview: Overview): Tile[] {
       label: "Orders today",
       value: shown(overview.ordersToday?.count),
       note: overview.ordersToday?.count ? formatPrice(overview.ordersToday.totalPkr) : undefined,
-      href: "/admin/orders?tab=confirmed",
+      href: "/admin/orders?tab=all",
     },
     {
       label: "Bot replies, last 24 h",
@@ -125,69 +132,82 @@ export default async function AdminHome() {
   const checks = checklist(overview);
   const todo = checks.filter((check) => !check.done).length;
   const now = karachiTime(new Date());
+  const rulesHeavy = overview.bot && overview.bot.replies >= 5 && overview.bot.rules / overview.bot.replies > 0.3;
 
   return (
-    <main className="admin-main">
+    <PageBody>
       <AutoRefresh intervalMs={30_000} />
-      <div className="page-head">
-        <h1>Today</h1>
-        <span className="muted small">Pakistan time {now.label.slice(4)} · updates every 30 seconds</span>
-      </div>
+      <PageHeader title="Today" description={`Pakistan time ${now.label.slice(4)} · updates every 30 seconds`} actions={<LinkButton href="/admin/analytics" variant="outline">Analytics</LinkButton>} />
 
-      <section className="stat-grid" aria-label="At a glance">
+      <section aria-label="At a glance" className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
         {tiles(overview).map((tile) => {
-          const body = (
-            <>
-              <span className="stat-label">{tile.label}</span>
-              <strong className="stat-value">{tile.value}</strong>
-              {tile.note ? <span className="stat-note">{tile.note}</span> : null}
-            </>
+          const card = (
+            <Card className={cn("h-full transition-colors", tile.href && "hover:bg-muted/50", tile.attention && "ring-2 ring-primary")}>
+              <CardHeader>
+                <CardDescription>{tile.label}</CardDescription>
+                <CardTitle className="text-3xl font-semibold tabular-nums">{tile.value}</CardTitle>
+                {tile.attention ? (
+                  <CardAction>
+                    <Badge>Needs you</Badge>
+                  </CardAction>
+                ) : null}
+              </CardHeader>
+              {tile.note ? <CardFooter className="text-sm text-muted-foreground">{tile.note}</CardFooter> : null}
+            </Card>
           );
-          const className = `stat-tile${tile.attention ? " attention" : ""}`;
           return tile.href ? (
-            <Link key={tile.label} href={tile.href} className={className}>
-              {body}
+            <Link key={tile.label} href={tile.href} className="rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+              {card}
             </Link>
           ) : (
-            <div key={tile.label} className={className}>
-              {body}
-            </div>
+            <div key={tile.label}>{card}</div>
           );
         })}
       </section>
-      {overview.bot && overview.bot.replies >= 5 && overview.bot.rules / overview.bot.replies > 0.3 ? (
-        <p className="muted small">
-          Many replies came from the keyword rules instead of the AI: Gemini keys may be out of quota or its models overloaded. See the runbook, “AI errors”.
-        </p>
+
+      {rulesHeavy ? (
+        <Alert>
+          <CircleAlert />
+          <AlertTitle>Many replies came from the keyword rules</AlertTitle>
+          <AlertDescription>Gemini keys may be out of quota or its models overloaded. See the runbook, “AI errors”.</AlertDescription>
+        </Alert>
       ) : null}
 
-      <section className="panel">
-        <div className="page-head">
-          <h2>Ready to sell</h2>
-          <span className="muted small">{todo ? `${todo} to do` : "All set"}</span>
-        </div>
-        <ul className="checklist">
-          {checks.map((check) => (
-            <li key={check.label} className={check.done ? "done" : "todo"}>
-              {check.done ? <CircleCheck size={18} aria-hidden /> : <CircleAlert size={18} aria-hidden />}
-              <span>
-                <strong>
-                  <span className="sr-only">{check.done ? "Done: " : "To do: "}</span>
-                  {check.label}
-                </strong>
-                <span className="muted small">{check.detail}</span>
-              </span>
-              {check.href && !check.done ? (
-                <Link href={check.href} className="button-link secondary-link">
-                  {check.action ?? "Open"}
-                </Link>
-              ) : (
-                <span />
-              )}
-            </li>
-          ))}
-        </ul>
-      </section>
-    </main>
+      <Card>
+        <CardHeader>
+          <CardTitle>Ready to sell</CardTitle>
+          <CardDescription>What still stands between the shop and good sales, most important first.</CardDescription>
+          <CardAction>
+            <Badge variant={todo ? "secondary" : "outline"}>{todo ? `${todo} to do` : "All set"}</Badge>
+          </CardAction>
+        </CardHeader>
+        <CardContent>
+          <ItemGroup>
+            {checks.map((check, index) => (
+              <div key={check.label}>
+                {index > 0 ? <ItemSeparator /> : null}
+                <Item size="sm" className="px-0">
+                  <ItemMedia>
+                    {check.done ? <CircleCheck className="size-5 text-muted-foreground" aria-hidden /> : <CircleAlert className="size-5 text-destructive" aria-hidden />}
+                  </ItemMedia>
+                  <ItemContent>
+                    <ItemTitle>
+                      <span className="sr-only">{check.done ? "Done: " : "To do: "}</span>
+                      {check.label}
+                    </ItemTitle>
+                    <ItemDescription>{check.detail}</ItemDescription>
+                  </ItemContent>
+                  {check.href && !check.done ? (
+                    <ItemActions>
+                      <LinkButton href={check.href} variant="outline" size="sm">{check.action ?? "Open"}</LinkButton>
+                    </ItemActions>
+                  ) : null}
+                </Item>
+              </div>
+            ))}
+          </ItemGroup>
+        </CardContent>
+      </Card>
+    </PageBody>
   );
 }

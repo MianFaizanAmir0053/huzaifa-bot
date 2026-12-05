@@ -6,6 +6,7 @@ import { createSupabaseServiceClient, productImagePublicUrl } from "@/lib/supaba
 import { DEFAULT_SHOP_SETTINGS, type ShopSettings } from "@/shop/settings";
 import { loadShopSettings } from "@/shop/settings-store";
 import { isInStock, isOnSale, type StoreItem } from "./filter";
+import { hiddenProductIds } from "./landing";
 import { productHref, type StoreProduct } from "./types";
 
 // The live catalog for the store. Customers are anonymous and the tables are closed to them (RLS), so it is read with
@@ -96,8 +97,15 @@ async function fetchItems(columns: string): Promise<StoreItem[]> {
   return items;
 }
 
-export async function loadStoreItems(options: { fresh?: boolean } = {}): Promise<StoreItem[]> {
-  if (options.fresh) {
+// Everything for sale, without the pieces waiting for a drop to open. That is worked out on every call, so a drop
+// opens on the minute; `withUnreleased` keeps them, for an admin's preview.
+export async function loadStoreItems(options: { fresh?: boolean; withUnreleased?: boolean } = {}): Promise<StoreItem[]> {
+  const [items, hidden] = await Promise.all([loadAllItems(options.fresh ?? false), options.withUnreleased ? null : hiddenProductIds()]);
+  return hidden?.size ? items.filter((item) => !hidden.has(item.id)) : items;
+}
+
+async function loadAllItems(fresh: boolean): Promise<StoreItem[]> {
+  if (fresh) {
     const items = await fetchItems(STORE_COLUMNS);
     cached = { items, at: Date.now() };
     return items;

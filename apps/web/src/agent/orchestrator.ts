@@ -28,6 +28,7 @@ import {
   type DeliveryPricing,
   type OrderCheck,
 } from "../orders/cart";
+import { asksAboutOrder, NO_LOOKUP, orderClues, ordersOnFile, pickOrder, renderOrderStatus, type OrderLookup } from "../orders/lookup";
 import { DEFAULT_SHOP_SETTINGS, shopStatus, type ShopSettings, type ShopStatus } from "../shop/settings";
 import { AgentRejectedError, runAgent, type AgentResult, type InboundImage } from "./agent";
 import { composeReply, createProductRefs, refFor, type ComposeResult } from "./compose";
@@ -81,6 +82,8 @@ const LATE_REPLY_AFTER_MS = 10 * 60_000;
 const PHOTO_SEARCH_MS = 6_000;
 // Shop photos attached next to the customer's photo for the model to compare (each costs a few hundred tokens).
 const REFERENCE_PHOTOS = 2;
+// The customer's recent messages searched for order numbers and phone numbers ("order 1639, number 0300…").
+const ORDER_CLUE_MESSAGES = 8;
 
 export type OrchestratorDependencies = {
   repository: BrainRepository;
@@ -91,6 +94,8 @@ export type OrchestratorDependencies = {
   // Omit to run on rules only (no Gemini key configured).
   agent?: {
     apiKey: string | readonly string[];
+    // OpenAI-compatible endpoint; unset for Google's Gemini API.
+    baseUrl?: string;
     // Reply writers, preferred first.
     models: readonly string[];
     // Cheaper models for background summaries.
@@ -105,7 +110,8 @@ export type OrchestratorDependencies = {
   photoSearch?: { apiKey: string | readonly string[]; model: string; fetchImpl?: typeof fetch };
   // A shop photo (product-images path) for the reply model to compare with the customer's; null to skip it.
   loadProductImage?: (storagePath: string) => Promise<InboundImage | null>;
-  // Where the admin lives (e.g. https://shop.example.com), for links in the owner's order alerts.
+  // The app's public URL (e.g. https://shop.example.com): links in the owner's order alerts and to a customer's
+  // order page in its status card.
   adminBaseUrl?: string;
   loadImage?: (objectPath: string) => Promise<InboundImage | null>;
   now?: () => Date;
@@ -337,17 +343,40 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   }
 
   const text = message.text?.trim() ?? "";
-  const [rows, catalog, orderState] = await Promise.all([
-    repository.loadRecentMessages(conversation.id, HISTORY_LIMIT),
+  const contact = ingested.contact;
+  const whatsappPhone = message.phoneNumber ?? contact?.phoneNumber ?? (message.chatId.endsWith("@c.us") ? message.chatId.slice(0, -5) : null);
+  const rowsLoad = repository.loadRecentMessages(conversation.id, HISTORY_LIMIT);
+  // Placed orders they may ask about (from this chat, their WhatsApp number, or an order number written together with
+  // the phone it was placed with), looked up as soon as the history with those numbers is in.
+  const ordersLoad: Promise<{ lookup: OrderLookup; named: number[] }> = rowsLoad
+    .then(async (loaded) => {
+      if (!repository.findCustomerOrders) return { lookup: NO_LOOKUP, named: [] };
+      const written = historyFromMessages(loaded, ingested.inboundMessageId)
+        .filter((line) => line.role === "customer")
+        .slice(-ORDER_CLUE_MESSAGES)
+        .map((line) => line.text);
+      const clues = orderClues([...written, text]);
+      const lookup = await repository.findCustomerOrders({ conversationId: conversation.id, whatsappPhone, numbers: clues.numbers, phones: clues.phones });
+      return { lookup, named: clues.named };
+    })
+    .catch((error: unknown) => {
+      console.error("Looking up the customer's orders failed; none this turn", { conversationId: conversation.id, error });
+      return { lookup: NO_LOOKUP, named: [] };
+    });
+  const [rows, catalog, orderState, customerOrders] = await Promise.all([
+    rowsLoad,
     repository.loadCatalog(),
     repository.loadOrderState(conversation.id).catch((error: unknown) => {
       console.error("Loading the order failed; taking no orders this turn", { conversationId: conversation.id, error });
       return NO_ORDERS;
     }),
+    ordersLoad,
   ]);
   const products = new Map(catalog.map((product) => [product.id, product]));
   const history = historyFromMessages(rows, ingested.inboundMessageId);
-  const contact = ingested.contact;
+  const lookup = customerOrders.lookup;
+  const foundNumbers = lookup.available ? lookup.orders.map((order) => order.number) : null;
+  if (foundNumbers) run.diagnostics = { ...run.diagnostics, orders: { found: foundNumbers } };
   const status = shopStatus(shop, now);
   // A message that doesn't show its language (a name and address, "ok") is answered in the chat's language.
   const recentCustomerText = history
@@ -361,7 +390,6 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   const hasPhoto = message.type === "image" && Boolean(message.media);
   const ordersOn = orderState.available && shop.ordersEnabled;
   const pricing: DeliveryPricing = { deliveryFeePkr: shop.deliveryFeePkr, freeDeliveryFromPkr: shop.freeDeliveryFromPkr };
-  const whatsappPhone = message.phoneNumber ?? contact?.phoneNumber ?? (message.chatId.endsWith("@c.us") ? message.chatId.slice(0, -5) : null);
   // Re-delivered after an outage: say sorry for the wait, once — not when a reply already went out after they wrote
   // this (an earlier message of the same backlog got the apology).
   const sentAt = Date.parse(message.occurredAt);
@@ -515,7 +543,8 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
       semanticLines,
       photoLines,
       photoRefs: referencePhotos.map((reference) => reference.ref),
-      orderSection: ordersOn ? orderContext({ state: orderState, refs, products, pricing, whatsappPhone }) : undefined,
+      orderSection: ordersOn ? orderContext({ state: orderState, refs, products, pricing, whatsappPhone, showRecent: !lookup.available }) : undefined,
+      ordersOnFile: lookup.available ? ordersOnFile(lookup.orders, customerOrders.named, now) : undefined,
       shop,
       message: text,
       replyLanguage: clearLanguage(text),
@@ -529,6 +558,7 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
     try {
       agentResult = await runAgent({
         apiKey: deps.agent.apiKey,
+        baseUrl: deps.agent.baseUrl,
         models: deps.agent.models,
         shop,
         contextText,
@@ -541,6 +571,7 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
         publicUrl,
         budgetMs,
         orders: ordersOn ? { current: orderState.draft, pricing, customerMessage: text } : undefined,
+        orderLookup: foundNumbers ? { onFile: foundNumbers, mentioned: customerOrders.named } : undefined,
         semanticSearch: embeddings
           ? async (query) => (await searchByMeaning(query)).map((hit) => products.get(hit.id)).filter((product): product is CatalogItem => product !== undefined)
           : undefined,
@@ -571,10 +602,18 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
     }
   }
 
+  // Without the model, a question about a placed order still gets its status from the rules (only ever one of their
+  // own orders), or goes to the team; it's never taken for wanting to order. Writing an order's number with the phone
+  // it was placed with counts as asking.
+  const numbersNow = orderClues([text]).numbers;
+  const namesOrderNow = lookup.available && lookup.orders.some((order) => order.match === "given" && numbersNow.includes(order.number));
+  const asksStatus = !agentResult && (asksAboutOrder(text) || namesOrderNow);
+  const statusOrder = asksStatus && lookup.available ? pickOrder(lookup.orders, [...numbersNow, ...customerOrders.named]) : null;
+  const statusForTeam = asksStatus && !statusOrder;
   // Without the model the rules can't take an order: the team takes it. That includes a "confirm" to a complete
   // cart (never answered with small talk), but not a "hi" from a chat with an old, half-filled cart.
   const confirmsCart = Boolean(ordersOn && orderState.draft && missingForOrder(orderState.draft).length === 0 && isAffirmative(text));
-  const orderForTeam = !agentResult && (wantsToOrder(text) || confirmsCart);
+  const orderForTeam = !agentResult && !asksStatus && (wantsToOrder(text) || confirmsCart);
   let composed: ComposeResult;
   let language: Language;
   if (agentResult) {
@@ -593,7 +632,7 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
       language,
       firstContact: Boolean(ingested.firstContact),
       hasPhoto,
-      wantsHuman: wantsHuman || orderForTeam,
+      wantsHuman: wantsHuman || orderForTeam || statusForTeam,
       handoffAlreadyPending: handoffPending,
       status,
       filters,
@@ -604,6 +643,7 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
       similarRef: similarProduct ? refFor(refs, similarProduct) : undefined,
       photoRef: photoProduct ? refFor(refs, photoProduct) : undefined,
       late,
+      orderStatus: Boolean(statusOrder),
     });
     composed = composeReply({ draft, chatId: message.chatId, refs, products, publicUrl, recentCards, customerText: text }, { sanitize: true });
     run.outcome = "fallback";
@@ -651,7 +691,19 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
     }
   }
 
-  const handoffRequested = wantsHuman || orderForTeam || Boolean(orderHandoffReason) || Boolean(agentResult?.handoff.requested) || Boolean(rejected?.handoff.requested);
+  // The status of a placed order they asked about, written by code so its number, total and tracking are right.
+  const shownNumber = agentResult ? agentResult.showOrder : (statusOrder?.number ?? null);
+  const shownOrder = shownNumber !== null && lookup.available ? lookup.orders.find((order) => order.number === shownNumber) : undefined;
+  if (shownOrder) {
+    const card = textAction(message.chatId, renderOrderStatus(shownOrder, language, deps.adminBaseUrl, now));
+    mustSend.add(card.actionId);
+    actions = insertOrderMessages(actions, message.chatId, [card]);
+    run.diagnostics = { ...run.diagnostics, orders: { found: foundNumbers ?? [], shown: shownOrder.number } };
+    if (run.outcome === "reply" || run.outcome === "fallback") run.outcome = "order_status";
+  }
+
+  const handoffRequested =
+    wantsHuman || orderForTeam || statusForTeam || Boolean(orderHandoffReason) || Boolean(agentResult?.handoff.requested) || Boolean(rejected?.handoff.requested);
   let alertDue = handoffRequested && conversation.state === "bot_active";
   if (handoffRequested && handoffPending) {
     // Already notified; page again only if that alert failed or has gone unanswered for hours
@@ -662,9 +714,16 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   if (alertDue) {
     // What they're looking at now: this turn's cards, then the product under discussion, then recent ones.
     const interested = [...new Set([...composed.shownProductIds, ...shownIds])].slice(0, 5);
-    const reason =
-      orderHandoffReason ??
-      (agentResult?.handoff.reason.trim() || rejected?.handoff.reason.trim() || (orderForTeam && !wantsHuman ? "Wants to order (the bot couldn't take it: AI unavailable)" : "Customer asked for a person"));
+    const rulesReason = wantsHuman
+      ? "Customer asked for a person"
+      : statusForTeam
+        ? lookup.available
+          ? "Asks about an order; none found for this chat or their WhatsApp number (AI unavailable)"
+          : "Asks about an order (the bot couldn't check: AI unavailable)"
+        : orderForTeam
+          ? "Wants to order (the bot couldn't take it: AI unavailable)"
+          : "Customer asked for a person";
+    const reason = orderHandoffReason ?? (agentResult?.handoff.reason.trim() || rejected?.handoff.reason.trim() || rulesReason);
     const alert = textAction(
       deps.supportChatId,
       renderSupportAlert({
@@ -711,6 +770,7 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
       const recent = await repository.loadRecentMessages(conversation.id, 30);
       const summary = await summarizeConversation({
         apiKey: agent.apiKey,
+        baseUrl: agent.baseUrl,
         models: agent.summaryModels ?? agent.models,
         previousSummary: conversation.summary,
         lines: historyFromMessages(recent),

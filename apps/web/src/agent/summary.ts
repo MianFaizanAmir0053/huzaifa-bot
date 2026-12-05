@@ -17,6 +17,7 @@ const SummarySchema = z.object({ summary: z.string().max(1_200) });
 
 export async function summarizeConversation(input: {
   apiKey: string | readonly string[];
+  baseUrl?: string;
   models: readonly string[];
   previousSummary: string | null;
   lines: readonly HistoryLine[];
@@ -26,6 +27,7 @@ export async function summarizeConversation(input: {
   if (!model) throw new Error("No model for summaries");
   const { json } = await generateGeminiJson({
     apiKey: input.apiKey,
+    baseUrl: input.baseUrl,
     model,
     fallbackModels,
     systemInstruction:

@@ -121,6 +121,8 @@ export class WhatsAppWebTransport implements WhatsAppTransport {
   private reconnectTimer: NodeJS.Timeout | undefined;
   private shuttingDown = false;
   private restarting = false;
+  // The client whose initialize() is running, and that call: its browser may still be launching.
+  private starting: { client: WebClient; done: Promise<unknown> } | undefined;
   // Bumped for every new client; events from a replaced client are ignored so they can't overwrite the status.
   private generation = 0;
   private readyWatchdog: NodeJS.Timeout | undefined;
@@ -634,8 +636,10 @@ export class WhatsAppWebTransport implements WhatsAppTransport {
     this.setSnapshot({ state: "starting" });
     const client = this.client;
     const generation = this.generation;
+    const started = client.initialize();
+    this.starting = { client, done: started.catch(() => undefined) };
     try {
-      await client.initialize();
+      await started;
     } catch (error) {
       // A half-initialized client can still show a QR that will never link (e.g. WhatsApp reloaded the page
       // mid-injection: "detached Frame"). Throw it away and start clean.
@@ -686,6 +690,13 @@ export class WhatsAppWebTransport implements WhatsAppTransport {
     clearTimeout(this.readyWatchdog);
     this.readyWatchdog = undefined;
     this.stopMonitoring();
+    // A browser still launching isn't known to the client yet, so it would survive the teardown and keep the session
+    // folder locked ("The browser is already running"). Wait for the launch to finish (or fail); after a while the
+    // browser exists even if the page itself never loads.
+    if (this.starting?.client === client) {
+      await Promise.race([this.starting.done, new Promise((resolve) => setTimeout(resolve, 20_000))]);
+      this.starting = undefined;
+    }
     await Promise.race([client.destroy().catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 15_000))]);
     const browserProcess = (client as unknown as { pupBrowser?: { process(): { exitCode: number | null; kill(signal: string): boolean } | null } }).pupBrowser?.process();
     if (browserProcess && browserProcess.exitCode === null) browserProcess.kill("SIGKILL");

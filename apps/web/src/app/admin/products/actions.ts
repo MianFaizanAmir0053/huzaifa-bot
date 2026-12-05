@@ -269,7 +269,7 @@ export async function deleteProduct(productId: string, _previous: ActionState, f
 export type ImageUploadGrant = { ok: true; objectPath: string; signedUrl: string } | { ok: false; error: string };
 
 export async function createProductImageUpload(productId: string, mimeType: string, sizeBytes: number): Promise<ImageUploadGrant> {
-  await requireAdmin();
+  await requireAdmin("photos");
   if (!PRODUCT_IMAGE_MIME_TYPES.includes(mimeType as ProductImageMimeType)) return { ok: false, error: "Use a JPEG, PNG or WebP image." };
   if (!Number.isInteger(sizeBytes) || sizeBytes <= 0 || sizeBytes > PRODUCT_IMAGE_MAX_BYTES) return { ok: false, error: "Images must be 10 MB or smaller." };
   if (!(await loadCounts(productId))) return { ok: false, error: "Product not found." };
@@ -284,7 +284,7 @@ export async function createProductImageUpload(productId: string, mimeType: stri
 }
 
 export async function attachProductImage(productId: string, objectPath: string): Promise<ActionState & { imageId?: string }> {
-  await requireAdmin();
+  await requireAdmin("photos");
   if (!isProductImagePathFor(productId, objectPath)) return { error: "Invalid image path." };
 
   const folder = objectPath.slice(0, objectPath.lastIndexOf("/"));
@@ -313,7 +313,7 @@ export async function attachProductImage(productId: string, objectPath: string):
 }
 
 export async function deleteProductImage(productId: string, imageId: string): Promise<ActionState> {
-  await requireAdmin();
+  await requireAdmin("photos");
   const current = await loadCounts(productId);
   if (!current) return { error: "Product not found." };
   if (current.status === "active" && current.candidate.imageCount <= 1) {
@@ -343,7 +343,7 @@ export async function moveProductImage(
   imageId: string,
   direction: "up" | "down",
 ): Promise<ActionState> {
-  await requireAdmin();
+  await requireAdmin("photos");
   const supabase = await createSupabaseServerClient();
   const { data: images, error } = await supabase
     .from("product_images")
