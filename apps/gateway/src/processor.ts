@@ -1,5 +1,6 @@
 import {
   InboundMessageSchema,
+  isLocalHttpUrl,
   MediaUploadRequestSchema,
   type DeliveryAcknowledgement,
   type InboundMessage,
@@ -42,8 +43,6 @@ export type ProcessorOptions = {
   maxMergeWaitMs?: number;
   // Typing pause between consecutive messages to the same chat.
   sendPauseMs?: number;
-  // Gap between follow-ups to different chats.
-  scheduledGapMs?: number;
   // When set (e.g. "https://xyz.supabase.co"), product photos must come from exactly this origin.
   mediaOrigin?: string;
   sleep?: Sleep;
@@ -77,7 +76,6 @@ export class MessageProcessor {
   private readonly mergeWindowMs: number;
   private readonly maxMergeWaitMs: number;
   private readonly sendPauseMs: number;
-  private readonly scheduledGapMs: number;
   private readonly mediaOrigin: string | undefined;
   private readonly sleep: Sleep;
   private readonly logger: ProcessorLogger;
@@ -94,7 +92,6 @@ export class MessageProcessor {
     this.mergeWindowMs = options.mergeWindowMs ?? 2_500;
     this.maxMergeWaitMs = options.maxMergeWaitMs ?? 6_000;
     this.sendPauseMs = options.sendPauseMs ?? 900;
-    this.scheduledGapMs = options.scheduledGapMs ?? 4_000;
     this.mediaOrigin = options.mediaOrigin?.replace(/\/$/, "") || undefined;
     this.sleep = options.sleep ?? defaultSleep;
     this.logger = options.logger ?? silentLogger;
@@ -193,7 +190,7 @@ export class MessageProcessor {
       .then(batch.settle);
   }
 
-  // One queue per chat keeps its turns (and follow-ups) in order; different chats run concurrently.
+  // One queue per chat keeps its turns in order; different chats run concurrently.
   private inChatQueue<T>(chatId: string, task: () => Promise<T>): Promise<T> {
     const previous = this.chatQueues.get(chatId) ?? Promise.resolve();
     const result = previous.catch(() => undefined).then(task);
@@ -209,58 +206,11 @@ export class MessageProcessor {
     return result;
   }
 
-  // Follow-ups the brain sends without a customer message first (order reminders, notes to the owner). Chats are
-  // taken one at a time with a gap, because several chats getting a message in the same second looks automated.
-  async sendScheduled(actions: readonly OutboundAction[]): Promise<void> {
-    const byChat = new Map<string, OutboundAction[]>();
-    for (const action of actions) byChat.set(action.recipientChatId, [...(byChat.get(action.recipientChatId) ?? []), action]);
-
-    const acknowledgements: DeliveryAcknowledgement[] = [];
-    let first = true;
-    for (const [chatId, chatActions] of byChat) {
-      if (!first) await this.sleep(this.scheduledGapMs);
-      first = false;
-      // The owner is talking to this customer: an automated reminder would land in their conversation.
-      if (this.ownerActive(chatId)) {
-        acknowledgements.push(...chatActions.map((action): DeliveryAcknowledgement => ({ actionId: action.actionId, status: "failed", errorCode: "owner_active" })));
-        continue;
-      }
-      // The customer is writing or being answered right now (maybe "confirm"): a reminder decided before their
-      // message would contradict the reply ("order placed" followed by "your order isn't placed yet").
-      if (this.pendingBatches.has(chatId) || this.chatQueues.has(chatId)) {
-        acknowledgements.push(...chatActions.map((action): DeliveryAcknowledgement => ({ actionId: action.actionId, status: "failed", errorCode: "customer_active" })));
-        continue;
-      }
-      const sent = await this.inChatQueue(chatId, async () => {
-        const typing = this.startTyping(chatId);
-        try {
-          await this.sleep(this.sendPauseMs);
-          return await this.deliver(chatActions, typing);
-        } finally {
-          await typing.stop();
-        }
-      }).catch((error: unknown) => {
-        this.logger.error({ chatId: redact(chatId), error: describe(error) }, "Follow-up send failed");
-        return chatActions.map((action): DeliveryAcknowledgement => ({ actionId: action.actionId, status: "failed", errorCode: "send_failed" }));
-      });
-      acknowledgements.push(...sent);
-    }
-
-    // A delivery report takes at most 8 acknowledgements.
-    for (let index = 0; index < acknowledgements.length; index += 8) {
-      const chunk = acknowledgements.slice(index, index + 8);
-      try {
-        await withRetry(() => this.brainClient.reportDeliveries(chunk), this.brainRetryDelaysMs, this.sleep);
-      } catch (error) {
-        this.logger.warn({ error: describe(error) }, "Follow-up delivery report failed");
-      }
-    }
-  }
-
   private async process(batch: readonly TransportMessage[]): Promise<void> {
     // The latest message speaks for the burst: its id is the event id, and only it can carry a photo.
     const latest = batch[batch.length - 1]!;
     const text = mergeTexts(batch);
+    const quoted = [...new Set(batch.flatMap((message) => message.quotedText ?? []))].slice(-3);
     let image: Buffer | undefined;
 
     if (latest.media) {
@@ -277,7 +227,7 @@ export class MessageProcessor {
     const typing = this.ownerActive(latest.chatId) ? noTyping : this.startTyping(latest.chatId);
     let acknowledgements: DeliveryAcknowledgement[];
     try {
-      const actions = await this.askBrain(latest, text, image);
+      const actions = await this.askBrain(latest, text, image, quoted);
       // The brain answers the customer again (the owner pressed "Resume bot"): the gateway stops holding back.
       if (actions?.some((action) => action.recipientChatId === latest.chatId)) this.ownerActiveUntil.delete(latest.chatId);
       acknowledgements = actions ? await this.deliver(actions, typing) : [];
@@ -295,7 +245,7 @@ export class MessageProcessor {
   }
 
   // Returns the brain's actions, or undefined when the customer got the fallback reply instead.
-  private async askBrain(latest: TransportMessage, text: string | undefined, image: Buffer | undefined): Promise<OutboundAction[] | undefined> {
+  private async askBrain(latest: TransportMessage, text: string | undefined, image: Buffer | undefined, quoted: string[]): Promise<OutboundAction[] | undefined> {
     let media: InboundMessage["media"];
     if (image) {
       try {
@@ -319,6 +269,7 @@ export class MessageProcessor {
       type: media ? "image" : "text",
       text,
       media,
+      quoted: quoted.length ? quoted : undefined,
     });
 
     let attempts = 0;
@@ -448,7 +399,8 @@ function isProductImageUrl(value: string, origin?: string): boolean {
   try {
     const url = new URL(value);
     // The resolved path must start with the public product-images prefix ("../" tricks are resolved by URL).
-    if (url.protocol !== "https:" || !url.pathname.startsWith(PRODUCT_IMAGE_PATH)) return false;
+    // Plain http only from this machine: the local database in development (packages/contracts isLocalHttpUrl).
+    if ((url.protocol !== "https:" && !isLocalHttpUrl(value)) || !url.pathname.startsWith(PRODUCT_IMAGE_PATH)) return false;
     return !origin || url.origin === origin;
   } catch {
     return false;

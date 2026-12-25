@@ -19,9 +19,9 @@ import { cn } from "@/lib/utils";
 
 type Variant = "primary" | "secondary" | "danger" | "icon";
 
-const BUTTON: Record<Variant, { variant: "default" | "outline" | "destructive" | "ghost"; size: "default" | "icon-sm" }> = {
+const BUTTON: Record<Variant, { variant: "default" | "secondary" | "destructive" | "ghost"; size: "default" | "icon-sm" }> = {
   primary: { variant: "default", size: "default" },
-  secondary: { variant: "outline", size: "default" },
+  secondary: { variant: "secondary", size: "default" },
   danger: { variant: "destructive", size: "default" },
   icon: { variant: "ghost", size: "icon-sm" },
 };
@@ -53,7 +53,7 @@ export function ActionButton({
 
   const content = (
     <>
-      {pending ? <Spinner aria-hidden data-icon="inline-start" /> : children}
+      {pending ? <Spinner aria-hidden /> : children}
       {label ? (pending ? pendingLabel ?? label : label) : null}
     </>
   );

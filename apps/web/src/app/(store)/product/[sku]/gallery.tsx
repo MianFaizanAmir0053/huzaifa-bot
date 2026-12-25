@@ -2,13 +2,26 @@
 
 import Image from "next/image";
 import { useRef, useState } from "react";
+import type { Drawing } from "@/storefront/garments";
+import { Garment } from "../../_components/garment";
+
+type Props = { images: string[]; name: string; drawing: Drawing; children?: React.ReactNode };
 
 // A strip of photos: swipe on phones, thumbnails beside it on wider screens. Works by plain scrolling.
-export function Gallery({ images, name }: { images: string[]; name: string }) {
+// `children` lie over the photo.
+export function Gallery({ images, name, drawing, children }: Props) {
   const strip = useRef<HTMLDivElement>(null);
   const [current, setCurrent] = useState(0);
 
-  if (!images.length) return <div className="gallery"><div className="no-photo">No photo yet</div></div>;
+  if (!images.length) {
+    return (
+      <figure className="gallery drawn">
+        <Garment drawing={drawing} />
+        <figcaption>Photo coming soon</figcaption>
+        {children}
+      </figure>
+    );
+  }
 
   const show = (index: number) => {
     const element = strip.current;
@@ -18,16 +31,7 @@ export function Gallery({ images, name }: { images: string[]; name: string }) {
   };
 
   return (
-    <div className={`gallery${images.length > 1 ? " with-thumbs" : ""}`}>
-      {images.length > 1 ? (
-        <div className="thumbs" role="group" aria-label="Photos">
-          {images.map((image, index) => (
-            <button key={image} type="button" aria-label={`Photo ${index + 1} of ${images.length}`} aria-current={index === current ? "true" : undefined} onClick={() => show(index)}>
-              <Image src={image} alt="" width={84} height={112} />
-            </button>
-          ))}
-        </div>
-      ) : null}
+    <div className="gallery">
       <div
         ref={strip}
         className="gallery-strip"
@@ -40,10 +44,22 @@ export function Gallery({ images, name }: { images: string[]; name: string }) {
         }}
       >
         {images.map((image, index) => (
-          <Image key={image} src={image} alt={index === 0 ? name : `${name}, photo ${index + 1}`} width={900} height={1200} sizes="(min-width: 900px) 48vw, 100vw" loading={index === 0 ? "eager" : "lazy"} fetchPriority={index === 0 ? "high" : undefined} />
+          <Image key={image} src={image} alt={index === 0 ? name : `${name}, photo ${index + 1}`} width={900} height={1200} sizes="(min-width: 900px) 56vw, 100vw" loading={index === 0 ? "eager" : "lazy"} fetchPriority={index === 0 ? "high" : undefined} />
         ))}
       </div>
-      {images.length > 1 ? <p className="gallery-count" aria-hidden="true">{current + 1} / {images.length}</p> : null}
+      {children}
+      {images.length > 1 ? (
+        <>
+          <div className="thumbs" role="group" aria-label="Photos">
+            {images.map((image, index) => (
+              <button key={image} type="button" aria-label={`Photo ${index + 1} of ${images.length}`} aria-current={index === current ? "true" : undefined} onClick={() => show(index)}>
+                <Image src={image} alt="" width={60} height={80} />
+              </button>
+            ))}
+          </div>
+          <p className="gallery-count" aria-hidden="true">{current + 1} / {images.length}</p>
+        </>
+      ) : null}
     </div>
   );
 }

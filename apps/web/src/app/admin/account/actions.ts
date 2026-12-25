@@ -1,13 +1,13 @@
 "use server";
 
-import { requireTeamMember } from "@/auth/admin";
-import { newPasswordProblem } from "@/auth/roles";
+import { requireAdmin } from "@/auth/admin";
+import { newPasswordProblem } from "@/auth/password";
 import type { ActionState } from "@/components/admin/form-status";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
-// Anyone on the team changes their own password. Supabase then signs their other phones and computers out.
+// The owner changes their own password. Supabase then signs their other phones and computers out.
 export async function changePassword(_previous: ActionState, formData: FormData): Promise<ActionState> {
-  const session = await requireTeamMember();
+  const session = await requireAdmin();
   if (!session.email) return { error: "This account has no email address, so its password can't be changed here." };
   const current = String(formData.get("current") ?? "");
   const password = String(formData.get("password") ?? "");

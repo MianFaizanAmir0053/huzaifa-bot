@@ -1,0 +1,229 @@
+import type { Language } from "@huzaifa/contracts";
+import { codeKey, productsByCode } from "../catalog/codes";
+import { hasUnknownSizes, isInStock, type CatalogItem } from "../catalog/search";
+import { productLabel } from "../catalog/styles";
+import type { ShopStatus } from "../shop/settings";
+import { fitsText, readOrders } from "../storefront/chat";
+import { choiceFor, sizePicker, type SizePicker } from "../storefront/sizes";
+import { formatPrice } from "./compose";
+import { romanNextOpen } from "./fallback";
+import { asksSize, UNSURE, usesChart } from "./fit";
+
+// An order from the website's button (storefront/chat.ts). Its text has everything the team needs, so code reads and
+// answers it, with or without the AI: the item, size and price come from the database, never from the message.
+
+export type OrderedPiece = {
+  product: CatalogItem;
+  // The size picked on the page, or as the customer rewrote it; null when they aren't sure, or it comes in one size.
+  size: string | null;
+  // "chest 41-43 in", from the shop's size guide.
+  fits?: string;
+  status:
+    // Goes to the team: the size is in stock, or there's none to pick.
+    | "ready"
+    // Goes to the team, who look for the size: it isn't recorded.
+    | "check"
+    // Not sure of the size: they're asked for their chest first, for a piece in the size chart's sizes.
+    | "ask"
+    // ...or the team helps them choose, for anything else.
+    | "help"
+    // They pick another size first.
+    | "size_gone"
+    | "sold_out";
+  // The sizes they can have instead.
+  open: string[];
+};
+
+export type SiteOrder = {
+  pieces: OrderedPiece[];
+  // What the customer typed along with it.
+  words: string;
+};
+
+// Null for any other message. An order for a piece that's no longer in the catalog is one too: the usual path hands it
+// to the team as it was written.
+export function readSiteOrder(text: string, catalog: readonly CatalogItem[], guide: string): SiteOrder | null {
+  const { orders, rest } = readOrders(text);
+  const pieces: OrderedPiece[] = [];
+  for (const order of orders) {
+    const [product] = productsByCode(`code ${order.code}`, catalog, 1);
+    if (!product) return null;
+    const piece = placed(product, order.size, guide);
+    if (!pieces.some((other) => other.product.id === piece.product.id && other.size === piece.size)) pieces.push(piece);
+  }
+  return pieces.length ? { pieces, words: rest } : null;
+}
+
+function placed(product: CatalogItem, asked: string | null, guide: string): OrderedPiece {
+  const picker = sizePicker(product, guide);
+  const open = (picker?.choices ?? []).filter((choice) => choice.state !== "gone").map((choice) => choice.label);
+  if (!isInStock(product)) return { product, size: asked, status: "sold_out", open };
+  if (!picker) return { product, size: null, status: "ready", open };
+  if (!asked) return { product, size: null, status: usesChart(product) && Boolean(picker.measure) ? "ask" : "help", open };
+  const choice = choiceFor(picker, asked);
+  const fits = choice && fitsText(picker.measure, choice.inches);
+  if (choice && choice.state !== "gone") return { product, size: choice.label, fits, status: choice.state === "check" ? "check" : "ready", open };
+  // A size the customer typed over the picked one: the shop may have it when it hasn't recorded them.
+  return { product, size: choice?.label ?? asked, fits, status: hasUnknownSizes(product) ? "check" : "size_gone", open };
+}
+
+// "Not sure of my size", from someone who told the bot their size or chest earlier in this chat.
+export function withKnownSize(order: SiteOrder, size: string | undefined, guide: string): SiteOrder {
+  if (!size) return order;
+  return { ...order, pieces: order.pieces.map((piece) => (piece.status === "ask" ? placed(piece.product, size, guide) : piece)) };
+}
+
+// "M hai?", "nahi rehne dein": no answer to "which size?", so the usual path takes it.
+const ASKS_OR_DECLINES =
+  /[?؟]|\b(?:nahi|nhi|nahin|nai|cancel|rehne|mat|no|not|don'?t|kya|kab|kitn\w*|kaise|kese|kahan|kyun|kaun\w*|kon\w*|when|how|what|where|why|which)\b|نہیں|کیا|کب|کتن|کیسے|کون/iu;
+const LETTER = /^(?:XX?S|S|M|L|X{1,3}L|[2-5]XL)$/i;
+
+// The one waist or age a short answer names: "32 kar dein", "5-6".
+function numberedChoice(picker: SizePicker, text: string): string | undefined {
+  if (picker.kind === "letter") return undefined;
+  const numbers = (text.match(/\d{1,2}(?:\s*-\s*\d{1,2})?/g) ?? []).map((number) => number.replace(/\s/g, ""));
+  const named = picker.choices.filter((choice) => numbers.includes(choice.label.match(/^\d+(?:-\d+)?/)?.[0] ?? ""));
+  return named.length === 1 ? named[0]!.label : undefined;
+}
+
+// The answer to a size the bot asked for an order (they weren't sure of it, or theirs is sold out): the order goes on
+// with it, and those pieces reach the team now. Null when the message is anything else.
+export function resumeOrder(input: {
+  text: string;
+  // The customer's messages before this one, newest first, and the bot's last reply.
+  earlier: readonly string[];
+  lastReply: readonly string[];
+  // The size this message names, then the one their chest gives.
+  sizes: readonly (string | undefined)[];
+  // They gave a chest the size chart doesn't cover.
+  offChart: boolean;
+  catalog: readonly CatalogItem[];
+  guide: string;
+}): SiteOrder | null {
+  const { text, guide } = input;
+  const unsure = UNSURE.test(text);
+  if (!unsure && ASKS_OR_DECLINES.test(text)) return null;
+  const waiting = input.earlier.map((message) => readSiteOrder(message, input.catalog, guide)).find((order) => order !== null);
+  const pieces = (waiting?.pieces ?? []).flatMap((piece): OrderedPiece[] => {
+    const name = `*${productLabel(piece.product)}*`;
+    const asked = (piece.status === "ask" || piece.status === "size_gone") && input.lastReply.some((message) => message.includes(name) && asksSize([message]));
+    const picker = asked ? sizePicker(piece.product, guide) : null;
+    if (!picker) return [];
+    const sizes = [...input.sizes.map((size) => size && (choiceFor(picker, size)?.label ?? (picker.kind === "letter" && LETTER.test(size) ? size : undefined))), numberedChoice(picker, text)];
+    const size = sizes.find((candidate) => candidate && candidate !== piece.size);
+    if (size) return [placed(piece.product, size, guide)];
+    return piece.status === "ask" && (unsure || input.offChart) ? [{ ...piece, status: "help" }] : [];
+  });
+  return pieces.length ? { pieces, words: text } : null;
+}
+
+export const forTeam = (order: SiteOrder): OrderedPiece[] => order.pieces.filter((piece) => ["ready", "check", "help"].includes(piece.status));
+
+// The same order sent before (a second tap on the button).
+export function sentBefore(order: SiteOrder, earlier: readonly string[]): boolean {
+  const orders = earlier.flatMap((text) => readOrders(text).orders);
+  return forTeam(order).every((piece) => orders.some((old) => codeKey(old.code) === codeKey(piece.product.sku) && (old.size ?? "").toLowerCase() === (piece.size ?? "").toLowerCase()));
+}
+
+// ---- The reply.
+
+const LABELS: Record<Language, { opening: string; size: string; price: string }> = {
+  en: { opening: "Got your order request 👍", size: "Size", price: "Price" },
+  roman_ur: { opening: "Aap ki order request mil gayi 👍", size: "Size", price: "Qeemat" },
+  ur: { opening: "آپ کی آرڈر ریکویسٹ مل گئی 👍", size: "سائز", price: "قیمت" },
+};
+
+function teamLine(pieces: readonly OrderedPiece[], language: Language, status: ShopStatus): string {
+  const check = pieces.filter((piece) => piece.status === "check").map((piece) => piece.size);
+  const help = pieces.some((piece) => piece.status === "help");
+  const sizes = check.length === 1 ? check[0] : null;
+  if (language === "ur") {
+    const when = status.open ? "ہماری ٹیم جلد" : `دکان ابھی بند ہے (اوقات ${status.hoursLabel})۔ کھلنے کے بعد ہماری ٹیم`;
+    const first = check.length ? `${sizes ? `${sizes} سائز` : "آپ کے سائز"} اسٹاک میں چیک کر کے ` : help ? "سائز چننے میں مدد کرے گی اور " : "";
+    return `${when} ${first}اسی چیٹ میں آپ سے کنفرم کر لے گی۔`;
+  }
+  if (language === "roman_ur") {
+    const when = status.open ? "Hamari team jald" : `Shop abhi band hai (timing ${status.hoursLabel}). ${romanNextOpen(status)} ke baad hamari team`;
+    const first = check.length ? `${sizes ? `${sizes} size` : "aap ke sizes"} stock mein check karke ` : help ? "size chunne mein madad karegi aur " : "";
+    return `${when} ${first}isi chat mein aap se confirm kar legi.`;
+  }
+  const first = check.length ? `check ${sizes ? `size ${sizes} is` : "your sizes are"} in stock and ` : help ? "help you pick the size and " : "";
+  return status.open
+    ? `Our team will ${first}confirm it with you here in this chat shortly.`
+    : `The shop is closed right now (${status.hoursLabel}), so our team will ${first}confirm it with you here in this chat ${status.nextOpenLabel}.`;
+}
+
+function askLine(language: Language): string {
+  return {
+    en: "What's your chest in inches? Or tell me the size you usually wear, and I'll pass the order on.",
+    roman_ur: "Size ke liye apna chest inches mein bata dein, ya jo size aap aam tor par pehente hain wo bata dein. Phir main order aage bhej deta hoon.",
+    ur: "سائز کے لیے اپنا سینہ انچ میں بتا دیں، یا جو سائز آپ عام طور پر پہنتے ہیں وہ بتا دیں۔ پھر میں آرڈر آگے بھیج دیتا ہوں۔",
+  }[language];
+}
+
+function unavailableLine(piece: OrderedPiece, language: Language, similarFollows: boolean): string {
+  const name = `*${productLabel(piece.product)}*`;
+  if (piece.status === "sold_out") {
+    const line = { en: `Sorry, ${name} has just sold out.`, roman_ur: `Sorry, ${name} abhi khatam ho gaya hai.`, ur: `معذرت، ${name} ابھی ختم ہو گیا ہے۔` }[language];
+    return similarFollows ? line : `${line} ${{ en: "Should I show you something else?", roman_ur: "Kuch aur dikha doon?", ur: "کچھ اور دکھا دوں؟" }[language]}`;
+  }
+  const open = piece.open.join(", ");
+  return {
+    en: `Sorry, ${name} isn't available in size ${piece.size} right now. In stock: ${open}. Which one would you like?`,
+    roman_ur: `Sorry, ${name} abhi ${piece.size} size mein nahi hai. Stock mein ye hain: ${open}. Kaunsa chahiye?`,
+    ur: `معذرت، ${name} ابھی ${piece.size} سائز میں نہیں ہے۔ اسٹاک میں یہ ہیں: ${open}۔ کون سا چاہیے؟`,
+  }[language];
+}
+
+// `similarFollows`: pieces like the sold-out one go out right after this.
+export function siteOrderReply(order: SiteOrder, language: Language, status: ShopStatus, similarFollows = false): string {
+  const labels = LABELS[language];
+  // The code after the name also keeps this from reading as the piece's card (memory.ts TEXT_CARD).
+  const block = ({ product, size, fits }: OrderedPiece) =>
+    [`*${productLabel(product)}* (${product.sku})`, size && `${labels.size}: ${size}${fits ? ` (${fits})` : ""}`, `${labels.price}: ${formatPrice(product.pricePkr)}`].filter(Boolean).join("\n");
+  const asked = order.pieces.filter((piece) => piece.status === "ask");
+  const unavailable = order.pieces.filter((piece) => piece.status === "size_gone" || piece.status === "sold_out");
+  const team = forTeam(order);
+  return [
+    ...(team.length || asked.length ? [labels.opening, ...[...team, ...asked].map(block)] : []),
+    ...(team.length ? [teamLine(team, language, status)] : []),
+    ...unavailable.map((piece) => unavailableLine(piece, language, similarFollows)),
+    ...(asked.length ? [askLine(language)] : []),
+  ].join("\n\n");
+}
+
+// Without the AI nobody answers what else they wrote: the team's alert carries it.
+export function restForTeam(language: Language): string {
+  return { en: "The team will see the rest of your message too.", roman_ur: "Aap ki baqi baat bhi team dekh legi.", ur: "آپ کی باقی بات بھی ٹیم دیکھ لے گی۔" }[language];
+}
+
+// ---- What the team gets.
+
+const TEAM_NOTES: Partial<Record<OrderedPiece["status"], string>> = {
+  check: "size not recorded, please check the shelf",
+  help: "not sure of the size, please help them choose",
+  ask: "not sure of the size, the bot is asking for their chest",
+  size_gone: "size not in stock, the bot is asking for another",
+  sold_out: "sold out",
+};
+
+// "BDG Hoodie (BDG01), size L, Rs 2,500", one per piece.
+export function teamLines(order: SiteOrder): string[] {
+  return order.pieces.map(({ product, size, status }) => {
+    const note = TEAM_NOTES[status];
+    return `${productLabel(product)} (${product.sku})${size ? `, size ${size}` : ""}, ${formatPrice(product.pricePkr)}${note ? ` (${note})` : ""}`;
+  });
+}
+
+// Why the team is called in, as the admin lists it: the price is left out.
+export function orderReason(order: SiteOrder): string {
+  return `Ordered on the website: ${order.pieces.map(({ product, size }) => `${productLabel(product)} (${product.sku})${size ? `, size ${size}` : ""}`).join("; ")}`;
+}
+
+// Did the customer write more than a greeting or their size with it?
+const GREETING = "assalam\\w*|asalam\\w*|salam\\w*|walaikum|alaikum|o|aoa|hi|hello|hey|bhai|brother|sir|madam|please|plz|pls|ji|jee|السلام|علیکم|سلام|بھائی|جی";
+const SIZE_ANSWER =
+  "xx?s|s|m|l|x{1,3}l|[2-5]xl|small|medium|large|\\d{1,3}|sizes?|chest|seena|sina|chati|inch(?:es)?|cm|years?|saal|mera|meri|my|is|its|it's|i|wear|usually|pehe?n\\w*|hoon|hun|hu|hai|he|h|hain|ka|ki|ke|wala|wali|kar\\w*|kr\\w*|dein|den|do|de|bhej\\w*|chah?i?ye|theek|thik|ok|okay|done|haan|han|yes|sahi|order|confirm|one|the|want|take|will|سائز|سینہ|انچ|میرا|ہے|کر|دیں|دو|چاہیے|ٹھیک|ہاں";
+const NOTHING_MORE = new RegExp(String.raw`^(?:[\s\p{P}\p{S}]|(?<![\p{L}\p{N}])(?:${GREETING}|${SIZE_ANSWER})(?![\p{L}\p{N}]))*$`, "iu");
+
+export const saysMore = (order: SiteOrder): boolean => !NOTHING_MORE.test(order.words) && !UNSURE.test(order.words);

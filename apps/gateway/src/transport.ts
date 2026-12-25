@@ -15,6 +15,8 @@ export type TransportMessage = {
   isGroup: boolean;
   text?: string;
   media?: GatewayMedia;
+  // The words of the message this one replies to, such as a product card's caption.
+  quotedText?: string;
 };
 
 export type SessionState = "starting" | "qr_pending" | "authenticated" | "ready" | "disconnected" | "error";

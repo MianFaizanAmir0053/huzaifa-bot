@@ -9,7 +9,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 // loadedSize/loadedStock: the size as it was when the page loaded ("" for new rows). The server applies the
-// difference to the current stock, so an order confirmed or cancelled meanwhile isn't overwritten.
+// difference to the current stock, so a change made meanwhile (another tab, an import) isn't overwritten.
 type Row = { key: number; sizeLabel: string; stockQty: string; variantSku: string; loadedSize: string; loadedStock: string };
 
 export function VariantsEditor({
@@ -37,26 +37,26 @@ export function VariantsEditor({
 
   return (
     <form action={formAction} className="flex flex-col gap-4">
-      {/* contain-inline-size: on a narrow phone the rows scroll sideways inside the box instead of widening the page. */}
-      <div className="overflow-hidden rounded-lg border contain-inline-size">
-        <Table aria-label="Sizes and stock">
-          <TableHeader className="bg-muted/50">
-            <TableRow className="hover:bg-transparent">
-              <TableHead className="pl-3">Size</TableHead>
-              <TableHead>In stock</TableHead>
+      {/* contain-inline-size: on a very narrow phone the rows scroll sideways instead of widening the page. */}
+      <div className="max-w-2xl contain-inline-size">
+        <Table aria-label="Sizes and stock" className="[&_td]:px-1.5 [&_th]:px-1.5">
+          <TableHeader>
+            <TableRow>
+              <TableHead className="w-28">Size</TableHead>
+              <TableHead className="w-28">In stock</TableHead>
               <TableHead>Variant SKU (optional)</TableHead>
-              <TableHead className="w-10 pr-3">
+              <TableHead className="w-10">
                 <span className="sr-only">Remove</span>
               </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {rows.map((row) => (
-              <TableRow key={row.key} className="hover:bg-transparent">
-                <TableCell className="pl-3">
+              <TableRow key={row.key} className="border-0">
+                <TableCell className="py-1.5">
                   <Input name="sizeLabel" aria-label="Size" value={row.sizeLabel} onChange={(event) => update(row.key, "sizeLabel", event.target.value)} placeholder="M" maxLength={30} className="min-w-16" />
                 </TableCell>
-                <TableCell>
+                <TableCell className="py-1.5">
                   <Input
                     name="stockQty"
                     aria-label="Stock quantity"
@@ -64,13 +64,13 @@ export function VariantsEditor({
                     onChange={(event) => update(row.key, "stockQty", event.target.value)}
                     inputMode="numeric"
                     pattern="[0-9]*"
-                    className="w-20 tabular-nums"
+                    className="min-w-16 tabular-nums"
                   />
                 </TableCell>
-                <TableCell>
-                  <Input name="variantSku" aria-label="Variant SKU" value={row.variantSku} onChange={(event) => update(row.key, "variantSku", event.target.value)} maxLength={64} className="min-w-28" />
+                <TableCell className="py-1.5">
+                  <Input name="variantSku" aria-label="Variant SKU" value={row.variantSku} onChange={(event) => update(row.key, "variantSku", event.target.value)} maxLength={64} className="min-w-24" />
                 </TableCell>
-                <TableCell className="pr-3">
+                <TableCell className="py-1.5">
                   <input type="hidden" name="loadedSize" value={row.loadedSize} />
                   <input type="hidden" name="loadedStock" value={row.loadedStock} />
                   <Button
@@ -91,16 +91,16 @@ export function VariantsEditor({
       <div className="flex flex-wrap items-center gap-2">
         <Button
           type="button"
-          variant="outline"
+          variant="secondary"
           onClick={() =>
             setRows((current) => [...current, { key: Math.max(-1, ...current.map((row) => row.key)) + 1, sizeLabel: "", stockQty: "0", variantSku: "", loadedSize: "", loadedStock: "" }])
           }
         >
-          <Plus data-icon="inline-start" aria-hidden="true" />
+          <Plus aria-hidden="true" />
           Add size
         </Button>
         <Button type="submit" disabled={pending}>
-          {pending ? <Spinner aria-hidden data-icon="inline-start" /> : null}
+          {pending ? <Spinner aria-hidden /> : null}
           {pending ? "Saving…" : "Save sizes"}
         </Button>
         <FormStatus state={state} />

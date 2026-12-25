@@ -1,54 +1,111 @@
 import type { Language } from "@huzaifa/contracts";
-import { hasProductIntent, type CatalogItem, type CatalogOverview, type SearchFilters, type SearchResult } from "../catalog/search";
+import { garmentSaid, hasProductIntent, hasSizeInStock, hasUnknownSizes, isInStock, type CatalogItem, type CatalogOverview, type SearchFilters, type SearchResult } from "../catalog/search";
+import { traitsOf } from "../catalog/traits";
 import type { ShopStatus } from "../shop/settings";
 import { refFor, type DraftReply, type ProductRefs } from "./compose";
-import { orderStatusIntro } from "../orders/lookup";
+import type { FollowUp } from "./follow-ups";
 
 // Rule-based replies for when Gemini is unavailable. Still never dead-ends: greets small talk,
 // shows matches or the closest items, and otherwise lists what the shop has with one question.
 
 const ROMAN_URDU_WORDS =
-  /^(kya|kia|hai|ha|hain|hy|mujhe|muje|mjhe|chahiye|chahye|dikhao|dikha|rang|qeemat|keemat|kitne|kitna|mein|aap|apke|apka|paas|koi|kuch|bhai|yaar|yr|acha|theek|thik|nahi|nhi|haan|kaise|kese|ho|hoga|wala|wali|abhi|kab|kahan|kyun|krni|karni|baat|bata|batao|salam|assalam|shukriya|jazakallah|laal|kala|kaala|neela|hara|safaid|kameez|jora|sahi|bilkul|zaroor|raha|rahi|karo|kro|dein|lena|leni|hoon|ka|ki|ke|ko|se|ji|jee|aur|lekin|magar|bohat|bahut|sirf|yeh|ye|woh|wo|bhi|dekhein|dekh|lein|mil|jayega|jayegi|karein|karen|kijiye|chahta|chahti|wala|wale|kar|kardo|kardein|lunga|lungi|lena|dena|rehne|milega|milegi|chahie|dikhayen|dikhaen|bhejo|kitni|bataen|bataein|batayen)$/i;
+  /^(kya|kia|hai|ha|hain|hy|mujhe|muje|mjhe|chahiye|chahye|dikhao|dikha|rang|qeemat|keemat|kitne|kitna|mein|aap|apke|apka|paas|koi|kuch|bhai|yaar|yr|acha|theek|thik|nahi|nhi|haan|kaise|kese|ho|hoga|wala|wali|abhi|kab|kahan|kyun|krni|karni|baat|bata|batao|salam|assalam|shukriya|jazakallah|laal|kala|kaala|neela|hara|safaid|kameez|jora|sahi|bilkul|zaroor|raha|rahi|karo|kro|dein|lena|leni|hoon|ka|ki|ke|ko|se|ji|jee|aur|lekin|magar|bohat|bahut|sirf|yeh|ye|woh|wo|bhi|dekhein|dekh|lein|mil|jayega|jayegi|karein|karen|kijiye|chahta|chahti|wala|wale|kar|kardo|kardein|lunga|lungi|lena|dena|rehne|milega|milegi|chahie|dikhayen|dikhaen|bhejo|kitni|bataen|bataein|batayen|bhej|bhejdo|dekha|dekho|yehi|yahi|mera|meri|mere|dikh\w+|batay\w+|bhej\w*|chah\w+|pehe?n\w*|pehan\w*|samjh\w*|mangwa\w*|liye|liay|saal|mahin\w+|uma?r|bach+(?:a|i|e|ay|y|on|iyon|iyan)|bet(?:a|i|e|ay|on|iyon|iyan)|kap(?:ray|re|de|day))$/i;
+
+// "Is me L size he?": spelled with words that are English too.
+const ROMAN_URDU_PHRASES = /\b(?:is|us|in)\s+me\b|(?<!\b(?:is|was|does|did|can|will))\s(?:he|h)(?=\s*(?:[?!.,]|$))/gi;
 
 export function detectLanguage(text: string, fallback: Language = "en"): Language {
   if (/[؀-ۿ]/.test(text)) return "ur";
   const words = text.toLowerCase().match(/[a-z]+/g) ?? [];
   if (words.length === 0) return fallback;
-  const urduish = words.filter((word) => ROMAN_URDU_WORDS.test(word)).length;
+  const urduish = words.filter((word) => ROMAN_URDU_WORDS.test(word)).length + (text.match(ROMAN_URDU_PHRASES)?.length ?? 0);
   // One stray match in a long English sentence isn't Roman Urdu; short messages need just one.
   return urduish >= 2 || (urduish === 1 && urduish / words.length >= 0.25) ? "roman_ur" : "en";
+}
+
+// "Assalam o alaikum, do you have hoodies?" is English: a salaam before more words shows no language.
+const SALAM =
+  /^\s*(?:a+s+a?l+a+m\w*|sa?l+a+m\w*|a\.?o\.?a\b\.?|w\w*[\s.-]*(?:al\w*kum)?[\s-]*[ua]?s+a?l+a+m\w*|السلام\s*علیکم|و\s*علیکم\s*السلام)(?:[\s-]*[ou]?[\s-]*w?al\w*kum\w*)?[\s,.!،۔-]*/iu;
+function afterSalam(text: string): string {
+  const rest = text.replace(SALAM, "");
+  return /\p{L}/u.test(rest) ? rest : text;
 }
 
 // The message's language when it shows clearly; undefined for "ok", "L?", "Hii brother" and the like,
 // which should be answered in the language of the chat so far.
 export function clearLanguage(text: string): Language | undefined {
-  const language = detectLanguage(text);
+  const said = afterSalam(text);
+  const language = detectLanguage(said);
   if (language !== "en") return language;
-  const words = text.toLowerCase().match(/[a-z]+/g) ?? [];
+  const words = said.toLowerCase().match(/[a-z]+/g) ?? [];
   // Product words dilute Roman Urdu ("red maroon kurta dikhao"): any Roman Urdu word means it isn't clearly English.
   if (words.some((word) => ROMAN_URDU_WORDS.test(word))) return undefined;
   // Names and addresses ("Ali Raza, House 12 Street 4 Gulberg") aren't English sentences: real English has
   // a couple of its small words ("do you have", "is the").
-  return words.filter((word) => ENGLISH_WORDS.has(word)).length >= 2 ? "en" : undefined;
+  const small = words.filter((word) => ENGLISH_WORDS.has(word));
+  return small.length >= 2 && small.some((word) => !ALSO_URDU.has(word)) ? "en" : undefined;
+}
+
+// Both at once ("do you have koi black hoodie"): a reply may mix them the same way.
+export function mixesLanguages(text: string): boolean {
+  const words = afterSalam(text).toLowerCase().match(/[a-z]+/g) ?? [];
+  return words.some((word) => ROMAN_URDU_WORDS.test(word)) && words.filter((word) => ENGLISH_WORDS.has(word) && !ALSO_URDU.has(word)).length >= 2;
 }
 
 const ENGLISH_WORDS = new Set(
   "a an the is are was were be do does did have has had can could will would should i you we they he she it my your our me us this that these those what which who when where why how please want need like any some there here of in on for with and or but not no yes to from at by about".split(" "),
 );
 
+// English small words that Roman Urdu has as well: "is me", "bhej do", "ye to".
+const ALSO_URDU = new Set("is me he do to no in us".split(" "));
+
+// Who a search was for (catalog/words.ts), as the reply names them: "ladies shirt".
+const FOR_WHOM: Record<string, string | undefined> = { women: "ladies", kids: "kids", men: "mens", girl: "girls", girls: "girls", boy: "boys", boys: "boys" };
+
 // \b doesn't work after Urdu letters, so the end is an explicit "not a letter or digit".
 const GREETING = /^(?:hi+|hello+|hey+|helo|hy|salam|salaam|slam|assalam|asalam|aoa|a\.o\.a|السلام|good\s*(?:morning|evening|afternoon))(?![\p{L}\p{N}])/iu;
-const SMALL_TALK = /\b(how are you|kaise ho|kese ho|kya haal|kia haal|hal chal|thanks|thank you|shukriya|shukria|jazakallah|ok|okay|theek|acha)\b|شکریہ|کیسے ہیں/i;
-const WHO_ARE_YOU = /\b(who are you|who r u|are you (?:a )?(?:bot|robot|human|real)|is this a bot|kon ho|kaun ho|aap kon|ap kon|bot ho|robot)\b|کون ہیں|کون ہو/i;
+const SMALL_TALK = /\b(how are you|kaise ho|kese ho|kya haal|kia haal|hal chal)\b|کیسے ہیں/i;
+const ACKNOWLEDGES = /\b(thanks|thank you|shukriya|shukria|jazakallah|ok|okay|okk|theek|thik|achh?a|done)\b|شکریہ|ٹھیک|اچھا/i;
+const WHO_ARE_YOU = /\b(who are you|who r u|are you (?:a )?(?:bot|robot|human|real)|is this a bot|kon ho|kaun ho|aap kon|ap kon|bot ho|robot)\b(?!\s+s[aie]\b)|کون ہیں|کون ہو/i;
 const BROWSE = /\b(kya available|kia available|what do you have|what you have|collection|new arrivals?|naya|nayi|kya kya|what's available|whats available|show me|catalog|catalogue|kya hai aap ke paas|kya mil)\b/i;
+// "Website ka link bhej do", "do you have a site?", "catalog link": the website, when its address is known.
+const WEBSITE = /\b(?:website|web\s*site|site|link|links|catalog|catalogue|online\s+(?:store|shop)|web\s*page)\b|ویب\s*سائٹ|لنک|کیٹلاگ/iu;
+
+// "Order kaise karna hai?", "how do I order?": the website's order button is the answer, not a sale for the team yet.
+const ORDERING = String.raw`(?:order|buy|khareed\w*|mangwa\w*)`;
+const HOW = String.raw`(?:how\s+(?:do|can|to|should)|kaise|kese|kaisay|kesy|kis\s+tarah)`;
+const HOW_TO_ORDER = new RegExp(
+  String.raw`\b${HOW}\b[^.?!\n]{0,20}\b${ORDERING}\b|\b${ORDERING}\b[^.?!\n]{0,20}\b${HOW}\b|آرڈر\s*(?:کیسے|کس\s*طرح)|(?:کیسے|کس\s*طرح)\s*آرڈر`,
+  "iu",
+);
+const PLACED_ALREADY = /\b(?:cancel\w*|change|badal\w*|wapas|wapis|return|exchange|track\w*|status|check)\b|کینسل|واپس|ٹریک/iu;
+
+export function asksHowToOrder(text: string): boolean {
+  return HOW_TO_ORDER.test(text) && !PLACED_ALREADY.test(text);
+}
 
 export type FallbackInput = {
   text: string;
   language: Language;
   firstContact: boolean;
   hasPhoto: boolean;
+  // The team is being called in; the reply says so.
   wantsHuman: boolean;
+  // Why, when they didn't simply ask for a person: they want to buy (only the team takes orders) or ask about an order
+  // they placed (the bot can't see orders),
+  // or about something the owner hasn't filled in (delivery, returns…).
+  // or something about a piece that nobody recorded (its fabric, its colours), or want its picture, which isn't there yet.
+  teamTopic?: "order" | "order_status" | "shop_info" | "piece" | "photo";
+  // The owner's own words on what they asked about the shop (shop-topics.ts).
+  shopAnswers?: string[];
   handoffAlreadyPending: boolean;
+  // An order that waits for the size of an upper (fit.ts): ask for it, by the chest, or by age for a kids' piece; and
+  // `which` of several they want.
+  sizeFirst?: { refs: string[]; kids?: boolean; which?: boolean };
+  // They want a piece in a size it doesn't have: they hear which sizes it has instead.
+  lacking?: { ref: string; size: string };
+  // Uppers whose size question goes out along with their cards: the customer's size isn't known yet.
+  askFit?: (product: CatalogItem) => boolean;
   status: ShopStatus;
   filters: SearchFilters;
   search: SearchResult | null;
@@ -56,20 +113,47 @@ export type FallbackInput = {
   refs: ProductRefs;
   // Ref of the product under discussion (the one last shown), if any.
   focusRef?: string;
+  // What they ask about the pieces they were just shown or replied to (follow-ups.ts), with what the search found for it.
+  // "one_colour": the design comes in no other colour.
+  followUp?: { kind: FollowUp | "one_colour"; refs: string[] };
+  // The colour asked for isn't recorded for any of the matches: the team checks it.
+  colourToCheck?: string;
+  // Nothing of the kind comes in the age of the child it's for.
+  noneForAge?: number;
+  // They ask for pictures of the matches, which have none yet: once they pick one, the team sends it.
+  photosToCome?: boolean;
+  // The pieces just shown that a bare size ("L", "32") is about, with what that size is called on each ("M" for a 32
+  // inch waist).
+  sized?: { ref: string; label: string }[];
   // A clear best match by meaning for words the keyword search didn't know.
   similarRef?: string;
   // A product whose photo is a near-identical match for the customer's photo (nobody checked it by eye).
   photoRef?: string;
+  // Products the message names by their code (often the website's "Chat on WhatsApp" text): exactly these.
+  codedRefs?: string[];
+  // The cards just sent, when the customer asks to see them again ("yehi dikha do").
+  againRefs?: string[];
+  // None of those cards reached the customer (sending failed): they're new to them, so never "again".
+  againMissed?: boolean;
+  // The pieces the last reply's suggestion list named, when the customer asks to see them ("inki pics bhejo").
+  suggestedRefs?: string[];
+  // Products the customer asked for themselves (code, name, their photo, the piece under discussion): the only ones
+  // shown while sold out, and then the reply says so. Any other sold-out piece is never offered.
+  askedFor?: ReadonlySet<string>;
+  // The catalog website's address is known: the reply may link it with {{catalog}} and {{order}} tags.
+  website?: boolean;
   // The customer has been waiting a long time (the bot was offline when they wrote).
   late?: boolean;
-  // They asked about a placed order of theirs: its status card (written by code) follows the reply's first message.
-  orderStatus?: boolean;
 };
 
 type Lines = Record<Language, string>;
 const pick = (lines: Lines, language: Language) => lines[language];
 
-function disclosure(language: Language): string {
+export function lateApology(language: Language): string {
+  return pick({ en: "Sorry for the late reply!", roman_ur: "Maazrat, jawab mein der ho gayi.", ur: "معذرت، جواب میں دیر ہو گئی۔" }, language);
+}
+
+export function disclosure(language: Language): string {
   return pick(
     {
       en: "(I'm the shop's automated assistant — type \"human\" anytime to reach a person.)",
@@ -78,6 +162,117 @@ function disclosure(language: Language): string {
     },
     language,
   );
+}
+
+// "tomorrow at 11am" → "kal 11am", for Roman Urdu replies.
+export function romanNextOpen(status: ShopStatus): string | undefined {
+  return status.nextOpenLabel?.replace("today at", "aaj").replace("tomorrow at", "kal").replace("next working day at", "agle working din");
+}
+
+// A buyer or a question about a placed order, without the AI: the team confirms the order, or checks it, in this chat.
+// Above a list of pieces with their links, each opening with the customer's size picked.
+export function openYours(language: Language): string {
+  return pick(
+    { en: "Open the one you like to order it in your size:", roman_ur: "Jo pasand aaye us ka link khol kar apne size mein order kar dein:", ur: "جو پسند آئے اس کا لنک کھول کر اپنے سائز میں آرڈر کر دیں:" },
+    language,
+  );
+}
+
+export function teamTopicLine(topic: NonNullable<FallbackInput["teamTopic"]>, language: Language, status: ShopStatus): string {
+  const hours = status.hoursLabel;
+  if (topic === "order") {
+    return status.open
+      ? pick(
+          {
+            en: "Sure — I've told our team, they'll confirm your order with you here in this chat shortly.",
+            roman_ur: "Ji zaroor — maine team ko bata diya hai, wo jald isi chat mein aap se order confirm kar lenge.",
+            ur: "جی ضرور — میں نے ٹیم کو بتا دیا ہے، وہ جلد اسی چیٹ میں آپ سے آرڈر کنفرم کر لیں گے۔",
+          },
+          language,
+        )
+      : pick(
+          {
+            en: `I've told our team. The shop is closed right now (${hours}), so they'll confirm your order with you here in this chat ${status.nextOpenLabel}.`,
+            roman_ur: `Maine team ko bata diya hai. Shop abhi band hai (timing ${hours}), wo ${romanNextOpen(status)} ke baad isi chat mein aap se order confirm kar lenge.`,
+            ur: `میں نے ٹیم کو بتا دیا ہے۔ دکان ابھی بند ہے (اوقات ${hours})، وہ کھلنے کے بعد اسی چیٹ میں آپ سے آرڈر کنفرم کر لیں گے۔`,
+          },
+          language,
+        );
+  }
+  if (topic === "shop_info") {
+    return status.open
+      ? pick(
+          {
+            en: "I don't have that detail, so I've asked our team. They'll confirm it here in this chat shortly.",
+            roman_ur: "Ye detail mere paas nahi hai, is liye team ko bata diya hai. Wo jald isi chat mein confirm kar denge.",
+            ur: "یہ تفصیل میرے پاس نہیں ہے، اس لیے ٹیم کو بتا دیا ہے۔ وہ جلد اسی چیٹ میں کنفرم کر دیں گے۔",
+          },
+          language,
+        )
+      : pick(
+          {
+            en: `I don't have that detail, but I've asked our team. The shop is closed right now (${hours}), so they'll confirm it here in this chat ${status.nextOpenLabel}.`,
+            roman_ur: `Ye detail mere paas nahi hai, lekin team ko bata diya hai. Shop abhi band hai (timing ${hours}), wo ${romanNextOpen(status)} ke baad isi chat mein confirm kar denge.`,
+            ur: `یہ تفصیل میرے پاس نہیں ہے، لیکن ٹیم کو بتا دیا ہے۔ دکان ابھی بند ہے (اوقات ${hours})، وہ کھلنے کے بعد اسی چیٹ میں کنفرم کر دیں گے۔`,
+          },
+          language,
+        );
+  }
+  if (topic === "piece") {
+    return status.open
+      ? pick(
+          {
+            en: "Our team can tell you that for sure, so I've asked them. They'll reply here in this chat shortly.",
+            roman_ur: "Ye team hi sahi bata sakti hai, maine unhein bata diya hai. Wo jald isi chat mein jawab denge.",
+            ur: "یہ ٹیم ہی صحیح بتا سکتی ہے، میں نے انہیں بتا دیا ہے۔ وہ جلد اسی چیٹ میں جواب دیں گے۔",
+          },
+          language,
+        )
+      : pick(
+          {
+            en: `Our team can tell you that for sure, so I've asked them. The shop is closed right now (${hours}), so they'll reply here in this chat ${status.nextOpenLabel}.`,
+            roman_ur: `Ye team hi sahi bata sakti hai, maine unhein bata diya hai. Shop abhi band hai (timing ${hours}), wo ${romanNextOpen(status)} ke baad isi chat mein jawab denge.`,
+            ur: `یہ ٹیم ہی صحیح بتا سکتی ہے، میں نے انہیں بتا دیا ہے۔ دکان ابھی بند ہے (اوقات ${hours})، وہ کھلنے کے بعد اسی چیٹ میں جواب دیں گے۔`,
+          },
+          language,
+        );
+  }
+  if (topic === "photo") {
+    return status.open
+      ? pick(
+          {
+            en: "I don't have a photo yet, so I've asked our team. They'll send it here in this chat shortly.",
+            roman_ur: "Photo abhi mere paas nahi hai, maine team ko bata diya hai. Wo jald isi chat mein bhej denge.",
+            ur: "تصویر ابھی میرے پاس نہیں ہے، میں نے ٹیم کو بتا دیا ہے۔ وہ جلد اسی چیٹ میں بھیج دیں گے۔",
+          },
+          language,
+        )
+      : pick(
+          {
+            en: `I don't have a photo yet, so I've asked our team. The shop is closed right now (${hours}), so they'll send it here in this chat ${status.nextOpenLabel}.`,
+            roman_ur: `Photo abhi mere paas nahi hai, maine team ko bata diya hai. Shop abhi band hai (timing ${hours}), wo ${romanNextOpen(status)} ke baad isi chat mein bhej denge.`,
+            ur: `تصویر ابھی میرے پاس نہیں ہے، میں نے ٹیم کو بتا دیا ہے۔ دکان ابھی بند ہے (اوقات ${hours})، وہ کھلنے کے بعد اسی چیٹ میں بھیج دیں گے۔`,
+          },
+          language,
+        );
+  }
+  return status.open
+    ? pick(
+        {
+          en: "I can't see orders myself, so I've asked our team — they'll check and reply here in this chat shortly.",
+          roman_ur: "Main orders khud nahi dekh sakta, is liye team ko bata diya hai — wo check karke jald isi chat mein batayenge.",
+          ur: "میں خود آرڈر نہیں دیکھ سکتا، اس لیے ٹیم کو بتا دیا ہے — وہ چیک کر کے جلد اسی چیٹ میں بتائیں گے۔",
+        },
+        language,
+      )
+    : pick(
+        {
+          en: `I can't see orders myself, but I've asked our team. The shop is closed right now (${hours}), so they'll check and reply here in this chat ${status.nextOpenLabel}.`,
+          roman_ur: `Main orders khud nahi dekh sakta, lekin team ko bata diya hai. Shop abhi band hai (timing ${hours}), wo ${romanNextOpen(status)} ke baad check karke isi chat mein batayenge.`,
+          ur: `میں خود آرڈر نہیں دیکھ سکتا، لیکن ٹیم کو بتا دیا ہے۔ دکان ابھی بند ہے (اوقات ${hours})، وہ کھلنے کے بعد چیک کر کے اسی چیٹ میں بتائیں گے۔`,
+        },
+        language,
+      );
 }
 
 function handoffLine(input: FallbackInput): string {
@@ -92,11 +287,12 @@ function handoffLine(input: FallbackInput): string {
       language,
     );
   }
+  if (input.teamTopic) return teamTopicLine(input.teamTopic, language, status);
   if (!status.open) {
     return pick(
       {
         en: `I've let our team know. The shop is closed right now (${status.hoursLabel}), so they'll get back to you ${status.nextOpenLabel}.`,
-        roman_ur: `Maine team ko bata diya hai. Shop abhi band hai (timing ${status.hoursLabel}), wo ${status.nextOpenLabel?.replace("today at", "aaj").replace("tomorrow at", "kal").replace("next working day at", "agle working din")} ke baad aap se rabta karenge.`,
+        roman_ur: `Maine team ko bata diya hai. Shop abhi band hai (timing ${status.hoursLabel}), wo ${romanNextOpen(status)} ke baad aap se rabta karenge.`,
         ur: `میں نے ٹیم کو بتا دیا ہے۔ دکان ابھی بند ہے (اوقات ${status.hoursLabel})، وہ کھلنے کے بعد آپ سے رابطہ کریں گے۔`,
       },
       language,
@@ -120,16 +316,137 @@ function cardsFrom(items: readonly CatalogItem[], refs: ProductRefs): string[] {
   return items.slice(0, 3).map((item) => refFor(refs, item));
 }
 
+const isSoldOut = (product: CatalogItem | undefined) => Boolean(product) && !isInStock(product!);
+
+// "{{product:P1}} abhi stock mein nahi hai.": the asked-for pieces that are sold out (their cards say so too).
+function soldOutNote(refs: readonly string[], language: Language): string {
+  const names = refs.map((ref) => `{{product:${ref}}}`);
+  const list = (and: string) => (names.length > 1 ? `${names.slice(0, -1).join(", ")} ${and} ${names.at(-1)}` : names[0]);
+  const many = names.length > 1;
+  return pick(
+    {
+      en: `${list("and")} ${many ? "are" : "is"} sold out right now.`,
+      roman_ur: `${list("aur")} abhi stock mein nahi ${many ? "hain" : "hai"}.`,
+      ur: `${list("اور")} ابھی اسٹاک میں نہیں ${many ? "ہیں" : "ہے"}۔`,
+    },
+    language,
+  );
+}
+
 export function fallbackDraft(input: FallbackInput): DraftReply {
   const { language, overview, search } = input;
   const messages: string[] = [];
   let showProducts: string[] = [];
   const categories = categoriesLine(overview);
+  // A sold-out piece is offered only when the customer asked for that very piece; never in results or as a guess.
+  const isAskedFor = (product: CatalogItem) => Boolean(input.askedFor?.has(product.id));
+  const offerable = (product: CatalogItem | undefined) => !isSoldOut(product) || isAskedFor(product!);
+  const soldOutRefs = (refs: readonly string[]) => refs.filter((ref) => isSoldOut(input.refs.byRef.get(ref)));
+  const sizeNotes = (refs: readonly string[], size: string) => refs.map((ref) => `{{product:${ref}}}: {{size:${ref}:${size}}}`).join("\n");
+  const offered = (search?.matches ?? []).map((hit) => hit.product).filter(offerable);
+  // The piece they named goes first, so it still gets one of the three cards.
+  const matches = [...offered.filter(isAskedFor), ...offered.filter((product) => !isAskedFor(product))];
+  const suggested = (input.suggestedRefs ?? []).filter((ref) => offerable(input.refs.byRef.get(ref)));
 
-  if (input.wantsHuman) {
-    messages.push(handoffLine(input));
-  } else if (input.orderStatus) {
-    messages.push(orderStatusIntro(language));
+  const fitQuestion = pick(
+    {
+      en: "Which size do you wear? If you're not sure, tell me your chest in inches.",
+      roman_ur: "Aap kaunsa size pehente hain? Pata na ho to apna chest inches mein bata dein.",
+      ur: "آپ کون سا سائز پہنتے ہیں؟ پتہ نہ ہو تو اپنا سینہ انچ میں بتا دیں۔",
+    },
+    language,
+  );
+  // Children's sizes go by age.
+  const pieces = (shown: readonly string[]) => shown.flatMap((ref) => input.refs.byRef.get(ref) ?? []);
+  const isForKids = (product: CatalogItem) => traitsOf(product).age === "kids";
+  const kidsUnsized = (shown: readonly string[]) => pieces(shown).length > 0 && pieces(shown).every((product) => isForKids(product) && hasUnknownSizes(product));
+  const sizeOrAge = pick({ en: "Which size, or what age is it for?", roman_ur: "Kaunsa size chahiye, ya bachay ki age kya hai?", ur: "کون سا سائز چاہیے، یا بچے کی عمر کیا ہے؟" }, language);
+  const sizeQuestion = (shown: readonly string[]) =>
+    kidsUnsized(shown)
+      ? pick({ en: "What age is it for?", roman_ur: "Bachay ki age kya hai?", ur: "بچے کی عمر کیا ہے؟" }, language)
+      : (askFit(shown) ??
+        pick({ en: "Which size do you need?", roman_ur: "Kaunsa size chahiye?", ur: "کون سا سائز چاہیے؟" }, language));
+  // Where the website is known, ordering is a tap away there.
+  const orderable = (ref: string | undefined) => (input.website && ref && isInStock(input.refs.byRef.get(ref)!) ? ref : undefined);
+  // The size question for these pieces, while it's open.
+  const askFit = (shown: readonly string[]): string | undefined => {
+    if (!shown.some((ref) => input.askFit?.(input.refs.byRef.get(ref)!))) return undefined;
+    if (!pieces(shown).some(isForKids)) return fitQuestion;
+    return shown.length === 1
+      ? sizeOrAge
+      : pick({ en: "Which one do you like? Tell me the size or the child's age too.", roman_ur: "Kaunsa pasand aya? Size ya bachay ki age bhi bata dein.", ur: "کون سا پسند آیا؟ سائز یا بچے کی عمر بھی بتا دیں۔" }, language);
+  };
+  // Trousers in letters, asked by the waist: "32 inch waist ke hisaab se size M banta hai."
+  const asLetter = (label: string) => {
+    const waist = input.filters.size;
+    if (!waist || !/^\d+$/.test(waist) || label === waist) return [];
+    return [pick({ en: `A ${waist} inch waist takes size ${label}.`, roman_ur: `${waist} inch waist ke hisaab se size ${label} banta hai.`, ur: `${waist} انچ کمر کے حساب سے سائز ${label} بنتا ہے۔` }, language)];
+  };
+  // Prices come with the pieces: the ones they ask about, also when the message asks more ("price aur delivery?").
+  const showPrice = () => {
+    if (input.followUp?.kind !== "price") return;
+    showProducts = input.followUp.refs.slice(0, 3);
+    messages.push(pick({ en: "Here's the price 👇", roman_ur: "Ji, qeemat ye hai 👇", ur: "جی، قیمت یہ ہے 👇" }, language));
+  };
+  // "M size abhi khatam hai, lekin S aur L size available hain", and the page to pick one of those.
+  const otherSizes = (ref: string, size: string): string[] => [
+    ...asLetter(size),
+    pick({ en: `{{size:${ref}:${size}}}, but it's {{sizes:${ref}}}.`, roman_ur: `{{size:${ref}:${size}}}, lekin {{sizes:${ref}}}.`, ur: `{{size:${ref}:${size}}}، لیکن {{sizes:${ref}}}۔` }, language),
+    orderable(ref)
+      ? pick(
+          {
+            en: `If one of those fits you, pick it and order here: {{order:${ref}}}`,
+            roman_ur: `Inmein se koi size chahiye ho to yahan chun kar order kar dein: {{order:${ref}}}`,
+            ur: `ان میں سے کوئی سائز چاہیے ہو تو یہاں چن کر آرڈر کر دیں: {{order:${ref}}}`,
+          },
+          language,
+        )
+      : pick({ en: "Would one of those fit you?", roman_ur: "Inmein se koi size chahiye ho to bata dein.", ur: "ان میں سے کوئی سائز چاہیے ہو تو بتا دیں۔" }, language),
+  ];
+
+  if (input.sizeFirst) {
+    const { refs, kids, which } = input.sizeFirst;
+    const ref = refs.length === 1 ? refs[0] : undefined;
+    messages.push(
+      which
+        ? pick(
+            {
+              en: "Sure! Which one would you like, and which size do you wear? If you're not sure, tell me your chest in inches.",
+              roman_ur: "Ji zaroor! Kaunsi wali chahiye, aur aap kaunsa size pehente hain? Pata na ho to apna chest inches mein bata dein.",
+              ur: "جی ضرور! کون سی والی چاہیے، اور آپ کون سا سائز پہنتے ہیں؟ پتہ نہ ہو تو اپنا سینہ انچ میں بتا دیں۔",
+            },
+            language,
+          )
+        : kids && ref
+          ? `${pick({ en: "Sure!", roman_ur: "Ji zaroor!", ur: "جی ضرور!" }, language)} ${sizeOrAge} {{sizes:${ref}}}.`
+          : `${pick({ en: "Sure! One thing before the order.", roman_ur: "Ji zaroor! Order se pehle ek baat.", ur: "جی ضرور! آرڈر سے پہلے ایک بات۔" }, language)} ${fitQuestion}`,
+    );
+    if (orderable(ref)) {
+      messages.push(
+        pick(
+          {
+            en: `Or pick your size here and send the order in one tap: {{order:${ref}}}`,
+            roman_ur: `Ya yahan apna size chun kar order bhej dein: {{order:${ref}}}`,
+            ur: `یا یہاں اپنا سائز چن کر آرڈر بھیج دیں: {{order:${ref}}}`,
+          },
+          language,
+        ),
+      );
+    }
+  } else if (input.lacking && !input.wantsHuman) {
+    messages.push(...otherSizes(input.lacking.ref, input.lacking.size));
+  } else if (input.wantsHuman) {
+    // "Aap kon ho? Call pe baat karni hai": never left to think a person wrote this.
+    const iAm = WHO_ARE_YOU.test(input.text) ? [pick({ en: "I'm the shop's automated assistant.", roman_ur: "Main shop ka automated assistant hoon.", ur: "میں دکان کا خودکار اسسٹنٹ ہوں۔" }, language)] : [];
+    if (input.lacking) messages.push(...otherSizes(input.lacking.ref, input.lacking.size).slice(0, -1));
+    if (input.teamTopic === "shop_info" || input.teamTopic === "piece" || input.teamTopic === "photo") showPrice();
+    if (input.shopAnswers?.length) messages.push(input.shopAnswers.join("\n\n"));
+    // "Levi's 511 original hai?": the pieces, and the team for the rest.
+    if (input.teamTopic === "piece" && !input.followUp) {
+      showProducts = cardsFrom(matches, input.refs);
+      if (showProducts.length) messages.push(pick({ en: "Here's what we have 👇", roman_ur: "Ji, ye dekhein 👇", ur: "جی، یہ دیکھیں 👇" }, language));
+    }
+    messages.push([...iAm, handoffLine(input)].join(" "));
   } else if (WHO_ARE_YOU.test(input.text)) {
     messages.push(
       pick(
@@ -141,32 +458,273 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
         language,
       ),
     );
+  } else if (input.website && asksHowToOrder(input.text)) {
+    if (input.shopAnswers?.length) messages.push(input.shopAnswers.join("\n\n"));
+    const ref = orderable(input.codedRefs?.[0] ?? input.focusRef);
+    messages.push(
+      ref
+        ? pick(
+            {
+              en: `Easy: pick your size here and tap the order button, it comes straight to this chat: {{order:${ref}}}`,
+              roman_ur: `Bohat aasan hai: yahan apna size chun kar order ka button dabayein, order isi chat mein aa jayega: {{order:${ref}}}`,
+              ur: `بہت آسان ہے: یہاں اپنا سائز چن کر آرڈر کا بٹن دبائیں، آرڈر اسی چیٹ میں آ جائے گا: {{order:${ref}}}`,
+            },
+            language,
+          )
+        : pick(
+            {
+              en: "Easy: open the piece you like, pick your size and tap the order button, it comes straight to this chat: {{catalog}}",
+              roman_ur: "Bohat aasan hai: jo pasand aaye us ka page kholein, size chunein aur order ka button dabayein, order isi chat mein aa jayega: {{catalog}}",
+              ur: "بہت آسان ہے: جو پسند آئے اس کا صفحہ کھولیں، سائز چنیں اور آرڈر کا بٹن دبائیں، آرڈر اسی چیٹ میں آ جائے گا: {{catalog}}",
+            },
+            language,
+          ),
+    );
+  } else if (input.shopAnswers?.length) {
+    showPrice();
+    messages.push(input.shopAnswers.join("\n\n"));
+    messages.push(pick({ en: "Anything else I can help with?", roman_ur: "Aur kuch poochna ho to bata dein.", ur: "اور کچھ پوچھنا ہو تو بتا دیں۔" }, language));
+  } else if (input.codedRefs?.length) {
+    // A code names exactly one piece ("…code HZ101-MAR" from the website's chat button): its card, like any match.
+    showProducts = input.codedRefs.slice(0, 3);
+    const size = input.filters.size;
+    // A sold-out piece gets its card (the customer asked for exactly it) and a plain "sold out", not a size question.
+    const soldOut = soldOutRefs(showProducts);
+    const inStock = showProducts.filter((ref) => !soldOut.includes(ref));
+    messages.push(
+      showProducts.length > 1
+        ? pick({ en: "Here they are 👇", roman_ur: "Ji, ye dekhein 👇", ur: "جی، یہ دیکھیں 👇" }, language)
+        : pick({ en: "Here it is 👇", roman_ur: "Ji, ye raha 👇", ur: "جی، یہ رہا 👇" }, language),
+    );
+    if (size && inStock.length) messages.push(sizeNotes(inStock, size));
+    if (soldOut.length) messages.push(soldOutNote(soldOut, language));
+    if (!size && inStock.length) messages.push(sizeQuestion(inStock));
   } else if (input.photoRef) {
     // Asked, never claimed: without the model nobody compared the photos.
     showProducts = [input.photoRef];
     messages.push(pick({ en: "Is it this one? 👇", roman_ur: "Kya ye wala hai? 👇", ur: "کیا یہ والا ہے؟ 👇" }, language));
+    if (isSoldOut(input.refs.byRef.get(input.photoRef))) messages.push(soldOutNote([input.photoRef], language));
   } else if (input.focusRef && input.filters.size && !input.filters.category && !input.filters.color) {
     // "M hai is mein?" asks about the product already shown, not the whole catalog.
-    messages.push(`{{size:${input.focusRef}:${input.filters.size}}}.`);
-    messages.push(pick({ en: "Should I check another size or design for you?", roman_ur: "Koi aur size ya design dekhna ho to bata dein.", ur: "کوئی اور سائز یا ڈیزائن دیکھنا ہو تو بتا دیں۔" }, language));
-  } else if (search && search.matches.length) {
-    showProducts = cardsFrom(search.matches.map((hit) => hit.product), input.refs);
-    const size = input.filters.size;
-    const sizeNotes = size ? showProducts.map((ref) => `{{product:${ref}}}: {{size:${ref}:${size}}}`).join("\n") : "";
-    messages.push(pick({ en: "Here's what we have 👇", roman_ur: "Ji, ye dekhein 👇", ur: "جی، یہ دیکھیں 👇" }, language));
-    if (sizeNotes) messages.push(sizeNotes);
+    const typed = input.filters.size;
+    const { ref: focusRef, label } = input.sized?.[0] ?? { ref: input.focusRef, label: typed };
+    const focus = input.refs.byRef.get(focusRef);
+    const unknown = Boolean(focus && hasUnknownSizes(focus));
+    if ((input.sized?.length ?? 0) > 1) {
+      messages.push(...asLetter(label));
+      // Several pieces were just shown: the size goes for all of them, and they pick.
+      const sized = input.sized!.slice(0, 3);
+      const checks = sized.some(({ ref }) => hasUnknownSizes(input.refs.byRef.get(ref)!));
+      if (input.website) {
+        messages.push([openYours(language), ...sized.map(({ ref }) => `• {{product:${ref}}}: {{order:${ref}}}`)].join("\n"));
+        if (checks) messages.push(pick({ en: "Our team checks the size before confirming.", roman_ur: "Confirm karne se pehle team aap ka size check kar legi.", ur: "کنفرم کرنے سے پہلے ٹیم آپ کا سائز چیک کر لے گی۔" }, language));
+      } else {
+        messages.push(sized.map(({ ref, label: size }) => `{{product:${ref}}}: {{size:${ref}:${size}}}`).join("\n"));
+        messages.push(pick({ en: "Which one would you like?", roman_ur: "Kaunsa pasand aya? Bata dein.", ur: "کون سا پسند آیا؟ بتا دیں۔" }, language));
+      }
+    } else if (orderable(focusRef) && !unknown && !hasSizeInStock(focus!, label)) {
+      messages.push(...otherSizes(focusRef, label));
+    } else {
+      messages.push(...asLetter(label), `{{size:${focusRef}:${label}}}.`);
+      messages.push(
+        orderable(focusRef) && (unknown || hasSizeInStock(focus!, label))
+          ? unknown
+            ? pick(
+                {
+                  en: `Send the order from here and our team will check your size: {{order:${focusRef}}}`,
+                  roman_ur: `Yahan se order bhej dein, team aap ka size check kar legi: {{order:${focusRef}}}`,
+                  ur: `یہاں سے آرڈر بھیج دیں، ٹیم آپ کا سائز چیک کر لے گی: {{order:${focusRef}}}`,
+                },
+                language,
+              )
+            : pick(
+                {
+                  en: `You can order it here: {{order:${focusRef}}}`,
+                  roman_ur: `Yahan se order kar dein: {{order:${focusRef}}}`,
+                  ur: `یہاں سے آرڈر کر دیں: {{order:${focusRef}}}`,
+                },
+                language,
+              )
+          : unknown
+            ? // Nobody is told yet; "order" is what the rules hand to the team.
+              pick(
+              {
+                en: "If you'd like it, reply \"order\" and our team will check your size and answer here.",
+                roman_ur: "Chahiye ho to \"order\" likh dein, team size check karke yahin batayegi.",
+                ur: "چاہیے ہو تو \"آرڈر\" لکھ دیں، ٹیم سائز چیک کر کے یہیں بتائے گی۔",
+              },
+              language,
+            )
+          : pick({ en: "Should I check another size or design for you?", roman_ur: "Koi aur size ya design dekhna ho to bata dein.", ur: "کوئی اور سائز یا ڈیزائن دیکھنا ہو تو بتا دیں۔" }, language),
+      );
+    }
+  } else if (input.website && WEBSITE.test(input.text) && !input.followUp) {
+    // The website itself, or the category they named on it ("kurta ka link"); even right after cards, it isn't a
+    // request to see them again.
+    const tag = input.filters.category ? `{{catalog:${input.filters.category}}}` : "{{catalog}}";
+    messages.push(pick({ en: `Here's our catalog: ${tag}`, roman_ur: `Ye hamara catalog hai: ${tag}`, ur: `یہ ہمارا کیٹلاگ ہے: ${tag}` }, language));
+    messages.push(
+      pick(
+        {
+          en: "Tell me what you like and I'll show it here too.",
+          roman_ur: "Jo pasand aaye bata dein, main yahin bhi dikha deta hoon.",
+          ur: "جو پسند آئے بتا دیں، میں یہیں بھی دکھا دیتا ہوں۔",
+        },
+        language,
+      ),
+    );
+  } else if (suggested.length) {
+    // "Inki pics bhejo" right after a suggestion list: the pieces it named, which got no card yet (none sold out since).
+    showProducts = suggested.slice(0, 3);
+    messages.push(pick({ en: "Here they are 👇", roman_ur: "Ji, ye dekhein 👇", ur: "جی، یہ دیکھیں 👇" }, language));
     messages.push(pick({ en: "Which one do you like?", roman_ur: "Koi pasand aye to bata dein.", ur: "کوئی پسند آئے تو بتا دیں۔" }, language));
-  } else if (input.similarRef && !input.filters.color && !input.filters.category) {
-    // A word the vocabulary doesn't know ("burqa", "chadar") that clearly means one of our items.
+  } else if (input.againRefs?.length) {
+    // "Yehi dikha do": the same cards again, never "they're above" (nor "again" when they never arrived).
+    showProducts = input.againRefs.slice(0, 3);
+    messages.push(
+      input.againMissed
+        ? pick({ en: "Here they are 👇", roman_ur: "Ji, ye dekhein 👇", ur: "جی، یہ دیکھیں 👇" }, language)
+        : pick({ en: "Sure, here they are again 👇", roman_ur: "Ji zaroor, ye dobara dekhein 👇", ur: "جی ضرور، یہ دوبارہ دیکھیں 👇" }, language),
+    );
+    messages.push(pick({ en: "Which one do you like?", roman_ur: "Koi pasand aye to bata dein.", ur: "کوئی پسند آئے تو بتا دیں۔" }, language));
+  } else if (input.followUp && (input.followUp.kind !== "colours" || !matches.length)) {
+    const { kind, refs } = input.followUp;
+    const one = refs.length === 1 ? refs[0] : undefined;
+    const anyLiked = pick({ en: "Which one do you like?", roman_ur: "Koi pasand aye to bata dein.", ur: "کوئی پسند آئے تو بتا دیں۔" }, language);
+    const forSize = (shown: readonly string[]) => askFit(shown) ?? anyLiked;
+    if (kind === "no") {
+      messages.push(pick({ en: "No problem 😊 What else can I show you?", roman_ur: "Koi baat nahi 😊 Kuch aur dikhaun?", ur: "کوئی بات نہیں 😊 کچھ اور دکھاؤں؟" }, language));
+    } else if (kind === "price") {
+      showPrice();
+      messages.push(forSize(refs));
+    } else if (kind === "more" || kind === "cheaper" || kind === "one_colour") {
+      showProducts = cardsFrom(matches, input.refs);
+      if (kind === "one_colour") messages.push(pick({ en: "That design has no other colour right now.", roman_ur: "Is design mein aur colour abhi nahi hai.", ur: "اس ڈیزائن میں اور رنگ ابھی نہیں ہے۔" }, language));
+      if (showProducts.length) {
+        messages.push(
+          kind === "cheaper"
+            ? pick({ en: "These cost less 👇", roman_ur: "Ji, ye kam qeemat mein hain 👇", ur: "جی، یہ کم قیمت میں ہیں 👇" }, language)
+            : pick({ en: "Have a look at these too 👇", roman_ur: "Ji, ye bhi dekhein 👇", ur: "جی، یہ بھی دیکھیں 👇" }, language),
+          forSize(showProducts),
+        );
+      } else if (kind !== "one_colour") {
+        messages.push(
+          kind === "cheaper"
+            ? pick({ en: "There's nothing like it for less right now.", roman_ur: "Is se kam qeemat mein abhi aisi cheez nahi hai.", ur: "اس سے کم قیمت میں ابھی ایسی چیز نہیں ہے۔" }, language)
+            : pick({ en: "That's all we have like that right now.", roman_ur: "Is tarah ki abhi itni hi hain.", ur: "اس طرح کی ابھی اتنی ہی ہیں۔" }, language),
+          input.website
+            ? pick({ en: "Everything we have is here: {{catalog}}", roman_ur: "Baaki sab yahan dekh lein: {{catalog}}", ur: "باقی سب یہاں دیکھ لیں: {{catalog}}" }, language)
+            : pick({ en: "What else can I show you?", roman_ur: "Kuch aur dikhaun?", ur: "کچھ اور دکھاؤں؟" }, language),
+        );
+      }
+    } else if (kind === "chart" || (kind === "fit" && askFit(refs))) {
+      // The chart itself goes out as the shop wrote it, before this.
+      messages.push(fitQuestion);
+    } else if (one) {
+      messages.push(`{{sizes:${one}}}.`);
+      const checks = hasUnknownSizes(input.refs.byRef.get(one)!);
+      if (orderable(one))
+        messages.push(
+          checks && kidsUnsized(refs)
+            ? pick(
+                {
+                  en: `Tell me the child's age, or pick the size here and our team will check it: {{order:${one}}}`,
+                  roman_ur: `Bachay ki age bata dein, ya yahan size chun kar bhej dein, team check kar legi: {{order:${one}}}`,
+                  ur: `بچے کی عمر بتا دیں، یا یہاں سائز چن کر بھیج دیں، ٹیم چیک کر لے گی: {{order:${one}}}`,
+                },
+                language,
+              )
+            : checks
+            ? pick({ en: `Send your size from here and our team will check it: {{order:${one}}}`, roman_ur: `Yahan se apna size bhej dein, team check kar legi: {{order:${one}}}`, ur: `یہاں سے اپنا سائز بھیج دیں، ٹیم چیک کر لے گی: {{order:${one}}}` }, language)
+            : pick({ en: `Pick your size and order it here: {{order:${one}}}`, roman_ur: `Yahan apna size chun kar order kar dein: {{order:${one}}}`, ur: `یہاں اپنا سائز چن کر آرڈر کر دیں: {{order:${one}}}` }, language),
+        );
+      else messages.push(sizeQuestion(refs));
+    } else if (kind === "this" && input.website) {
+      messages.push([openYours(language), ...refs.slice(0, 3).map((ref) => `• {{product:${ref}}}: {{order:${ref}}}`)].join("\n"));
+    } else {
+      messages.push(refs.slice(0, 3).map((ref) => `• {{sizes:${ref}}}`).join("\n"), anyLiked);
+    }
+  } else if (search && matches.length) {
+    // Sold-out matches were left out unless asked for by name; one that was asked for is shown with in-stock pieces
+    // next to it (the closest ones when no other piece matched).
+    const inStockMatches = matches.filter((product) => !isSoldOut(product));
+    const closest = inStockMatches.length ? [] : search.alternatives.map((hit) => hit.product);
+    showProducts = cardsFrom([...matches, ...closest], input.refs);
+    const soldOut = soldOutRefs(showProducts);
+    const inStock = showProducts.filter((ref) => !soldOut.includes(ref));
+    // Several kinds asked for at once: each card has its own size, and a kind the shop doesn't have is said first.
+    const size = search.kinds ? undefined : input.filters.size;
+    const missing = (search.kinds ?? []).filter(({ result }) => !result.matches.length).map(({ asked }) => asked).join(", ");
+    messages.push(
+      missing
+        ? pick({ en: `Sorry, no ${missing} right now, but here's the rest 👇`, roman_ur: `Sorry, ${missing} abhi nahi hai, baaki ye dekhein 👇`, ur: `معذرت، ${missing} ابھی نہیں ہے، باقی یہ دیکھیں 👇` }, language)
+        : pick({ en: "Here's what we have 👇", roman_ur: "Ji, ye dekhein 👇", ur: "جی، یہ دیکھیں 👇" }, language),
+    );
+    if (size && inStock.length) messages.push(sizeNotes(inStock, size));
+    if (soldOut.length) messages.push(soldOutNote(soldOut, language));
+    messages.push(
+      input.photosToCome
+        ? pick(
+            {
+              en: "Their photos aren't here yet: tell me which one you like and our team will send its photo in this chat.",
+              roman_ur: "In ki photos abhi nahi hain: jo pasand aaye bata dein, team uski photo isi chat mein bhej degi.",
+              ur: "ان کی تصاویر ابھی نہیں ہیں: جو پسند آئے بتا دیں، ٹیم اس کی تصویر اسی چیٹ میں بھیج دے گی۔",
+            },
+            language,
+          )
+        : input.colourToCheck
+        ? pick(
+            {
+              en: `Their colours aren't on record here: tell me which one you like and your size, and our team will check it in ${input.colourToCheck}.`,
+              roman_ur: `In ke colours yahan likhe nahi hain: jo pasand aaye wo aur apna size bata dein, team ${input.colourToCheck} check kar ke batayegi.`,
+              ur: `ان کے رنگ یہاں لکھے نہیں ہیں: جو پسند آئے وہ اور اپنا سائز بتا دیں، ٹیم ${input.colourToCheck} چیک کر کے بتائے گی۔`,
+            },
+            language,
+          )
+        : inStock.length
+          ? (askFit(inStock) ?? pick({ en: "Which one do you like?", roman_ur: "Koi pasand aye to bata dein.", ur: "کوئی پسند آئے تو بتا دیں۔" }, language))
+          : pick({ en: "Should I show you something else?", roman_ur: "Koi aur design dekhna ho to bata dein.", ur: "کوئی اور ڈیزائن دیکھنا ہو تو بتا دیں۔" }, language),
+    );
+  } else if (input.similarRef && offerable(input.refs.byRef.get(input.similarRef)) && !input.filters.color && !input.filters.category) {
+    // A word the vocabulary doesn't know ("burqa", "chadar") that clearly means one of our items (never a sold-out
+    // one they didn't ask for).
     showProducts = [input.similarRef];
     messages.push(pick({ en: "This looks like what you mean 👇", roman_ur: "Shayad aap ye dhoond rahe hain 👇", ur: "شاید آپ یہ ڈھونڈ رہے ہیں 👇" }, language));
-    messages.push(pick({ en: "Is this the one?", roman_ur: "Yehi chahiye?", ur: "یہی چاہیے؟" }, language));
+    messages.push(
+      isSoldOut(input.refs.byRef.get(input.similarRef))
+        ? soldOutNote([input.similarRef], language)
+        : pick({ en: "Is this the one?", roman_ur: "Yehi chahiye?", ur: "یہی چاہیے؟" }, language),
+    );
   } else if (search && hasProductIntent(input.filters) && (input.filters.color || input.filters.category)) {
     showProducts = cardsFrom(search.alternatives.map((hit) => hit.product), input.refs);
     // Echo only words we understood; never parrot the customer's whole sentence back as a "product".
-    const asked = [input.filters.color, input.filters.category].filter(Boolean).join(" ");
+    const forWhom = search.unmatchedWords.map((word) => FOR_WHOM[word]).find(Boolean);
+    const kind = garmentSaid(input.text, input.filters.category);
+    const asked = [forWhom ?? (input.noneForAge && kind !== "kids" ? "kids" : undefined), input.filters.color, kind].filter(Boolean).join(" ");
     const overBudget = Boolean(input.filters.maxPrice) && search.alternatives.some((hit) => hit.withinBudget === false && hit.category !== "none" && hit.color !== "none");
-    if (showProducts.length && overBudget) {
+    if (input.noneForAge) {
+      const age = input.noneForAge;
+      messages.push(
+        showProducts.length
+          ? pick(
+              {
+                en: `Sorry, we have no ${asked} for age ${age} right now. Here's what else we have for kids 👇`,
+                roman_ur: `Sorry, ${age} saal ke liye ${asked} abhi nahi hai. Bachon ke liye ye dekhein 👇`,
+                ur: `معذرت، ${age} سال کے لیے ${asked} ابھی نہیں ہے۔ بچوں کے لیے یہ دیکھیں 👇`,
+              },
+              language,
+            )
+          : pick(
+              {
+                en: `Sorry, we have no ${asked} for age ${age} right now. What else can I show you?`,
+                roman_ur: `Sorry, ${age} saal ke liye ${asked} abhi nahi hai. Kuch aur dikhaun?`,
+                ur: `معذرت، ${age} سال کے لیے ${asked} ابھی نہیں ہے۔ کچھ اور دکھاؤں؟`,
+              },
+              language,
+            ),
+      );
+      if (showProducts.length) messages.push(pick({ en: "Any of these work for you?", roman_ur: "Inmein se koi pasand aye?", ur: "ان میں سے کوئی پسند آئے؟" }, language));
+    } else if (showProducts.length && overBudget) {
       messages.push(
         pick(
           {
@@ -202,29 +760,41 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
         ),
       );
     }
-  } else if (BROWSE.test(input.text) || input.hasPhoto) {
+  } else if (BROWSE.test(input.text) || input.hasPhoto || WEBSITE.test(input.text)) {
     // A photo with a caption like "ye available hai?" gets the photo reply too, not "I didn't get that".
-    showProducts = cardsFrom(overview.newest, input.refs);
+    showProducts = cardsFrom(overview.top, input.refs);
     messages.push(
       input.hasPhoto
         ? pick(
             {
-              en: "Thanks for the photo! Here are some of our latest pieces 👇 Tell me the colour or item you want and I'll find the closest.",
-              roman_ur: "Photo ka shukriya! Ye hamari latest items hain 👇 Rang ya item bata dein, main milti julti dhoond deta hoon.",
-              ur: "تصویر کا شکریہ! یہ ہماری نئی چیزیں ہیں 👇 رنگ یا چیز بتا دیں، میں ملتی جلتی ڈھونڈ دیتا ہوں۔",
+              en: "Thanks for the photo! Here are some of our pieces 👇 Tell me the colour or item you want and I'll find the closest.",
+              roman_ur: "Photo ka shukriya! Ye hamari kuch items hain 👇 Rang ya item bata dein, main milti julti dhoond deta hoon.",
+              ur: "تصویر کا شکریہ! یہ ہماری کچھ چیزیں ہیں 👇 رنگ یا چیز بتا دیں، میں ملتی جلتی ڈھونڈ دیتا ہوں۔",
             },
             language,
           )
         : pick(
             {
-              en: `We have ${categories || "a few new pieces"}. Here are the latest 👇`,
-              roman_ur: `Hamare paas ${categories || "kuch naye items"} hain. Ye latest dekhein 👇`,
-              ur: `ہمارے پاس ${categories || "کچھ نئی چیزیں"} ہیں۔ یہ تازہ ترین دیکھیں 👇`,
+              en: `We have ${categories || "a few pieces"}. Take a look 👇`,
+              roman_ur: `Hamare paas ${categories || "kuch items"} hain. Ye dekhein 👇`,
+              ur: `ہمارے پاس ${categories || "کچھ چیزیں"} ہیں۔ یہ دیکھیں 👇`,
             },
             language,
           ),
     );
-    messages.push(pick({ en: "What are you looking for?", roman_ur: "Aap ko kya chahiye?", ur: "آپ کو کیا چاہیے؟" }, language));
+    // The whole catalog is a tap away once the website's address is known.
+    messages.push(
+      input.website && !input.hasPhoto
+        ? pick(
+            {
+              en: "What are you looking for? Or browse everything here: {{catalog}}",
+              roman_ur: "Aap ko kya chahiye? Ya poora catalog yahan dekhein: {{catalog}}",
+              ur: "آپ کو کیا چاہیے؟ یا پورا کیٹلاگ یہاں دیکھیں: {{catalog}}",
+            },
+            language,
+          )
+        : pick({ en: "What are you looking for?", roman_ur: "Aap ko kya chahiye?", ur: "آپ کو کیا چاہیے؟" }, language),
+    );
   } else if (input.handoffAlreadyPending && !BROWSE.test(input.text)) {
     // Waiting for the team: reassure rather than guess at what they meant.
     messages.push(handoffLine(input));
@@ -239,6 +809,8 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
         language,
       ),
     );
+  } else if (ACKNOWLEDGES.test(input.text)) {
+    messages.push(pick({ en: "Sure 😊 If you'd like to see anything else, just tell me.", roman_ur: "Ji 😊 Aur kuch dekhna ho to bata dein.", ur: "جی 😊 اور کچھ دیکھنا ہو تو بتا دیں۔" }, language));
   } else {
     messages.push(
       pick(
@@ -253,13 +825,9 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
   }
 
   if (input.late) {
-    messages[0] = `${pick({ en: "Sorry for the late reply!", roman_ur: "Maazrat, jawab mein der ho gayi.", ur: "معذرت، جواب میں دیر ہو گئی۔" }, language)} ${messages[0]}`;
+    messages[0] = `${lateApology(language)} ${messages[0]}`;
   }
-  // Mentioned once, after the actual answer, so the reply still opens like a person would. After an order's status
-  // it's a message of its own, so the card stays right under the line pointing at it.
-  if (input.firstContact && !input.wantsHuman) {
-    if (input.orderStatus) messages.push(disclosure(language));
-    else messages[0] = `${messages[0]}\n\n${disclosure(language)}`;
-  }
+  // Mentioned once, after the actual answer, so the reply still opens like a person would.
+  if (input.firstContact && !input.wantsHuman) messages[0] = `${messages[0]}\n\n${disclosure(language)}`;
   return { language, messages: messages.slice(0, 3), showProducts };
 }

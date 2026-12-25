@@ -10,11 +10,10 @@ export default function AdminLoading() {
         <Spinner />
         <span>Loading…</span>
       </div>
-      <Skeleton className="h-8 w-56" aria-hidden />
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-hidden>
-        {Array.from({ length: 4 }, (_, index) => <Skeleton key={index} className="h-28 rounded-xl" />)}
+      <Skeleton className="h-10 w-56" aria-hidden />
+      <div className="flex flex-col gap-px" aria-hidden>
+        {Array.from({ length: 6 }, (_, index) => <Skeleton key={index} className="h-16 bg-card" />)}
       </div>
-      <Skeleton className="h-72 rounded-xl" aria-hidden />
     </PageBody>
   );
 }

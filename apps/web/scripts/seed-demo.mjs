@@ -1,7 +1,7 @@
-// Fills a LOCAL Supabase with a demo shop: drawn product pictures, sizes, colours, customers, orders and store visits.
+// Fills a LOCAL Supabase with a demo shop: drawn product pictures, sizes, colours and the shop's settings.
 // Refuses to run against anything but localhost. Run from apps/web:
-//   pnpm seed:demo            add the demo products (safe to repeat) and, the first time, demo orders
-//   pnpm seed:demo --reset    remove everything the demo added, then add it again
+//   pnpm seed:demo            add the demo products and, the first time, the shop settings (safe to repeat)
+//   pnpm seed:demo --reset    remove the demo products, then add them again
 // The admin account comes from ADMIN_EMAIL and DEV_ADMIN_PASSWORD in .env.development.local.
 
 import { createRequire } from "node:module";
@@ -26,15 +26,6 @@ const must = async (promise, what) => {
   if (error) throw new Error(`${what}: ${error.message}`);
   return data;
 };
-
-// Same numbers every run.
-let seed = 20261202;
-const random = () => {
-  seed = (seed * 1664525 + 1013904223) % 4294967296;
-  return seed / 4294967296;
-};
-const pick = (list) => list[Math.floor(random() * list.length)];
-const between = (min, max) => min + Math.floor(random() * (max - min + 1));
 
 // ---- Pictures ------------------------------------------------------------------------------------------------------
 
@@ -190,7 +181,8 @@ async function ensureAdmin() {
   let user = list?.users.find((candidate) => candidate.email === email);
   if (user) await must(db.auth.admin.updateUserById(user.id, { password }), "admin password");
   else user = (await must(db.auth.admin.createUser({ email, password, email_confirm: true }), "admin user")).user;
-  // The owner: new members default to staff. Before the staff-roles migration there is no role column (PGRST204).
+  // Only the owner can sign in, and the roles migration's default role is staff. Before that migration there is no
+  // role column (PGRST204), and any member counts as the owner.
   const owner = await db.from("admin_users").upsert({ user_id: user.id, role: "owner" });
   if (owner.error?.code === "PGRST204") await must(db.from("admin_users").upsert({ user_id: user.id }), "admin membership");
   else if (owner.error) throw new Error(`admin membership: ${owner.error.message}`);
@@ -198,6 +190,8 @@ async function ensureAdmin() {
 }
 
 async function clearDemo() {
+  // Demo orders, customers (with their chats) and store visits from older versions of this script. It adds none of
+  // them any more, but a database seeded before still holds them.
   await must(db.from("orders").delete().like("internal_note", "[demo]%"), "clear orders");
   await must(db.from("contacts").delete().like("whatsapp_chat_id", "demo-%"), "clear contacts");
   await must(db.from("store_events").delete().gt("id", 0), "clear events");
@@ -251,80 +245,6 @@ async function seedProducts() {
   console.log(`Products: ${added} added, ${index - added} already there.`);
 }
 
-const PEOPLE = ["Ayesha Khan", "Bilal Ahmed", "Fatima Noor", "Hamza Tariq", "Sana Iqbal", "Usman Ali", "Zainab Malik", "Hira Aslam", "Omar Farooq", "Mariam Shah", "Kashif Raza", "Nimra Javed", "Saad Qureshi", "Iqra Butt", "Danish Mirza", "Rabia Saleem", "Taha Siddiqui", "Amna Yousaf"];
-const CITIES = ["Lahore", "Lahore", "Lahore", "Karachi", "Karachi", "Islamabad", "Gujranwala", "Faisalabad", "Multan", "Sialkot", "Rawalpindi"];
-
-async function seedOrders() {
-  const { count } = await db.from("orders").select("id", { count: "exact", head: true }).like("internal_note", "[demo]%");
-  if (count) return console.log("Demo orders already there.");
-  const products = await must(db.from("products").select("id, name, sku, price_pkr, product_variants(size_label, normalized_size)").like("sku", "HZ%"), "products");
-  const people = PEOPLE.map((name, index) => ({ name, phone: `92300${String(4_410_000 + index * 137)}`, city: pick(CITIES), chat: null }));
-  const now = Date.now();
-  const orders = [];
-  const items = [];
-  const events = [];
-
-  for (let day = 89; day >= 0; day -= 1) {
-    const date = new Date(now - day * 86_400_000);
-    const weekend = [0, 5, 6].includes(date.getUTCDay());
-    const momentum = 1 + (89 - day) / 70;
-    const visitors = Math.round((14 + between(0, 12)) * momentum * (weekend ? 1.4 : 1));
-    const at = () => new Date(Math.min(now - 60_000, date.getTime() - between(0, 43_000_000))).toISOString();
-    for (let visitor = 0; visitor < visitors; visitor += 1) {
-      const session = randomUUID();
-      const created_at = at();
-      const add = (type, product) => events.push({ session_id: session, type, product_id: product?.id ?? null, created_at });
-      add("visit");
-      if (random() < 0.72) {
-        for (let view = between(1, 4); view > 0; view -= 1) add("view_product", pick(products));
-        if (random() < 0.28) {
-          add("add_to_cart", pick(products));
-          if (random() < 0.55) {
-            add("begin_checkout");
-            if (random() < 0.6) add("purchase");
-          }
-        }
-      }
-    }
-
-    const sales = Math.max(0, Math.round((random() * 3.2 + (weekend ? 1 : 0)) * momentum * 0.7));
-    for (let sale = 0; sale < sales; sale += 1) {
-      const person = pick(people);
-      const channel = random() < 0.35 + (89 - day) / 260 ? "web" : "whatsapp";
-      if (channel === "whatsapp" && !person.chat) {
-        const contact = await must(db.from("contacts").insert({ whatsapp_chat_id: `demo-${person.phone}@c.us`, customer_name: person.name, location: person.city, preferred_language: "roman_ur" }).select("id").single(), "contact");
-        const conversation = await must(db.from("conversations").insert({ contact_id: contact.id }).select("id").single(), "conversation");
-        person.chat = { contact: contact.id, conversation: conversation.id };
-      }
-      const id = randomUUID();
-      const placed = at();
-      const later = (hours) => new Date(Math.min(now, new Date(placed).getTime() + hours * 3_600_000)).toISOString();
-      const roll = random();
-      const status = roll < 0.08 ? "cancelled" : day > 6 ? "delivered" : day > 3 ? (roll < 0.6 ? "delivered" : "shipped") : day > 1 ? (roll < 0.55 ? "shipped" : "confirmed") : roll < 0.45 ? "confirmed" : "placed";
-      const chosen = [...new Set(Array.from({ length: pick([1, 1, 1, 2, 2, 3]) }, () => pick(products)))];
-      const lines = chosen.map((product, line) => {
-        const variant = pick(product.product_variants);
-        return { order_id: id, product_id: product.id, product_name: product.name, sku: product.sku, size_label: variant.size_label, normalized_size: variant.normalized_size, quantity: random() < 0.12 ? 2 : 1, unit_price_pkr: product.price_pkr, line_number: line + 1 };
-      });
-      const total = lines.reduce((sum, line) => sum + line.quantity * line.unit_price_pkr, 0);
-      const reached = (step) => ["confirmed", "shipped", "delivered"].indexOf(status) >= ["confirmed", "shipped", "delivered"].indexOf(step) && status !== "placed" && status !== "cancelled";
-      orders.push({
-        id, channel, status, customer_name: person.name, phone: person.phone, city: person.city, address: `House ${between(1, 240)}, Street ${between(1, 30)}, Block ${pick(["A", "B", "C", "D"])}`,
-        conversation_id: channel === "whatsapp" ? person.chat.conversation : null, contact_id: channel === "whatsapp" ? person.chat.contact : null,
-        payment_method: channel === "web" ? (random() < 0.8 ? "cod" : "bank_transfer") : null, items_total_pkr: total, delivery_fee_pkr: total >= 8000 ? 0 : 250, internal_note: "[demo] seeded order",
-        placed_at: placed, created_at: placed, confirmed_at: reached("confirmed") ? later(3) : null, shipped_at: reached("shipped") ? later(26) : null, delivered_at: reached("delivered") ? later(74) : null,
-        cancelled_at: status === "cancelled" ? later(5) : null, cancel_reason: status === "cancelled" ? pick(["Customer changed their mind", "Couldn't reach the customer", "Out of stock"]) : null,
-      });
-      items.push(...lines);
-    }
-  }
-  const chunks = (rows, size) => Array.from({ length: Math.ceil(rows.length / size) }, (_, index) => rows.slice(index * size, (index + 1) * size));
-  for (const chunk of chunks(orders, 200)) await must(db.from("orders").insert(chunk), "orders");
-  for (const chunk of chunks(items, 400)) await must(db.from("order_items").insert(chunk), "order items");
-  for (const chunk of chunks(events, 900)) await must(db.from("store_events").insert(chunk), "events");
-  console.log(`Orders: ${orders.length}. Store events: ${events.length}.`);
-}
-
 async function seedSettings() {
   const { data } = await db.storage.from("shop-config").download("settings.json");
   if (data) return console.log("Shop settings already there.");
@@ -342,7 +262,6 @@ async function seedSettings() {
       announcement: "Free delivery on orders from Rs 8,000",
       heroTitle: "Block print, made to be worn",
       heroText: "Stitched lawn, abayas and menswear from Gujranwala. Cash on delivery across Pakistan.",
-      bankDetails: "Demo Bank · Account title: Huzaifa Collection · Account: 0000 0000 0000 (demo). Send the receipt on WhatsApp with your order number.",
       sizeGuide: "S: chest 36 in, length 38 in\nM: chest 39 in, length 39 in\nL: chest 42 in, length 40 in\nXL: chest 45 in, length 41 in\n\nBetween two sizes? Take the larger one: lawn softens but does not stretch.",
     },
   };
@@ -353,5 +272,4 @@ async function seedSettings() {
 await ensureAdmin();
 if (reset) await clearDemo();
 await seedProducts();
-await seedOrders();
 await seedSettings();

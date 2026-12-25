@@ -39,6 +39,8 @@ export const InboundMessageSchema = z
     type: z.enum(["text", "image"]),
     text: z.string().max(4_000).optional(),
     media: MessageMediaSchema.optional(),
+    // The words of the messages they replied to (a product card's caption), oldest first: what "ye wali" is about.
+    quoted: z.array(z.string().min(1).max(1_000)).max(3).optional(),
   })
   .superRefine((message, context) => {
     if (message.type === "text" && !message.text?.trim()) {
@@ -49,6 +51,18 @@ export const InboundMessageSchema = z
     }
   });
 export type InboundMessage = z.infer<typeof InboundMessageSchema>;
+
+// Plain http on this machine only: the local database serves photos over http in development, and loopback traffic
+// never leaves the computer. Anywhere else a photo must come over HTTPS.
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+export function isLocalHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname);
+  } catch {
+    return false;
+  }
+}
 
 const OutboundBaseSchema = z.object({
   actionId: z.uuid(),
@@ -62,7 +76,7 @@ export const OutboundActionSchema = z.discriminatedUnion("type", [
     objectPath: z.string().min(1).max(512),
     caption: z.string().max(1_000).optional(),
     // Public HTTPS URL of a catalog photo the gateway downloads and sends. Only product-images URLs are accepted.
-    url: z.url().refine((url) => url.startsWith("https://"), "Media URL must use HTTPS").optional(),
+    url: z.url().refine((url) => url.startsWith("https://") || isLocalHttpUrl(url), "Media URL must use HTTPS").optional(),
   }),
 ]);
 export type OutboundAction = z.infer<typeof OutboundActionSchema>;
@@ -93,18 +107,6 @@ export const OwnerMessageResultSchema = z.object({
   paused: z.boolean(),
 });
 export type OwnerMessageResult = z.infer<typeof OwnerMessageResultSchema>;
-
-// The gateway asks every few minutes for follow-ups that are due (order reminders, nudges to the owner).
-export const FollowUpRequestSchema = z.object({
-  requestedAt: z.string().datetime({ offset: true }),
-});
-export type FollowUpRequest = z.infer<typeof FollowUpRequestSchema>;
-
-export const FollowUpResponseSchema = z.object({
-  // A few customer reminders plus one owner digest and re-sent alerts; more waits for the next round.
-  actions: z.array(OutboundActionSchema).max(10),
-});
-export type FollowUpResponse = z.infer<typeof FollowUpResponseSchema>;
 
 export const DeliveryAcknowledgementSchema = z.object({
   actionId: z.uuid(),

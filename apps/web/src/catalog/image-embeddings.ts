@@ -25,7 +25,8 @@ export type PhotoIndexResult = {
   remaining: number;
 };
 
-type ImageRow = { id: string; storage_path: string; sort_order: number; image_embedding_hash: string | null };
+// `sample`: a "photo coming soon" picture, which looks like no product.
+type ImageRow = { id: string; storage_path: string; sort_order: number; image_embedding_hash: string | null; sample?: unknown };
 type ProductRow = { id: string; product_images: ImageRow[] };
 
 export function imageMimeType(storagePath: string): string | null {
@@ -33,8 +34,8 @@ export function imageMimeType(storagePath: string): string | null {
 }
 
 // The photos of one product that get embedded: the first few, in the order the shop shows them.
-export function photosToIndex<T extends { storage_path: string; sort_order: number }>(images: readonly T[]): T[] {
-  return [...images].sort((a, b) => a.sort_order - b.sort_order || a.storage_path.localeCompare(b.storage_path)).slice(0, PHOTOS_PER_PRODUCT);
+export function photosToIndex<T extends { storage_path: string; sort_order: number; sample?: unknown }>(images: readonly T[]): T[] {
+  return images.filter((image) => image.sample !== true).sort((a, b) => a.sort_order - b.sort_order || a.storage_path.localeCompare(b.storage_path)).slice(0, PHOTOS_PER_PRODUCT);
 }
 
 export function photoEmbeddingHash(storagePath: string, model: string): string {
@@ -54,7 +55,7 @@ export async function refreshProductImageEmbeddings(
   options: { apiKey: string | readonly string[]; model: string; productIds?: readonly string[]; budgetMs?: number; fetchImpl?: typeof fetch },
 ): Promise<PhotoIndexResult> {
   const result: PhotoIndexResult = { available: true, updated: 0, unchanged: 0, failed: 0, remaining: 0 };
-  let query = client.from("products").select("id, product_images(id, storage_path, sort_order, image_embedding_hash)").eq("status", "active").limit(2_000);
+  let query = client.from("products").select("id, product_images(id, storage_path, sort_order, image_embedding_hash, sample:ai_attributes->sample)").eq("status", "active").limit(2_000);
   if (options.productIds) query = query.in("id", [...options.productIds]);
   const { data, error } = await query.returns<ProductRow[]>();
   if (error) {
@@ -63,26 +64,30 @@ export async function refreshProductImageEmbeddings(
   }
 
   const stale: { image: ImageRow; hash: string }[] = [];
-  const otherModel: string[] = [];
+  const unwanted: string[] = [];
   for (const product of data ?? []) {
     const wanted = new Set(photosToIndex(product.product_images).map((image) => image.id));
     for (const image of product.product_images) {
       const hash = photoEmbeddingHash(image.storage_path, options.model);
+      if (image.sample === true) {
+        if (image.image_embedding_hash !== null) unwanted.push(image.id);
+        continue;
+      }
       if (image.image_embedding_hash === hash) {
         if (wanted.has(image.id)) result.unchanged += 1;
         continue;
       }
       // Made by another model: not comparable with today's queries, so it goes even if it isn't redone.
-      if (image.image_embedding_hash !== null) otherModel.push(image.id);
+      if (image.image_embedding_hash !== null) unwanted.push(image.id);
       if (wanted.has(image.id)) stale.push({ image, hash });
     }
   }
   // In chunks: the ids travel in the URL.
-  for (let index = 0; index < otherModel.length; index += 100) {
+  for (let index = 0; index < unwanted.length; index += 100) {
     const { error: clearError } = await client
       .from("product_images")
       .update({ image_embedding: null, image_embedding_hash: null })
-      .in("id", otherModel.slice(index, index + 100));
+      .in("id", unwanted.slice(index, index + 100));
     if (clearError) throw clearError;
   }
 
@@ -119,7 +124,7 @@ export async function refreshProductImageEmbeddings(
 export async function photoIndexStatus(client: SupabaseClient, model: string): Promise<{ available: boolean; indexed: number; total: number }> {
   const { data, error } = await client
     .from("products")
-    .select("id, product_images(storage_path, sort_order, image_embedding_hash)")
+    .select("id, product_images(storage_path, sort_order, image_embedding_hash, sample:ai_attributes->sample)")
     .eq("status", "active")
     .limit(2_000)
     .returns<{ id: string; product_images: Omit<ImageRow, "id">[] }[]>();

@@ -1,157 +1,88 @@
 "use client";
 
-import { BarChart3, Boxes, ChevronsUpDown, ExternalLink, FileUp, Home, KeyRound, LayoutTemplate, LogOut, Megaphone, MessageSquare, Package, Settings, ShoppingCart, Smartphone, Store, Users, UsersRound } from "lucide-react";
+import { Boxes, CircleUser, ExternalLink, FileUp, Globe, House, LogOut, MessageSquare, Shirt, Store, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ROLE_LABELS, STAFF_HOME, type AdminRole } from "@/auth/roles";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import {
-  Sidebar,
-  SidebarContent,
-  SidebarFooter,
-  SidebarGroup,
-  SidebarGroupLabel,
-  SidebarHeader,
-  SidebarMenu,
-  SidebarMenuBadge,
-  SidebarMenuButton,
-  SidebarMenuItem,
-  SidebarRail,
-} from "@/components/ui/sidebar";
+import type { ComponentProps, ComponentType } from "react";
+import { WhatsAppIcon } from "@/app/(store)/_components/whatsapp-icon";
+import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
+import { Wordmark } from "./wordmark";
 
-// staff: staff see it too (orders, and products for their photos). Everything else is the owner's.
-type NavItem = { href: string; label: string; icon: typeof Home; staff?: boolean };
+type NavItem = { href: string; label: string; icon: ComponentType };
 
-export const ADMIN_NAV: { label: string; items: NavItem[] }[] = [
-  {
-    label: "Overview",
-    items: [
-      { href: "/admin", label: "Today", icon: Home },
-      { href: "/admin/analytics", label: "Analytics", icon: BarChart3 },
-    ],
-  },
-  {
-    label: "Sales",
-    items: [
-      { href: "/admin/orders", label: "Orders", icon: ShoppingCart, staff: true },
-      { href: "/admin/customers", label: "Customers", icon: Users },
-      { href: "/admin/conversations", label: "Conversations", icon: MessageSquare },
-    ],
-  },
-  {
-    label: "Catalog",
-    items: [
-      { href: "/admin/products", label: "Products", icon: Package, staff: true },
-      { href: "/admin/inventory", label: "Inventory", icon: Boxes },
-      { href: "/admin/import", label: "Import", icon: FileUp },
-    ],
-  },
-  {
-    label: "Marketing",
-    items: [
-      { href: "/admin/landing-pages", label: "Landing pages", icon: LayoutTemplate },
-      { href: "/admin/influencers", label: "Influencers", icon: Megaphone },
-    ],
-  },
-  {
-    label: "Setup",
-    items: [
-      { href: "/admin/storefront", label: "Online store", icon: Store },
-      { href: "/admin/shop", label: "Shop info", icon: Settings },
-      { href: "/admin/whatsapp", label: "WhatsApp", icon: Smartphone },
-      { href: "/admin/team", label: "Team", icon: UsersRound },
-    ],
-  },
+// The day's work, then the catalog, then what is set up once.
+const NAV: NavItem[][] = [
+  [
+    { href: "/admin", label: "Today", icon: House },
+    { href: "/admin/conversations", label: "Conversations", icon: MessageSquare },
+  ],
+  [
+    { href: "/admin/products", label: "Products", icon: Shirt },
+    { href: "/admin/inventory", label: "Inventory", icon: Boxes },
+    { href: "/admin/import", label: "Import", icon: FileUp },
+  ],
+  [
+    { href: "/admin/storefront", label: "Website", icon: Globe },
+    { href: "/admin/shop", label: "Shop info", icon: Store },
+    { href: "/admin/whatsapp", label: "WhatsApp", icon: WhatsAppIcon },
+  ],
 ];
 
-// Pages outside the menu, for the page header.
-export const OTHER_PAGES: NavItem[] = [{ href: "/admin/account", label: "Account", icon: KeyRound, staff: true }];
-
-function navFor(role: AdminRole) {
-  return ADMIN_NAV.map((group) => ({ ...group, items: group.items.filter((item) => role === "owner" || item.staff) })).filter((group) => group.items.length > 0);
-}
-
-export function isActive(pathname: string, href: string): boolean {
+function isActive(pathname: string, href: string): boolean {
   return href === "/admin" ? pathname === href : pathname === href || pathname.startsWith(`${href}/`);
 }
 
-export function AppSidebar({ email, role, counts, signOut }: { email: string; role: AdminRole; counts: Partial<Record<string, number>>; signOut: () => Promise<void> }) {
+function MenuEntry({ label, icon: Icon, count, ...button }: { label: string; icon: ComponentType; count?: number } & ComponentProps<typeof SidebarMenuButton>) {
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton tooltip={label} {...button}>
+        <Icon />
+        <span>{label}</span>
+      </SidebarMenuButton>
+      {count ? (
+        <SidebarMenuBadge>
+          {count}
+          <span className="sr-only"> waiting for you</span>
+        </SidebarMenuBadge>
+      ) : null}
+    </SidebarMenuItem>
+  );
+}
+
+export function AppSidebar({ counts, signOut }: { counts: Partial<Record<string, number>>; signOut: () => Promise<void> }) {
   const pathname = usePathname();
-  const home = role === "owner" ? "/admin" : STAFF_HOME;
+  const { isMobile, setOpenMobile } = useSidebar();
+  // On a phone the menu covers the page, so it goes away once something is chosen.
+  const page = (href: string) => ({
+    isActive: isActive(pathname, href),
+    onClick: () => setOpenMobile(false),
+    render: <Link href={href} aria-current={isActive(pathname, href) ? "page" : undefined} />,
+  });
+
   return (
     <Sidebar collapsible="icon">
-      <SidebarHeader>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton size="lg" render={<Link href={home} />}>
-              <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sm font-semibold text-sidebar-primary-foreground">H</div>
-              <div className="grid flex-1 text-left text-sm leading-tight">
-                <span className="truncate font-medium">Huzaifa Collection</span>
-                <span className="truncate text-xs text-muted-foreground">Commerce desk</span>
-              </div>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
+      <SidebarHeader className="flex-row items-center justify-between">
+        <Link href="/admin" onClick={() => setOpenMobile(false)} className="px-2.5 py-2 group-data-[collapsible=icon]:hidden">
+          <Wordmark />
+        </Link>
+        <SidebarTrigger>{isMobile ? <X className="size-6" /> : undefined}</SidebarTrigger>
       </SidebarHeader>
-      <SidebarContent>
-        {navFor(role).map((group) => (
-          <SidebarGroup key={group.label}>
-            <SidebarGroupLabel>{group.label}</SidebarGroupLabel>
+      <SidebarContent className="gap-4">
+        {NAV.map((items) => (
+          <SidebarGroup key={items[0]!.href} className="py-0">
             <SidebarMenu>
-              {group.items.map(({ href, label, icon: Icon }) => {
-                const count = counts[href];
-                return (
-                  <SidebarMenuItem key={href}>
-                    <SidebarMenuButton isActive={isActive(pathname, href)} tooltip={label} render={<Link href={href} aria-current={isActive(pathname, href) ? "page" : undefined} />}>
-                      <Icon />
-                      <span>{label}</span>
-                    </SidebarMenuButton>
-                    {count ? <SidebarMenuBadge>{count}</SidebarMenuBadge> : null}
-                  </SidebarMenuItem>
-                );
-              })}
+              {items.map(({ href, label, icon }) => <MenuEntry key={href} label={label} icon={icon} count={counts[href]} {...page(href)} />)}
             </SidebarMenu>
           </SidebarGroup>
         ))}
       </SidebarContent>
       <SidebarFooter>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <DropdownMenu>
-              <DropdownMenuTrigger render={<SidebarMenuButton size="lg" className="data-popup-open:bg-sidebar-accent" />}>
-                <Avatar className="size-8 rounded-lg">
-                  <AvatarFallback className="rounded-lg">{email.slice(0, 2).toUpperCase()}</AvatarFallback>
-                </Avatar>
-                <div className="grid flex-1 text-left text-sm leading-tight">
-                  <span className="truncate font-medium">{ROLE_LABELS[role]}</span>
-                  <span className="truncate text-xs text-muted-foreground">{email}</span>
-                </div>
-                <ChevronsUpDown className="ml-auto size-4" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent className="min-w-56" side="top" align="end">
-                <DropdownMenuGroup>
-                  <DropdownMenuLabel className="truncate">{email}</DropdownMenuLabel>
-                </DropdownMenuGroup>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem render={<Link href="/admin/account" />}>
-                  <KeyRound />
-                  Account and password
-                </DropdownMenuItem>
-                <DropdownMenuItem render={<a href="/" target="_blank" rel="noopener" />}>
-                  <ExternalLink />
-                  View store
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => void signOut()}>
-                  <LogOut />
-                  Sign out
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </SidebarMenuItem>
+        <SidebarMenu className="text-muted-foreground">
+          <MenuEntry label="View website" icon={ExternalLink} render={<a href="/" target="_blank" rel="noopener" />} />
+          <MenuEntry label="Account" icon={CircleUser} {...page("/admin/account")} />
+          <MenuEntry label="Sign out" icon={LogOut} onClick={() => void signOut()} />
         </SidebarMenu>
       </SidebarFooter>
-      <SidebarRail />
     </Sidebar>
   );
 }

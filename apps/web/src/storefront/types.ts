@@ -1,3 +1,5 @@
+import type { Drawing } from "./garments";
+
 // What the store shows customers. Exact stock counts never leave the server: a size is in stock, nearly gone or sold out.
 
 export type StoreSize = { size: string; normalized: string; inStock: boolean; low: boolean };
@@ -18,43 +20,25 @@ export type StoreProduct = {
   featured: boolean;
   styleGroup: string | null;
   createdAt: string;
+  // Real photos only; the page shows the drawing until there is one.
   images: string[];
+  drawing: Drawing;
   sizes: StoreSize[];
+  // There's stock whose sizes the shop hasn't recorded: the team checks the size a customer picks.
+  sizesUnknown: boolean;
+  // A size is picked before ordering (sizes.ts); not for a cap, socks or anything else that comes in one size.
+  needsSize: boolean;
   inStock: boolean;
-};
-
-export type CartLine = { productId: string; size: string; quantity: number };
-
-// A cart line as it stands now, for display and for checkout.
-export type QuotedLine = {
-  productId: string;
-  size: string;
-  quantity: number;
-  name: string;
-  sku: string;
-  href: string;
-  color: string | null;
-  image: string | null;
-  sizeLabel: string;
-  unitPricePkr: number;
-  // Most the customer can order right now; 0 when sold out.
-  maxQuantity: number;
-  problem: "sold_out" | "reduced" | null;
-};
-
-export type CartQuote = {
-  lines: QuotedLine[];
-  // Lines that no longer exist in the shop.
-  removed: number;
-  itemsTotalPkr: number;
-  // null: the team confirms the delivery charge.
-  deliveryFeePkr: number | null;
-  freeDeliveryFromPkr: number | null;
-  totalPkr: number;
 };
 
 export function productHref(sku: string): string {
   return `/product/${encodeURIComponent(sku.toLowerCase())}`;
+}
+
+// The catalog showing one category, written exactly like the catalog's own filter links and canonical address
+// (/?category=lawn+suit), so each category page has one address.
+export function shopCategoryHref(category: string): string {
+  return `/?${new URLSearchParams({ category: category.toLowerCase() })}`;
 }
 
 export function formatRs(amount: number): string {
@@ -68,3 +52,13 @@ export function titleCase(value: string): string {
 export function discountPercent(product: Pick<StoreProduct, "pricePkr" | "wasPkr">): number {
   return product.wasPkr ? Math.round((1 - product.pricePkr / product.wasPkr) * 100) : 0;
 }
+
+// What /api/search answers the search box with while someone types.
+export type SearchSuggestions = {
+  categories: { label: string; count: number; href: string }[];
+  products: { sku: string; name: string; href: string; pricePkr: number; inStock: boolean; image: string | null; drawing: Drawing }[];
+  total: number;
+  closest: boolean;
+  colourToCheck: string | null;
+  corrected: string | null;
+};

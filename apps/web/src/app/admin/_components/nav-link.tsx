@@ -2,7 +2,6 @@
 
 import Link, { useLinkStatus } from "next/link";
 import type { ComponentProps } from "react";
-import { tabsListVariants } from "@/components/ui/tabs";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
@@ -21,9 +20,9 @@ export function NavLink({ children, ...props }: ComponentProps<typeof Link>) {
   );
 }
 
-// URL-driven filter tabs that look like a shadcn TabsList: each tab is a real link, so the server renders the filter.
+// Filter tabs: each one is a real link with its own address, so the server renders the filter.
 export function NavTabs({ className, ...props }: ComponentProps<"nav">) {
-  return <nav className={cn(tabsListVariants(), "h-auto max-w-full flex-wrap justify-start gap-0.5", className)} {...props} />;
+  return <nav className={cn("flex max-w-full gap-6 overflow-x-auto shadow-[inset_0_-1px_0_var(--border)]", className)} {...props} />;
 }
 
 export function NavTab({ active, className, ...props }: ComponentProps<typeof Link> & { active: boolean }) {
@@ -31,8 +30,7 @@ export function NavTab({ active, className, ...props }: ComponentProps<typeof Li
     <NavLink
       aria-current={active ? "page" : undefined}
       className={cn(
-        "inline-flex h-8 items-center justify-center gap-1.5 rounded-md border border-transparent px-2.5 text-sm font-medium whitespace-nowrap text-foreground/60 transition-all outline-none hover:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:text-muted-foreground dark:hover:text-foreground",
-        "aria-[current=page]:bg-background aria-[current=page]:text-foreground aria-[current=page]:shadow-sm dark:aria-[current=page]:border-input dark:aria-[current=page]:bg-input/30 dark:aria-[current=page]:text-foreground",
+        "flex h-11 items-center gap-1.5 border-b-2 border-transparent text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground focus-visible:-outline-offset-2 aria-[current=page]:border-primary aria-[current=page]:text-foreground",
         className,
       )}
       {...props}

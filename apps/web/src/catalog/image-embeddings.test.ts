@@ -6,7 +6,7 @@ import { confidentPhotoHit, MIN_PHOTO_SIMILARITY, photoCandidates, type PhotoHit
 
 beforeEach(() => resetModelHealth());
 
-type Image = { id: string; storage_path: string; sort_order: number; image_embedding_hash: string | null };
+type Image = { id: string; storage_path: string; sort_order: number; image_embedding_hash: string | null; sample?: unknown };
 
 // Just enough of the Supabase client for the photo index: one products query, product_images updates, downloads.
 function fakeClient(products: { id: string; product_images: Image[] }[], options: { error?: { code: string; message: string }; missing?: string[] } = {}) {
@@ -58,6 +58,18 @@ describe("photo index", () => {
     const saved = updates.slice(1).find((update) => update.ids === "back");
     expect(saved?.values).toEqual({ image_embedding: JSON.stringify(vector), image_embedding_hash: photoEmbeddingHash("products/p1/back.jpg", "embed-2") });
     expect(JSON.parse(String(fetchImpl.mock.calls[0]![1]?.body)).content.parts[0].inline_data.mime_type).toBe("image/jpeg");
+  });
+
+  it("leaves sample pictures out, and clears one that was embedded before", async () => {
+    // "Photo coming soon" shows nothing of the piece: a customer's photo must never look like it.
+    const { client, updates, downloads } = fakeClient([
+      { id: "p1", product_images: [{ ...image("old-sample", 0, photoEmbeddingHash("products/p1/old-sample.jpg", "embed-2")), sample: true }, { ...image("sample", 1), sample: true }, image("real", 2)] },
+    ]);
+    const result = await refreshProductImageEmbeddings(client, { apiKey: "k".repeat(30), model: "embed-2", fetchImpl: embedFetch() });
+    expect(result).toEqual({ available: true, updated: 1, unchanged: 0, failed: 0, remaining: 0 });
+    expect(updates[0]).toEqual({ values: { image_embedding: null, image_embedding_hash: null }, ids: ["old-sample"] });
+    expect(downloads).toEqual(["products/p1/real.jpg"]);
+    await expect(photoIndexStatus(client, "embed-2")).resolves.toEqual({ available: true, indexed: 0, total: 1 });
   });
 
   it("counts a photo that can't be read and carries on", async () => {

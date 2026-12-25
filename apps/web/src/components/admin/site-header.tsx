@@ -1,42 +1,23 @@
-"use client";
-
+import { Menu } from "lucide-react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { Fragment } from "react";
-import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
-import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
-import { ADMIN_NAV, OTHER_PAGES, isActive } from "./app-sidebar";
+import { Wordmark } from "./wordmark";
 
-// The bar over every admin page: sidebar toggle and where you are. Pages deeper than a section (one product, one
-// order) end in "Details"; the page itself names the item in its title. home: where "Admin" leads (staff have no
-// Today page).
-export function SiteHeader({ home = "/admin" }: { home?: string }) {
-  const pathname = usePathname();
-  const section = [...ADMIN_NAV.flatMap((group) => group.items), ...OTHER_PAGES].find((item) => item.href !== "/admin" && isActive(pathname, item.href));
-  const deeper = section && pathname !== section.href ? (pathname.endsWith("/new") ? "New" : "Details") : null;
-  const crumbs = [
-    { label: "Admin", href: home },
-    ...(section ? [{ label: section.label, href: section.href }] : [{ label: "Today", href: "/admin" }]),
-    ...(deeper ? [{ label: deeper, href: pathname }] : []),
-  ];
-
+// On a phone the menu is out of sight: this bar opens it, and says when customers are waiting.
+export function SiteHeader({ waiting }: { waiting: number }) {
   return (
-    <header className="sticky top-0 z-10 flex print:hidden h-14 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur supports-[backdrop-filter]:bg-background/60">
-      <SidebarTrigger className="-ml-1" />
-      <Separator orientation="vertical" className="mr-2 data-[orientation=vertical]:h-4" />
-      <Breadcrumb>
-        <BreadcrumbList>
-          {crumbs.map((crumb, index) => (
-            <Fragment key={crumb.label}>
-              {index > 0 ? <BreadcrumbSeparator className={index === 1 ? "hidden md:block" : undefined} /> : null}
-              <BreadcrumbItem className={index === 0 ? "hidden md:block" : undefined}>
-                {index === crumbs.length - 1 ? <BreadcrumbPage>{crumb.label}</BreadcrumbPage> : <BreadcrumbLink render={<Link href={crumb.href} />}>{crumb.label}</BreadcrumbLink>}
-              </BreadcrumbItem>
-            </Fragment>
-          ))}
-        </BreadcrumbList>
-      </Breadcrumb>
+    <header className="sticky top-0 z-10 flex h-14 shrink-0 items-center gap-1 border-b bg-background px-2 md:hidden">
+      <SidebarTrigger>
+        <Menu className="size-6" />
+      </SidebarTrigger>
+      <Link href="/admin" className="py-3">
+        <Wordmark />
+      </Link>
+      {waiting ? (
+        <Link href="/admin/conversations" className="relative mr-2 ml-auto flex h-8 items-center gap-1 bg-primary px-2.5 text-sm font-bold whitespace-nowrap text-primary-foreground after:absolute after:-inset-x-1 after:-inset-y-1.5">
+          {waiting} <span className="max-[360px]:sr-only">waiting</span>
+        </Link>
+      ) : null}
     </header>
   );
 }

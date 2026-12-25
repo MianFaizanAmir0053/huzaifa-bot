@@ -60,7 +60,7 @@ export async function GET(request: Request): Promise<Response> {
     for (const alert of stale.ownerAlerts.slice(0, 5)) await sendGatewayMessage(supportChatId, `(sent again) ${alert}`);
   }
 
-  // Store visit counts are kept a little over a year, for the admin's yearly comparison. Absent before its migration.
+  // Visit counts from the old online store: nothing records them any more, and the old ones age out here. Absent before its migration.
   await client.from("store_events").delete().lt("created_at", new Date(Date.now() - EVENT_RETENTION_DAYS * 24 * 60 * 60 * 1_000).toISOString());
 
   return Response.json({ removed, cutoff, staleMarkedFailed: stale?.failed ?? null });

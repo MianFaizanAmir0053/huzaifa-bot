@@ -1,27 +1,14 @@
 "use client";
 
-import { Heart, Menu, Search, ShoppingBag, X } from "lucide-react";
-import Form from "next/form";
-import Link from "next/link";
+import { Menu, Search, X } from "lucide-react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
-import { showBag, useBag, useSaved } from "./shopper";
+import { flushSync } from "react-dom";
+import { SearchBox } from "./search-box";
+import { StoreLink } from "./store-link";
+import { WhatsAppIcon } from "./whatsapp-icon";
 
-type NavItem = { label: string; href: string };
-
-// The desktop bar shows this many categories; the rest stay one tap away in the menu and on the shop page.
-const BAR_CATEGORIES = 6;
-
-function SearchForm({ onDone, autoFocus = false }: { onDone?: () => void; autoFocus?: boolean }) {
-  const params = useSearchParams();
-  const current = params.get("q") ?? "";
-  return (
-    <Form action="/shop" className="search-form" role="search" onSubmit={onDone}>
-      <Search size={18} aria-hidden="true" />
-      <input key={current} name="q" type="search" defaultValue={current} placeholder="Search: red kurta, laal jora, abaya" aria-label="Search products" maxLength={100} autoFocus={autoFocus} />
-    </Form>
-  );
-}
+type NavItem = { label: string; href: string; count: number };
 
 // Closes the menu whenever the page changes, including a filter on the same page.
 function CloseOnNavigate({ onNavigate }: { onNavigate: () => void }) {
@@ -35,75 +22,74 @@ function CloseOnNavigate({ onNavigate }: { onNavigate: () => void }) {
   return null;
 }
 
-// `collections`: featured landing pages, shown by name before the categories.
-export function StoreHeader({ shopName, categories, collections, hasCollections, hasSale }: { shopName: string; categories: NavItem[]; collections: NavItem[]; hasCollections: boolean; hasSale: boolean }) {
+type Props = { shopName: string; categories: NavItem[]; hasNew: boolean; hasSale: boolean; chatHref: string | null };
+
+// `chatHref`: a WhatsApp chat with the shop's number, where the bot answers; null hides the link.
+export function StoreHeader({ shopName, categories, hasNew, hasSale, chatHref }: Props) {
   const menu = useRef<HTMLDialogElement>(null);
+  const search = useRef<HTMLDivElement>(null);
+  // For phones only: wider screens always show the search box.
   const [searching, setSearching] = useState(false);
-  const bag = useBag();
-  const saved = useSaved();
-  const count = bag.reduce((sum, line) => sum + line.quantity, 0);
+
+  const toggleSearch = () => {
+    // While the catalog's own search box is on the screen, a second one would only be in the way.
+    const own = searching ? null : document.querySelector<HTMLInputElement>(".page-search input");
+    const place = own?.getBoundingClientRect();
+    if (own && place && place.top >= (search.current?.closest("header")?.getBoundingClientRect().bottom ?? 0) && place.bottom <= window.innerHeight) return own.focus();
+    // Shown first and focused inside the same tap, or a phone won't open its keyboard.
+    flushSync(() => setSearching((open) => !open));
+    if (!searching) search.current?.querySelector("input")?.focus();
+  };
 
   return (
     <header className="store-header">
       <div className="header-row wrap">
         <button type="button" className="icon-plain menu-button" onClick={() => menu.current?.showModal()} aria-label="Open menu">
-          <Menu size={22} />
+          <Menu size={24} strokeWidth={1.75} />
         </button>
-        <Link href="/" className="wordmark">{shopName}</Link>
-        <nav className="header-nav" aria-label="Categories">
-          <Link href="/shop?sort=newest">New in</Link>
-          {collections.map((item) => (
-            <Link key={item.href} href={item.href}>{item.label}</Link>
-          ))}
-          {categories.slice(0, Math.max(0, BAR_CATEGORIES - collections.length)).map((item) => (
-            <Link key={item.href} href={item.href}>{item.label}</Link>
-          ))}
-          {hasSale ? <Link href="/shop?sale=1" className="sale-link">Sale</Link> : null}
-        </nav>
-        <div className="header-tools">
-          <button type="button" className="icon-plain" aria-expanded={searching} aria-controls="header-search" aria-label="Search" onClick={() => setSearching((open) => !open)}>
-            {searching ? <X size={21} /> : <Search size={21} />}
-          </button>
-          <Link href="/saved" className="icon-plain" aria-label={`Saved items${saved.length ? `, ${saved.length}` : ""}`}>
-            <Heart size={21} />
-            {saved.length ? <span className="count-dot" aria-hidden="true">{saved.length}</span> : null}
-          </Link>
-          <button type="button" className="icon-plain" onClick={showBag} aria-label={`Open bag, ${count} item${count === 1 ? "" : "s"}`}>
-            <ShoppingBag size={21} />
-            {count ? <span className="count-dot solid" aria-hidden="true">{count}</span> : null}
-          </button>
-        </div>
-      </div>
-      {searching ? (
-        <div id="header-search" className="header-search wrap">
+        <StoreLink href="/" className="wordmark">{shopName}</StoreLink>
+        <div ref={search} id="header-search" className={`header-search${searching ? " open" : ""}`}>
           <Suspense>
-            <SearchForm autoFocus onDone={() => setSearching(false)} />
+            <SearchBox onDone={() => setSearching(false)} />
           </Suspense>
         </div>
-      ) : null}
+        <div className="header-tools">
+          <button type="button" className="icon-plain search-button" aria-expanded={searching} aria-controls="header-search" aria-label="Search" onClick={toggleSearch}>
+            {searching ? <X size={23} strokeWidth={1.75} /> : <Search size={23} strokeWidth={1.75} />}
+          </button>
+          <StoreLink href="/help" className="header-help">Help</StoreLink>
+          {chatHref ? (
+            <a href={chatHref} className="header-chat" target="_blank" rel="noreferrer" aria-label="Chat on WhatsApp">
+              <WhatsAppIcon size={22} />
+              <span>WhatsApp</span>
+            </a>
+          ) : null}
+        </div>
+      </div>
 
-      <dialog ref={menu} className="side-sheet left" aria-label="Menu" onClick={(event) => event.target === event.currentTarget && menu.current?.close()}>
+      <dialog ref={menu} className="side-sheet" aria-label="Menu" onClick={(event) => event.target === event.currentTarget && menu.current?.close()}>
         <div className="sheet-body">
           <div className="sheet-head">
             <p className="wordmark">{shopName}</p>
-            <button type="button" className="icon-plain" onClick={() => menu.current?.close()} aria-label="Close menu"><X size={22} /></button>
+            <button type="button" className="icon-plain" onClick={() => menu.current?.close()} aria-label="Close menu"><X size={24} strokeWidth={1.75} /></button>
           </div>
           <Suspense>
-            <SearchForm onDone={() => menu.current?.close()} />
             <CloseOnNavigate onNavigate={() => menu.current?.close()} />
           </Suspense>
-          <nav aria-label="Menu" className="sheet-nav">
-            <Link href="/shop?sort=newest">New in</Link>
-            {collections.map((item) => <Link key={item.href} href={item.href}>{item.label}</Link>)}
-            {hasCollections ? <Link href="/collections">All collections</Link> : null}
-            <Link href="/shop">Everything</Link>
-            {categories.map((item) => <Link key={item.href} href={item.href}>{item.label}</Link>)}
-            {hasSale ? <Link href="/shop?sale=1" className="sale-link">Sale</Link> : null}
+          <nav aria-label="Categories">
+            <ul className="sheet-nav">
+              <li><StoreLink href="/">Everything</StoreLink></li>
+              {hasNew ? <li><StoreLink href="/?sort=newest">New in</StoreLink></li> : null}
+              {hasSale ? <li><StoreLink href="/?sale=1">Sale</StoreLink></li> : null}
+              {categories.map((item) => (
+                <li key={item.href}><StoreLink href={item.href}>{item.label} <span className="facet-count">{item.count}</span></StoreLink></li>
+              ))}
+            </ul>
           </nav>
-          <nav aria-label="Help" className="sheet-nav small">
-            <Link href="/track">Track an order</Link>
-            <Link href="/help">Delivery, returns and contact</Link>
-          </nav>
+          <ul className="sheet-help">
+            <li><StoreLink href="/help">Delivery, returns and contact</StoreLink></li>
+            {chatHref ? <li><a href={chatHref} target="_blank" rel="noreferrer">Chat with us on WhatsApp</a></li> : null}
+          </ul>
         </div>
       </dialog>
     </header>

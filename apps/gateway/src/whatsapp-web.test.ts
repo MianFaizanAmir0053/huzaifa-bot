@@ -115,6 +115,22 @@ function received(overrides: Record<string, unknown> = {}) {
   };
 }
 
+describe("a reply to an earlier message", () => {
+  it("brings that message's words along: a text's own, a photo's caption, never its thumbnail", async () => {
+    const { transport, client } = linkedTransport();
+    const seen: (string | undefined)[] = [];
+    transport.onMessage(async (message) => {
+      seen.push(message.quotedText);
+    });
+    const quotes = [{ type: "image", body: "/9j/thumbnail", caption: " *BDG Hoodie*\nQeemat: Rs 2,500 " }, { type: "chat", body: "Kaunsi pasand aayi?" }, { type: "image", body: "/9j/thumbnail" }, undefined];
+    for (const [index, quotedMsg] of quotes.entries()) {
+      client.emit("message", received({ body: "ye wali", rawData: { quotedMsg }, id: { fromMe: false, remote: customer, id: `Q${index}` } }));
+      await settle();
+    }
+    expect(seen).toEqual(["*BDG Hoodie*\nQeemat: Rs 2,500", "Kaunsi pasand aayi?", undefined, undefined]);
+  });
+});
+
 describe("incoming messages", () => {
   it("hands each chat's messages over in arrival order, even when a photo is slow to download", async () => {
     const { transport, client } = linkedTransport();

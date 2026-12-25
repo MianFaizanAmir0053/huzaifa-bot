@@ -25,6 +25,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import extractZip from "extract-zip";
 import { parseGeminiKeys, parseModelList } from "../src/ai/gemini";
+import { compressPhoto } from "../src/photos/compress";
 import { getPublishBlockers, parseProductFields, PRODUCT_IMAGE_MAX_BYTES, type ProductFormValues, type VariantInput } from "../src/catalog/admin/validation";
 import { refreshProductEmbeddings } from "../src/catalog/embeddings";
 import { refreshProductImageEmbeddings } from "../src/catalog/image-embeddings";
@@ -405,8 +406,10 @@ async function main() {
       const { data: currentImages } = existing ? await client.from("product_images").select("storage_path, sort_order").eq("product_id", existing.id) : { data: [] };
       const knownPaths = new Set((currentImages ?? []).map((image) => image.storage_path as string));
       const imported = new Set(record?.photos ?? []);
-      const isNew = (image: LoadedImage) => !imported.has(image.sha256) && !(existing && knownPaths.has(contentAddressedImageName(existing.id, image.sha256, image.mimeType)));
-      for (const image of images) if (!isNew(image) && existing && knownPaths.has(contentAddressedImageName(existing.id, image.sha256, image.mimeType))) inProduct.add(image.sha256);
+      // Named after the file it came from. Stored as a JPEG; ones imported before photos were compressed keep their own type.
+      const isStored = (image: LoadedImage) => existing && [image.mimeType, "image/jpeg" as const].some((type) => knownPaths.has(contentAddressedImageName(existing.id, image.sha256, type)));
+      const isNew = (image: LoadedImage) => !imported.has(image.sha256) && !isStored(image);
+      for (const image of images) if (isStored(image)) inProduct.add(image.sha256);
       const newImages = images.filter(isNew);
 
       // From a chat, a product already in the shop takes the line only if it hasn't had it (or a later one) before.
@@ -504,19 +507,21 @@ async function main() {
       let nextSort = Math.max(-1, ...(currentImages ?? []).map((image) => image.sort_order as number)) + 1;
       report.imagesSkipped = images.length - newImages.length;
       for (const image of newImages) {
-        const storagePath = contentAddressedImageName(productId, image.sha256, image.mimeType);
+        const storagePath = contentAddressedImageName(productId, image.sha256, "image/jpeg");
         if (knownPaths.has(storagePath)) {
           report.imagesSkipped += 1;
           inProduct.add(image.sha256);
           continue;
         }
+        const photo = await compressPhoto(image.bytes);
         const { error: uploadError } = await client.storage
           .from("product-images")
-          .upload(storagePath, image.bytes, { contentType: image.mimeType, upsert: true, cacheControl: "31536000" });
+          .upload(storagePath, photo.bytes, { contentType: photo.mimeType, upsert: true, cacheControl: "31536000" });
         if (uploadError) throw new Error(`upload ${image.path} failed: ${uploadError.message}`);
         const { data: inserted, error: insertError } = await client
           .from("product_images")
-          .insert({ product_id: productId, storage_path: storagePath, sort_order: nextSort })
+          // tools/candela-report/sample-photos.mjs names its stand-in pictures so: a real photo replaces them.
+          .insert({ product_id: productId, storage_path: storagePath, sort_order: nextSort, ...(/-sample\.jpg$/i.test(image.path) ? { ai_attributes: { sample: true } } : {}) })
           .select("id")
           .single<{ id: string }>();
         if (insertError) throw new Error(`photo row ${image.path} failed: ${insertError.message}`);

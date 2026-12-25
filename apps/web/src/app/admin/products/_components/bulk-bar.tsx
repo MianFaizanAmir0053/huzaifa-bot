@@ -24,7 +24,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { bulkUpdateProducts, type BulkInput, type BulkResult } from "../bulk-actions";
 
 type Panel = "price" | "delete" | null;
-type Confirm = { title: string; description: string; confirmLabel: string; destructive?: boolean; onConfirm: () => void };
+type Confirm = { title: string; description: string; confirmLabel: string; onConfirm: () => void };
 
 // What can be done to the selected products. The result stays on screen after the selection changes.
 export function BulkBar({ selected, onDone }: { selected: AdminProductSummary[]; onDone: (action: BulkInput["action"]) => void }) {
@@ -69,26 +69,24 @@ export function BulkBar({ selected, onDone }: { selected: AdminProductSummary[];
 
   function runStatus(action: "publish" | "draft" | "archive" | "feature" | "unfeature", label: string, question?: string) {
     if (!question) return run({ action, ids });
-    setConfirm({ title: label, description: question, confirmLabel: label, destructive: action === "archive", onConfirm: () => run({ action, ids }) });
+    setConfirm({ title: label, description: question, confirmLabel: label, onConfirm: () => run({ action, ids }) });
   }
 
   return (
-    <div className="flex flex-col gap-2">
+    <div data-sticky-bar className="sticky bottom-0 z-10 flex min-w-0 flex-col bg-background">
       {selected.length ? (
-        <section
-          aria-label="Change the selected products"
-          className="sticky top-14 z-10 flex flex-col gap-3 rounded-xl bg-card p-3 text-sm shadow-sm ring-1 ring-foreground/10"
-        >
-          <div className="flex flex-wrap items-center gap-2">
-            <strong className="mr-1 font-medium">{selected.length} selected</strong>
-            <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => runStatus("publish", "Publish", `Publish ${count}? They appear in the store and the bot can offer them.`)}>Publish</Button>
-            <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => runStatus("draft", "Move to draft", `Move ${count} to draft? They leave the store.`)}>Move to draft</Button>
-            <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => runStatus("archive", "Archive", `Archive ${count}? They leave the store. You can restore them later.`)}>Archive</Button>
-            <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => runStatus("feature", "Mark featured")}>Mark featured</Button>
-            <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => runStatus("unfeature", "Unmark featured")}>Unmark featured</Button>
-            <Button type="button" variant="outline" size="sm" disabled={pending} aria-expanded={panel === "price"} onClick={() => setPanel(panel === "price" ? null : "price")}>Change price</Button>
+        <section aria-label="Change the selected products" className="flex max-h-[75svh] flex-col gap-4 overflow-y-auto border bg-card p-4 text-sm">
+          {/* On a phone the buttons are one line that scrolls sideways, so the bar covers little of the list. */}
+          <div className="-m-1 flex items-center gap-2 overflow-x-auto p-1 *:shrink-0 md:flex-wrap">
+            <strong className="mr-2 font-semibold">{selected.length} selected</strong>
+            <Button type="button" variant="secondary" size="sm" disabled={pending} onClick={() => runStatus("publish", "Publish", `Publish ${count}? They appear in the store and the bot can offer them.`)}>Publish</Button>
+            <Button type="button" variant="secondary" size="sm" disabled={pending} onClick={() => runStatus("draft", "Move to draft", `Move ${count} to draft? They leave the store.`)}>Move to draft</Button>
+            <Button type="button" variant="secondary" size="sm" disabled={pending} onClick={() => runStatus("archive", "Archive", `Archive ${count}? They leave the store. You can restore them later.`)}>Archive</Button>
+            <Button type="button" variant="secondary" size="sm" disabled={pending} onClick={() => runStatus("feature", "Mark featured")}>Mark featured</Button>
+            <Button type="button" variant="secondary" size="sm" disabled={pending} onClick={() => runStatus("unfeature", "Unmark featured")}>Unmark featured</Button>
+            <Button type="button" variant="secondary" size="sm" disabled={pending} aria-expanded={panel === "price"} onClick={() => setPanel(panel === "price" ? null : "price")}>Change price</Button>
             <Button type="button" variant="destructive" size="sm" disabled={pending} aria-expanded={panel === "delete"} onClick={() => setPanel(panel === "delete" ? null : "delete")}>
-              <Trash2 data-icon="inline-start" aria-hidden="true" />
+              <Trash2 aria-hidden="true" />
               Delete
             </Button>
           </div>
@@ -137,7 +135,7 @@ export function BulkBar({ selected, onDone }: { selected: AdminProductSummary[];
                   {preview ? preview.text : value && change.error ? change.error.issues[0]?.message : "Prices are rounded to the nearest 10 rupees."}
                 </FieldDescription>
                 <Button type="submit" disabled={pending || !preview?.changing}>
-                  {pending ? <Spinner aria-hidden data-icon="inline-start" /> : null}
+                  {pending ? <Spinner aria-hidden /> : null}
                   {pending ? "Changing…" : "Change prices"}
                 </Button>
               </form>
@@ -155,8 +153,8 @@ export function BulkBar({ selected, onDone }: { selected: AdminProductSummary[];
                 }}
               >
                 <p className="max-w-prose text-muted-foreground">
-                  This deletes {count} for good, with their photos, sizes and stock. It can&apos;t be undone. Past orders keep what was bought,
-                  but confirm or cancel waiting orders for these first. To only hide them, archive them instead.
+                  This deletes {count} for good, with their photos, sizes and stock. It can&apos;t be undone. To only hide them, archive them
+                  instead.
                 </p>
                 <Field className="max-w-xs">
                   <FieldLabel htmlFor={`${id}-confirm`}>Type DELETE to confirm</FieldLabel>
@@ -164,10 +162,10 @@ export function BulkBar({ selected, onDone }: { selected: AdminProductSummary[];
                 </Field>
                 <div className="flex flex-wrap gap-2">
                   <Button type="submit" variant="destructive" disabled={pending || confirmText.trim().toUpperCase() !== "DELETE"}>
-                    {pending ? <Spinner aria-hidden data-icon="inline-start" /> : null}
+                    {pending ? <Spinner aria-hidden /> : null}
                     {pending ? "Deleting…" : `Delete ${count}`}
                   </Button>
-                  <Button type="button" variant="outline" disabled={pending} onClick={() => runStatus("archive", "Archive instead", `Archive ${count} instead?`)}>Archive instead</Button>
+                  <Button type="button" variant="secondary" disabled={pending} onClick={() => runStatus("archive", "Archive instead", `Archive ${count} instead?`)}>Archive instead</Button>
                 </div>
               </form>
             </>
@@ -175,7 +173,7 @@ export function BulkBar({ selected, onDone }: { selected: AdminProductSummary[];
         </section>
       ) : null}
 
-      <div aria-live="polite" className="empty:hidden">
+      <div aria-live="polite" className="py-3 empty:hidden">
         {pending ? (
           <p className="flex items-center gap-2 text-sm text-muted-foreground">
             <Spinner aria-hidden />
@@ -200,7 +198,6 @@ export function BulkBar({ selected, onDone }: { selected: AdminProductSummary[];
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              variant={confirm?.destructive ? "destructive" : "default"}
               onClick={() => {
                 setConfirmOpen(false);
                 confirm?.onConfirm();

@@ -14,8 +14,8 @@ export function NoteForm({ action, note }: { action: (state: ActionState, formDa
         <FieldLabel className="sr-only" htmlFor="internal-note">Internal note</FieldLabel>
         <Textarea id="internal-note" name="note" rows={3} maxLength={2000} defaultValue={note ?? ""} placeholder="Only you see this. E.g. wants delivery to Multan, call after 6pm." />
       </Field>
-      <div className="flex flex-wrap items-center gap-3 print:hidden">
-        <Button type="submit" variant="outline" disabled={pending}>{pending ? "Saving…" : "Save note"}</Button>
+      <div className="flex flex-wrap items-center gap-3">
+        <Button type="submit" variant="secondary" disabled={pending}>{pending ? "Saving…" : "Save note"}</Button>
         <FormStatus state={state} />
       </div>
     </form>

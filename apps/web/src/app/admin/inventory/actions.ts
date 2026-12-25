@@ -14,7 +14,7 @@ const AdjustSchema = z.object({
 
 export type StockResult = { ok: true; stock: number } | { ok: false; error: string };
 
-// Changes one size's stock by a difference, so an order confirmed since the page opened isn't overwritten. Answers
+// Changes one size's stock by a difference, so a change made since the page opened isn't overwritten. Answers
 // with the count the database now has. The page isn't revalidated: a size that no longer fits the filter would vanish
 // from under the owner's finger, and the page keeps its own totals. Admin pages are never cached, so others are fresh.
 export async function adjustStock(input: { variantId: string; delta: number }): Promise<StockResult> {

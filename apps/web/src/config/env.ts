@@ -91,7 +91,9 @@ export function getVisionEnvironment(): VisionEnvironment {
   };
 }
 
-// Public address of this app, for links in the owner's WhatsApp alerts. Vercel provides its production URL.
+// Public address of this app (the catalog website), for links that leave it: the bot's product cards, suggestions and
+// catalog links, the sitemap and shared links. Vercel provides its production URL. The bot ignores a localhost or
+// private address (agent/links.ts publicSiteUrl).
 export function getAppBaseUrl(): string | undefined {
   const explicit = process.env.APP_BASE_URL?.trim();
   if (explicit) return explicit.replace(/\/$/, "");

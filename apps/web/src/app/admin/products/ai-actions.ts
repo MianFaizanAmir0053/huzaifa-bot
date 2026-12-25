@@ -14,7 +14,7 @@ import type { ActionState } from "./actions";
 const refresh = (productId: string) => afterCatalogChange([productId]);
 
 export async function analyzeProductImage(productId: string, imageId: string): Promise<ActionState> {
-  await requireAdmin("photos");
+  await requireAdmin();
   const { chatKeys, chatBaseUrl, proModel, fastModel, fallbackModels } = getVisionEnvironment();
   if (!chatKeys.length) return { error: "AI suggestions are off. Set AI_API_KEY (or GEMINI_API_KEY) in the server environment." };
 

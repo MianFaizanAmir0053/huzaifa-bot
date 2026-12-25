@@ -101,20 +101,23 @@ describe("agent-era contracts", () => {
     expect(OutboundActionSchema.safeParse({ ...base, url: "http://p.supabase.co/x.jpg" }).success).toBe(false);
   });
 
+  it("accepts plain http only for photos on this machine (the local database in development)", async () => {
+    const { OutboundActionSchema, isLocalHttpUrl } = await import("./index.js");
+    const base = { actionId: "7c3a4f0e-8f7b-4a3e-9f58-7bb1d0a4a111", recipientChatId: "923001234567@c.us", type: "image", objectPath: "products/x/y.jpg" };
+    for (const url of ["http://127.0.0.1:15421/storage/v1/object/public/product-images/x.jpg", "http://localhost:54321/storage/v1/object/public/product-images/x.jpg", "http://[::1]:15421/x.jpg"]) {
+      expect(OutboundActionSchema.safeParse({ ...base, url }).success, url).toBe(true);
+    }
+    for (const url of ["http://192.168.100.9:15421/x.jpg", "http://127.0.0.1.example.com/x.jpg", "http://localhost.example.com/x.jpg", "http://10.0.0.5/x.jpg"]) {
+      expect(OutboundActionSchema.safeParse({ ...base, url }).success, url).toBe(false);
+      expect(isLocalHttpUrl(url), url).toBe(false);
+    }
+    expect(isLocalHttpUrl("https://127.0.0.1/x.jpg")).toBe(false);
+    expect(isLocalHttpUrl("not a url")).toBe(false);
+  });
+
   it("parses owner messages with default alternate ids", async () => {
     const { OwnerMessageSchema } = await import("./index.js");
     const parsed = OwnerMessageSchema.parse({ messageId: "true_x@lid_1", chatId: "98100@lid", occurredAt: "2026-09-29T10:00:00.000Z", type: "text", text: "Ji main call karta hoon" });
     expect(parsed.alternateChatIds).toEqual([]);
-  });
-});
-
-describe("follow-up contracts", () => {
-  it("needs a timestamp in the request and caps the actions in the response", async () => {
-    const { FollowUpRequestSchema, FollowUpResponseSchema } = await import("./index.js");
-    expect(FollowUpRequestSchema.safeParse({ requestedAt: "2026-10-06T10:00:00.000Z" }).success).toBe(true);
-    expect(FollowUpRequestSchema.safeParse({}).success).toBe(false);
-    const action = (index: number) => ({ actionId: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`, recipientChatId: "923001234567@c.us", type: "text", text: "Reminder" });
-    expect(FollowUpResponseSchema.safeParse({ actions: [action(1)] }).success).toBe(true);
-    expect(FollowUpResponseSchema.safeParse({ actions: Array.from({ length: 11 }, (_, index) => action(index)) }).success).toBe(false);
   });
 });

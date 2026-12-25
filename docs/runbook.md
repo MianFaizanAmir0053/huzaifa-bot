@@ -4,24 +4,24 @@
 
 1. Apply every file in `supabase/migrations/` in filename order (SQL Editor or `supabase db push`). Later files depend on earlier ones.
 2. The storage buckets (`product-images` public, `inbound-media` private) are created by `202609280004_create_storage_buckets.sql`.
-3. Create the owner: from `apps/web`, run `ADMIN_PASSWORD='…' pnpm create-admin`. It creates the Auth user for `ADMIN_EMAIL` and its `admin_users` row as the owner. Safe to re-run. Staff accounts are added later under **Admin → Team**.
+3. Create the owner: from `apps/web`, run `ADMIN_PASSWORD='…' pnpm create-admin`. It creates the Auth user for `ADMIN_EMAIL` and its `admin_users` row as the owner. Safe to re-run. Only this account can sign in to the admin.
 4. Check: sign in at `/login`; Products and Conversations load.
 
 Features that switch on with a migration (the code works without them and turns them on by itself once applied):
 
 | Migration | Turns on |
 | --- | --- |
-| `202609290002_contact_phone.sql` | Stores the real number behind WhatsApp's hidden "@lid" ids (tap-to-chat links, order phone prefill). |
-| `202609290003_orders.sql` | Order taking in WhatsApp and **Admin → Orders**. Until then the bot passes buyers to you. |
+| `202609290002_contact_phone.sql` | Stores the real number behind WhatsApp's hidden "@lid" ids (tap-to-chat links). |
+| `202609290003_orders.sql` | Nothing any more: order taking was removed on 2026-12-06, and the bot hands buyers to you. Applying it does no harm and keeps the files in order; orders taken before stay in the database, unused. |
 | `202609290004_product_embeddings.sql` | Meaning search (pgvector). After applying it, press **Products → Update search index** once. |
-| `202610060001_order_followups.sql` | Order follow-ups: one reminder to a customer who saw the priced summary but didn't confirm, and WhatsApp notes to you about quiet carts and placed orders you haven't confirmed (**Shop info → Orders in WhatsApp**). |
+| `202610060001_order_followups.sql` | Nothing any more (order reminders and owner notes went with order taking). Applying it does no harm. |
 | `202610060002_product_image_embeddings.sql` | Photo search: a customer's photo (often a screenshot of your own post) is matched against your product photos, and the AI compares the closest ones by eye before saying it's the same item. After applying it, press **Products → Update search index** once; new photos are indexed by themselves. |
-| `202612020001_storefront.sql` | The online store's checkout and order tracking, sale prices, featured products and colour groups, stock edits under **Inventory**, visit counting, **Analytics** and **Customers**. Website orders share the orders table (`channel = 'web'`, no chat). |
-| `202612050001_landing_pages.sql` | **Landing pages**: campaign and collection pages with a cover photo, a short story and hand-picked products, shared at `/collections/<slug>`. |
-| `202612050002_drops.sql` | Drops: a landing page whose products stay hidden until it opens, with a countdown and a list of WhatsApp numbers to tell when it does. |
-| `202612050003_influencers.sql` | **Influencers**: each gets a link (`/r/<code>`); visits are counted and website orders within 30 days are credited to them. |
-| `202612050004_order_packing_history.sql` | The Packed step and tracking numbers (both shown on the customer's order page), and each order's History. |
-| `202612050005_staff_roles.sql` | Owner and staff roles. Add staff under **Team**; they can handle orders and product photos, nothing else. Apply after `202612050004`. |
+| `202612020001_storefront.sql` | Sale prices, featured products and colour groups on the catalog website, and stock edits under **Inventory**. Its website checkout, visit counting, analytics and customer list parts are no longer used: those were removed on 2026-12-06. |
+| `202612050001_landing_pages.sql` | Nothing any more: landing pages were removed on 2026-12-06. Applying it does no harm and keeps the files in order; its tables stay empty. |
+| `202612050002_drops.sql` | Nothing any more (drops were removed with landing pages). Same as above. |
+| `202612050003_influencers.sql` | Nothing any more (influencer links were removed on 2026-12-06). Same as above. |
+| `202612050004_order_packing_history.sql` | Nothing any more (packing and order history went with order taking). Applying it does no harm and keeps the files in order. |
+| `202612050005_staff_roles.sql` | Marks the owner in `admin_users` (role `owner`); only that account signs in to the admin. Staff accounts were removed on 2026-12-06 (section 6). Apply after `202612050004`. |
 
 Each file is safe to run once in the SQL Editor (paste the whole file, Run). They were tested on Postgres 17 with pgvector before release.
 
@@ -40,19 +40,19 @@ Never put the service-role key in a `NEXT_PUBLIC_` variable.
    - `GEMINI_MODEL_PRO` (writes every reply, default `gemini-flash-latest`), `GEMINI_MODEL_FALLBACKS` (tried next when that one is slow or overloaded, e.g. `gemini-3.6-flash`), `GEMINI_MODEL_FAST` (chat summaries, and the last resort for replies, default `gemini-flash-lite-latest`)
    - `GEMINI_EMBEDDING_MODEL` (optional, meaning search, default `gemini-embedding-001`; after changing it press **Products → Update search index**)
    - `GEMINI_IMAGE_EMBEDDING_MODEL` (optional, photo search, default `gemini-embedding-2`, which embeds images; after changing it press **Products → Update search index**)
-   - `APP_BASE_URL` (optional, e.g. `https://shop.example.com`): links in the owner's new-order alerts, and the store's sitemap and share links. On Vercel the production URL is used automatically.
+   - `APP_BASE_URL` (optional, e.g. `https://shop.example.com`): the website's public address, used for the product link inside each **Chat on WhatsApp** message, the sitemap, and the bot's links: every product card it sends ends with that product's page, its "you may also like" message links each piece and the category, and it sends the catalog link when a customer asks for the website. On Vercel the production URL is used automatically. The bot ignores a `localhost`, private-network or malformed address (so a laptop running `next dev` never sends customers dead links); without a usable address it links nothing and otherwise works the same.
    - `CRON_SECRET` — random, 16+ chars; Vercel sends it to the daily media cleanup (`vercel.json`)
    - Gemini free tier: keys from one Google project share its limits (about 20 requests a day on `gemini-flash-latest`, a few per minute on the others). For real traffic enable billing on that project; the bot then keeps using the stronger model.
    - Optional, replies through an OpenAI-compatible service instead of Google: `AI_BASE_URL` (its `/v1` address) and `AI_API_KEY` (one key or several, comma-separated), with `AI_MODEL_PRO`, `AI_MODEL_FALLBACKS` and `AI_MODEL_FAST` naming its models. When both are set, replies, summaries and photo reading go only there; meaning and photo search keep using `GEMINI_API_KEY`. If that account runs out of credit, every reply falls back to the keyword rules: keep it topped up, or leave `AI_BASE_URL` unset to answer with the Gemini keys.
 3. Deploy, then open `/login`.
 
 Gateway endpoints (HMAC-signed, `x-huzaifa-timestamp` + `x-huzaifa-signature` = hex SHA-256 HMAC of `<timestamp>.<raw body>`, 5-minute window, 64 KB max):
-`POST /api/gateway/messages`, `POST /api/gateway/media-upload`, `POST /api/gateway/deliveries`, `POST /api/gateway/owner-messages`, `POST /api/gateway/followups`.
+`POST /api/gateway/messages`, `POST /api/gateway/media-upload`, `POST /api/gateway/deliveries`, `POST /api/gateway/owner-messages`.
 
 ## 3. Railway (WhatsApp gateway)
 
 1. New service from the repo. Railway reads `apps/gateway/railway.json` (Dockerfile build from the repo root). If asked, set the config path to `apps/gateway/railway.json`.
-2. Variables: everything in `apps/gateway/.env.example`, with `BRAIN_BASE_URL` = the Vercel URL, `WHATSAPP_AUTH_PATH=/data/wwebjs-auth`, `WEBHOOK_TIMEOUT_MS=45000` and `PRODUCT_MEDIA_ORIGIN` = your Supabase project URL (required: product photos are only fetched from there). `FOLLOWUP_INTERVAL_MS` (default 300000, 0 = off) is how often the gateway asks the brain for due follow-ups (`POST /api/gateway/followups`); it only asks while WhatsApp is connected. `WHATSAPP_USER_AGENT` (optional) replaces the desktop Chrome identity shown to WhatsApp: set it to a current Chrome only if linking is refused as an outdated browser.
+2. Variables: everything in `apps/gateway/.env.example`, with `BRAIN_BASE_URL` = the Vercel URL, `WHATSAPP_AUTH_PATH=/data/wwebjs-auth`, `WEBHOOK_TIMEOUT_MS=45000` and `PRODUCT_MEDIA_ORIGIN` = your Supabase project URL (required: product photos are only fetched from there). A `FOLLOWUP_INTERVAL_MS` left from an older setup is ignored; you can delete it. `WHATSAPP_USER_AGENT` (optional) replaces the desktop Chrome identity shown to WhatsApp: set it to a current Chrome only if linking is refused as an outdated browser.
 3. **Volume**: attach a volume mounted at `/data`. Railway mounts volumes as root while the image runs as the `node` user, so also set `RAILWAY_RUN_UID=0`; otherwise the WhatsApp login can't be saved and you'd rescan the QR after every restart.
 4. Generate a public domain for the service (needed for `GATEWAY_BASE_URL`).
 5. Check `GET /health/live` → 200. Open the admin → WhatsApp and scan the QR with the **bot** phone (WhatsApp → Settings → Linked devices).
@@ -63,22 +63,19 @@ Gateway endpoints (HMAC-signed, `x-huzaifa-timestamp` + `x-huzaifa-signature` = 
 
 ## 4. Go-live checklist
 
-- Fill **Admin → Shop info** (delivery, payment, returns, hours, address) and paste 20–30 real chats as tone examples.
+- Fill **Admin → Shop info** (delivery, payment, returns, hours, address, delivery charges) and paste 20–30 real chats as tone examples.
 - Run `pnpm --filter @huzaifa/web eval` and keep the score before/after prompt or model changes.
 - Test from a second phone: greeting (bot disclosure appears once), product by name, product by photo, size follow-up ("medium hai?"), sold-out size, "human" → owner alert with wa.me link, owner replies in WhatsApp, bot stays silent, Resume bot in admin, bot answers again.
 - Admin → Conversations shows no red "Last 24 hours" problems.
 - Change a size's stock to 0 and ask again; the reply must say not in stock.
-- Orders (after the orders migration): set the delivery charge in **Shop info**, then order from the second phone: item + size → name, number, address → the priced summary → "confirm". You get a "New order" WhatsApp alert; open it under **Orders**, press **Confirm order** (stock goes down, the customer gets a WhatsApp message), then **Mark as shipped**.
+- Buying: from the second phone, ask for a product, pick a size and say you want to order it. The bot confirms the item and size and says the team will confirm the order there; the owner number gets an alert with "Wants to order: <item>, size <X>" and the product's name, code and price. Asking about delivery gets the charge set in **Shop info**.
 - Meaning search (after the embeddings migration): **Products → Update search index**, then ask for something by another name (e.g. "chadar" for a dupatta).
 - Photo search (after the photo migration and with product photos uploaded): **Products → Update search index**, then send a screenshot of one of your product posts from the second phone. The bot should show that product and say it's the one; a photo of something you don't sell should get "don't have that exact one" plus the closest items. Each run's photo matches and timings are in `agent_runs.candidate_scores.photo`.
-- Online store (after the storefront migration): fill **Admin → Online store**, order something from a phone with a real number, and check that it shows under **Orders**, the WhatsApp alert arrives, **Confirm order** lowers the stock and the customer's page moves on. Then cancel it and check that the stock comes back.
-- Follow-ups (after the follow-ups migration): from the second phone get an order summary and don't answer. During opening hours you get one reminder after the delay set in **Shop info** (default 1 hour), and about an hour later the owner number gets a "🛒 A cart is waiting for a confirm" note; **Orders → Open carts** shows "Summary sent … · reminded …". Reply *confirm* to the reminder and the order is placed as usual.
-- Packing and tracking (after the packing migration): take an order through **Confirm order** → **Mark as packed** → **Mark as shipped** with a tracking number. The customer's order page shows each step and the tracking number, and the order's **History** lists every change and who made it. Packing can be skipped.
-- Order status in WhatsApp: from the phone that placed a website order, ask the bot "mera order kahan hai?". It answers with a status card: order number, status, tracking number once shipped, items, total and the link to the order page. From another phone, asking about that order number gets a request for the phone number it was placed with; only the right number shows the card.
-- Landing pages (after the landing pages migration): **Marketing → Landing pages** → add a page with a cover photo, a short story and a few products, set it **Live now** and open `/collections/<slug>` on a phone.
-- Drops (after the drops migration): make a landing page a drop that opens in a few minutes. Until then its pieces are missing from the store, checkout and the bot's answers, and the page shows a countdown that takes WhatsApp numbers; at the opening time everything appears. The numbers are listed on the page's admin screen: message each one from its WhatsApp link (nothing is sent automatically).
-- Influencers (after the influencers migration): **Marketing → Influencers** → add one, open their `/r/<code>` link in a private window and place a website order. The order shows **Sent by** that influencer and their row counts the visit and the order; commission counts once the order is delivered. For an order taken in WhatsApp, pick the influencer under **Sent by** on the order page.
-- Staff (after the roles migration): **Team** → add a staff account. Its temporary password is shown once; give it to them yourself (no email is sent). Signed in as staff (private window), only **Orders**, **Products** (for photos) and **Account** open; they change the password under **Account**. Remove the test account afterwards.
+- Catalog website: fill **Admin → Website**, including **The bot's WhatsApp number**. On a phone, open the site, pick a category tab, add a filter and search for something by name (e.g. "levis jeans"). Tap **Chat on WhatsApp** under a product: WhatsApp opens a chat with the bot's number, with a message naming the product, its code and its link. Send it from the second phone and check that the bot shows exactly that piece (not a similar one). Archive a product or set a size's stock to 0, and within a minute the website shows it gone or sold out.
+- The bot's links: set `APP_BASE_URL` to the live website (or rely on Vercel's production URL) and redeploy. From the second phone ask for a product: its card ends with the product's page, and after one or two cards a short "you may also like" message lists related pieces with their pages and the category's page; open the links. Ask "website ka link bhej do": the bot sends the catalog's address. With no usable address (unset, or `localhost`), cards carry no link and the bot never mentions the website.
+- Colours of one design: for a product in several colours (same colour group, or codes like `HZ602-BLA` / `HZ602-IVO`), ask for it from the second phone. One card comes, named with its colour and listing the others ("Aur colours: Ivory, White"); asking for "saare colours" or naming two colours shows each. Right after the cards, write "yehi dikha do": the cards come again, never "they were sent above".
+- Order question: from the second phone ask "mera order kahan hai?". The bot can't see orders: it says the team will reply there, and the owner number gets an alert.
+- Admin sign-in: only the `ADMIN_EMAIL` account gets in. Old staff accounts are refused ("not allowed to use the admin console"); delete them in Supabase → Authentication.
 
 ## 5. Recovery
 
@@ -96,27 +93,24 @@ Gateway endpoints (HMAC-signed, `x-huzaifa-timestamp` + `x-huzaifa-signature` = 
 | Replies "not delivered" in a chat | WhatsApp not connected at send time; check WhatsApp page. |
 | Support alert failed on a handoff | Same as above; the chat stays paused, call the customer from the Conversations page. |
 | Bot silent for one customer | You (or someone on the bot phone) replied in that chat, so the bot stepped back — press Resume bot; or the chat sent more than 8 messages in a minute. |
-| "AI errors" in admin | Gemini keys invalid, out of quota, or every model overloaded; the bot answers with keyword rules meanwhile (buyers and open orders go to you). Overloaded models are skipped for 5 minutes, rate-limited ones for 1, used-up daily quotas are rechecked hourly. Each run's model attempts and timings are in `agent_runs.candidate_scores.attempts`. |
-| "Not enough stock" when confirming an order | Someone bought the last piece meanwhile, or stock was edited. Update stock or cancel the order (with a reason; the customer is told). |
-| Order confirmed but the customer wasn't messaged | WhatsApp wasn't connected or the gateway couldn't be reached; the order page says so. Message them from WhatsApp. |
-| Orders page says "off until the migration…" | Apply `202609290003_orders.sql`. |
-| Store shows products but checkout says it isn't switched on | Apply `202612020001_storefront.sql`. |
-| Store or admin can't load anything | Check that the Supabase project is running: free projects are paused after a week without use, and their address then stops resolving. Restore it in the Supabase dashboard. |
-| A customer can't order online ("several orders in the last hour") | The store allows 5 orders per phone number and 15 per internet address an hour. Take the order on WhatsApp. |
+| "AI errors" in admin | Gemini keys invalid, out of quota, or every model overloaded; the bot answers with keyword rules meanwhile (buyers and order questions go to you). Overloaded models are skipped for 5 minutes, rate-limited ones for 1, used-up daily quotas are rechecked hourly. Each run's model attempts and timings are in `agent_runs.candidate_scores.attempts`. |
+| Website or admin can't load anything | Check that the Supabase project is running: free projects are paused after a week without use, and their address then stops resolving. Restore it in the Supabase dashboard. |
+| The website has no **Chat on WhatsApp** buttons | **Admin → Website** has no WhatsApp number yet: enter the bot's number there. |
+| The bot's cards carry no website link | `APP_BASE_URL` is unset, or set to a `localhost` or private address, which the bot ignores on purpose. Set it to the public website address in Vercel and redeploy. |
+| Several colours of one design appear as separate products to the bot | It groups colours by **colour group** or by the code before the colour (`HZ602-BLA`, `HZ602-IVO`), never by the name alone (different designs often share a plain name). Give such products one colour group (needs `202612020001_storefront.sql`) or codes that share the design part. |
 | Meaning search panel says "off" | Apply `202609290004_product_embeddings.sql`, then press **Update search index**. |
 | Photo search panel says "off", or photos never match | Apply `202610060002_product_image_embeddings.sql`, then **Update search index**. Only products with photos can be found by photo; `candidate_scores.photo.error` on a run says why a lookup failed. |
-| No order reminders or cart notes | Apply `202610060001_order_followups.sql`; check **Shop info** (reminder delay not "Never", notes ticked) and opening hours (nothing is sent while closed, and customers never between 10pm and 9am). Gateway log "Brain has no follow-up endpoint yet" = the web app on Vercel is older than the gateway: redeploy it. A customer gets at most one reminder per summary, only if they haven't written since and wrote within the last day. |
 | Stuck at "authenticated" after a restart | The gateway restarts its browser automatically after 2 minutes (up to 3 times); if the admin then says to relink, Unlink number and scan again. |
 | A page says "Apply the database migration … to switch them on" | Apply that file from `supabase/migrations/` in the SQL Editor (section 1); the page switches on by itself. |
 | Replies turned plain and rule-based; runs show `HTTP 403: INSUFFICIENT_BALANCE` (or 401) | The account behind `AI_BASE_URL` is out of credit or its key is wrong (the errors are in `agent_runs.candidate_scores.attempts`). Top it up, or remove `AI_BASE_URL` in Vercel and redeploy so replies use the Gemini keys. |
-| The bot won't talk about a customer's order | By design it only discusses orders placed in that chat, with that WhatsApp number, or named by order number together with the phone it was placed with (the same rule as the store's tracking page). Find the order under **Orders** and answer yourself. |
-| A staff member can't open a page | Staff handle orders and product photos only; everything else needs the owner account. |
+| The bot won't say where a customer's order is | By design: it can't see orders. It alerts you and tells the customer the team will reply; answer them in that chat. |
+| Sign-in says "not allowed to use the admin console" | Only the `ADMIN_EMAIL` account signs in. If that is the account you used, re-run `pnpm create-admin` (section 1) to mark it as the owner again. Old staff accounts can't sign in any more: delete them in Supabase → Authentication. |
 
 ## 6. Security and privacy
 
 - Use a dedicated WhatsApp number with no irreplaceable history.
 - The repository is public: keys and secrets live only in Vercel and Railway variables and in git-ignored `.env*` files, never in code or docs.
-- Everyone signs in with their own account: add helpers under **Team** instead of sharing the owner password. Removing someone under **Team** cuts them off at once. Resetting a password stops sign-ins with the old one, but a session already open keeps working until its token expires, within the hour.
+- Only the owner signs in to the admin (the `ADMIN_EMAIL` account). Staff accounts from before are refused there, but until you delete them in Supabase → Authentication they can still sign in to the database directly and reach what staff could: orders, the customers who ordered, and product photos. Changing the password under **Account** stops sign-ins with the old one, but a session already open keeps working until its token expires, within the hour.
 - Rotate `GATEWAY_HMAC_SECRET` and `GATEWAY_ADMIN_TOKEN` together (update Vercel and Railway, redeploy both).
 - Customer photos are deleted after 30 days by `/api/cron/cleanup-media`; message text stays.
 - A customer's data can be deleted from their conversation page (Privacy → Delete customer data).

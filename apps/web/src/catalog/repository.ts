@@ -1,9 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { InboundMessage, OutboundAction, OwnerMessage, OwnerMessageResult } from "@huzaifa/contracts";
 import type { StoredMessage } from "../agent/memory";
-import { NO_ORDERS, type OrderDraft, type OrderState, type OrderStatus } from "../orders/cart";
-import { toFoundOrders, type OrderLookup, type OrderLookupQuery, type OrderLookupRow } from "../orders/lookup";
-import { unreleasedProductIds } from "../landing/drops";
 import type { CatalogItem } from "./search";
 import type { PhotoHit, SemanticHit } from "./semantic";
 
@@ -24,21 +21,6 @@ export type ContactProfile = {
   // Real number behind a privacy "@lid" chat, once WhatsApp revealed it (needs the contact_phone migration).
   phoneNumber?: string | null;
 };
-
-export type SavedOrderDraft = { id: string; number: number; itemsTotalPkr: number };
-
-export type OrderErrorCode = "summary_outdated" | "out_of_stock" | "details_missing" | "no_items" | "order_not_draft" | "order_not_found" | "unknown";
-
-// A refused place_order: the database re-checks everything the customer confirmed.
-export class OrderError extends Error {
-  constructor(
-    readonly code: OrderErrorCode,
-    message: string,
-  ) {
-    super(message);
-    this.name = "OrderError";
-  }
-}
 
 // The database doesn't have this table, column or function yet (its migration isn't applied).
 export function isMissingSchema(error: { code?: string; message?: string } | null | undefined): boolean {
@@ -100,14 +82,6 @@ export interface BrainRepository {
   openHandoff(conversationId: string): Promise<OpenHandoff | null>;
   // Actions a recent event produced that never reached the customer (the gateway lost the response).
   replayPendingActions(eventId: string, options: ReplayOptions): Promise<OutboundAction[]>;
-  // Orders. `available: false` until the orders migration is applied.
-  loadOrderState(conversationId: string): Promise<OrderState>;
-  saveOrderDraft(conversationId: string, draft: OrderDraft, options: { deliveryFeePkr: number | null; summaryFingerprint: string | null }): Promise<SavedOrderDraft>;
-  discardOrderDraft(conversationId: string): Promise<void>;
-  // Returns the order number; throws OrderError when the database refuses.
-  placeOrder(orderId: string, summaryFingerprint: string): Promise<number>;
-  // Placed orders the customer may ask about (orders/lookup.ts); optional so fakes and evals can leave it out.
-  findCustomerOrders?(query: OrderLookupQuery): Promise<OrderLookup>;
   // Closest active products by meaning; [] until the embeddings migration is applied.
   matchProducts(embedding: readonly number[], count: number, minSimilarity: number): Promise<SemanticHit[]>;
   // Active products whose photos look most like a photo's embedding (best photo each); [] until the photo search
@@ -117,32 +91,15 @@ export interface BrainRepository {
   photoSearchReady?(): boolean;
 }
 
-type OrderRow = {
-  id: string;
-  order_number: number;
-  status: OrderStatus;
-  customer_name: string | null;
-  phone: string | null;
-  address: string | null;
-  city: string | null;
-  customer_note: string | null;
-  summary_fingerprint: string | null;
-  placed_at: string | null;
-  created_at: string;
-  order_items: { product_id: string | null; size_label: string; normalized_size: string; quantity: number; line_number: number }[];
-};
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// What the bot may tell a customer about their orders (orders/lookup.ts), from the orders migration on.
-const LOOKUP_COLUMNS = "order_number, status, conversation_id, phone, placed_at, created_at, items_total_pkr, delivery_fee_pkr, cancel_reason, order_items(product_name, size_label, quantity, line_number)";
-const LOOKUP_STORE_COLUMNS = ", channel, payment_method, access_token";
-const LOOKUP_PACKING_COLUMNS = ", tracking_number";
-// Earlier orders older than this aren't mentioned to the model.
-const RECENT_ORDER_DAYS = 60;
 // After match_products turns out to be missing, don't ask again for a while.
 let semanticUnavailableUntil = 0;
 // Same for match_product_images.
 let photoSearchUnavailableUntil = 0;
+// Same for products.style_group (added by the storefront migration): until then the catalog loads without colour groups.
+let styleGroupUnavailableUntil = 0;
+
+const CATALOG_COLUMNS =
+  "id, sku, name, description, category, color, material, style_tags, aliases, price_pkr, created_at, product_variants(size_label, normalized_size, stock_qty), product_images(storage_path, sort_order, ai_description, sample:ai_attributes->sample)";
 
 type ProductRow = {
   id: string;
@@ -157,7 +114,9 @@ type ProductRow = {
   price_pkr: number;
   created_at: string;
   product_variants: { size_label: string; normalized_size: string; stock_qty: number }[];
-  product_images: { storage_path: string; sort_order: number; ai_description: string | null }[];
+  product_images: { storage_path: string; sort_order: number; ai_description: string | null; sample?: unknown }[];
+  // Only selected once the storefront migration is applied.
+  style_group?: string | null;
 };
 
 type ContactRow = {
@@ -296,115 +255,6 @@ export class SupabaseBrainRepository implements BrainRepository {
     });
   }
 
-  async loadOrderState(conversationId: string): Promise<OrderState> {
-    const { data, error } = await this.client
-      .from("orders")
-      .select(
-        "id, order_number, status, customer_name, phone, address, city, customer_note, summary_fingerprint, placed_at, created_at, order_items(product_id, size_label, normalized_size, quantity, line_number)",
-      )
-      .eq("conversation_id", conversationId)
-      .order("created_at", { ascending: false })
-      .limit(5)
-      .returns<OrderRow[]>();
-    if (error) {
-      if (isMissingSchema(error)) return NO_ORDERS;
-      throw error;
-    }
-    const rows = data ?? [];
-    const draft = rows.find((row) => row.status === "draft");
-    const recent = rows.find((row) => row.status !== "draft" && Date.now() - new Date(row.placed_at ?? row.created_at).getTime() < RECENT_ORDER_DAYS * 86_400_000);
-    return {
-      available: true,
-      draft: draft
-        ? {
-            id: draft.id,
-            number: draft.order_number,
-            lines: [...draft.order_items]
-              .sort((a, b) => a.line_number - b.line_number)
-              .filter((item): item is typeof item & { product_id: string } => item.product_id !== null)
-              .map((item) => ({ productId: item.product_id, size: item.size_label, normalizedSize: item.normalized_size, quantity: item.quantity })),
-            details: { name: draft.customer_name, phone: draft.phone, address: draft.address, city: draft.city, note: draft.customer_note },
-            summaryFingerprint: draft.summary_fingerprint,
-          }
-        : null,
-      recent: recent ? { id: recent.id, number: recent.order_number, status: recent.status as Exclude<OrderStatus, "draft">, placedAt: recent.placed_at } : null,
-    };
-  }
-
-  async saveOrderDraft(
-    conversationId: string,
-    draft: OrderDraft,
-    options: { deliveryFeePkr: number | null; summaryFingerprint: string | null },
-  ): Promise<SavedOrderDraft> {
-    // One transaction in the database; it copies names, SKUs and prices from the catalog itself.
-    const { data, error } = await this.client
-      .rpc("save_order_draft", {
-        p_conversation_id: conversationId,
-        p_items: draft.lines.map((line) => ({ product_id: line.productId, size: line.normalizedSize, quantity: line.quantity })),
-        p_customer_name: draft.details.name,
-        p_phone: draft.details.phone,
-        p_address: draft.details.address,
-        p_city: draft.details.city,
-        p_customer_note: draft.details.note,
-        p_delivery_fee_pkr: options.deliveryFeePkr,
-        p_summary_fingerprint: options.summaryFingerprint,
-      })
-      .single<{ order_id: string; order_number: number; items_total_pkr: number }>();
-    if (error) throw error;
-    return { id: data.order_id, number: data.order_number, itemsTotalPkr: data.items_total_pkr };
-  }
-
-  async discardOrderDraft(conversationId: string): Promise<void> {
-    const { error } = await this.client.from("orders").delete().eq("conversation_id", conversationId).eq("status", "draft");
-    if (error && !isMissingSchema(error)) throw error;
-  }
-
-  async findCustomerOrders(query: OrderLookupQuery): Promise<OrderLookup> {
-    // Only ids, digits and whole numbers go into the filter.
-    const phones = [...new Set([...query.phones, ...(query.whatsappPhone ? [query.whatsappPhone] : [])])].filter((phone) => /^\d{8,15}$/.test(phone));
-    const numbers = [...new Set(query.numbers)].filter((number) => Number.isInteger(number) && number > 0 && number < 1_000_000_000);
-    const theirs: string[] = [];
-    if (UUID.test(query.conversationId)) theirs.push(`conversation_id.eq.${query.conversationId}`);
-    if (query.whatsappPhone && phones.includes(query.whatsappPhone)) theirs.push(`phone.eq.${query.whatsappPhone}`);
-    // Two lookups, so a long list of their recent orders can't crowd out an older one they named: this chat's and
-    // their number's, and each number they wrote together with the phone it was placed with.
-    const filters = [theirs.join(","), numbers.length && phones.length ? `and(order_number.in.(${numbers.join(",")}),phone.in.(${phones.join(",")}))` : ""].filter(Boolean);
-    if (!filters.length) return { available: true, orders: [] };
-    const select = (columns: string, filter: string) =>
-      this.client
-        .from("orders")
-        .select(columns)
-        .neq("status", "draft")
-        .or(filter)
-        .order("placed_at", { ascending: false, nullsFirst: false })
-        .limit(10)
-        .returns<OrderLookupRow[]>();
-    // Newer columns first; each migration that is still missing drops some (the storefront's, then packing's).
-    const load = async (filter: string) => {
-      let { data, error } = await select(LOOKUP_COLUMNS + LOOKUP_STORE_COLUMNS + LOOKUP_PACKING_COLUMNS, filter);
-      if (error && isMissingSchema(error)) ({ data, error } = await select(LOOKUP_COLUMNS + LOOKUP_STORE_COLUMNS, filter));
-      if (error && isMissingSchema(error)) ({ data, error } = await select(LOOKUP_COLUMNS, filter));
-      return { rows: data ?? [], error };
-    };
-    const results = await Promise.all(filters.map(load));
-    const error = results.find((result) => result.error)?.error;
-    if (error) {
-      if (isMissingSchema(error)) return { available: false };
-      throw error;
-    }
-    // An order found both ways is listed once (toFoundOrders).
-    return { available: true, orders: toFoundOrders(results.flatMap((result) => result.rows), query) };
-  }
-
-  async placeOrder(orderId: string, summaryFingerprint: string): Promise<number> {
-    const { data, error } = await this.client.rpc("place_order", { p_order_id: orderId, p_summary_fingerprint: summaryFingerprint });
-    if (error) {
-      const code = (["summary_outdated", "out_of_stock", "details_missing", "no_items", "order_not_draft", "order_not_found"] as const).find((known) => error.message?.startsWith(known));
-      throw new OrderError(code ?? "unknown", error.message ?? "place_order failed");
-    }
-    return Number(data);
-  }
-
   async matchProducts(embedding: readonly number[], count: number, minSimilarity: number): Promise<SemanticHit[]> {
     if (Date.now() < semanticUnavailableUntil) return [];
     const { data, error } = await this.client.rpc("match_products", {
@@ -452,7 +302,7 @@ export class SupabaseBrainRepository implements BrainRepository {
   async loadRecentMessages(conversationId: string, limit: number): Promise<StoredMessage[]> {
     const { data, error } = await this.client
       .from("messages")
-      .select("id, direction, source, content_type, text_content, media_path, occurred_at")
+      .select("id, direction, source, content_type, text_content, media_path, occurred_at, delivery_state")
       .eq("conversation_id", conversationId)
       .order("occurred_at", { ascending: false })
       .order("created_at", { ascending: false })
@@ -466,39 +316,22 @@ export class SupabaseBrainRepository implements BrainRepository {
       text: row.text_content,
       mediaPath: row.media_path,
       occurredAt: row.occurred_at,
+      deliveryState: row.delivery_state,
     }));
   }
 
-  // Products waiting for a drop to open stay out, as they do in the store. Before the drops migration, or when the
-  // drops can't be read, nothing is left out; the database refuses an order for one anyway.
-  private async unreleasedIds(): Promise<Set<string>> {
-    const { data, error } = await this.client
-      .from("landing_pages")
-      .select("product_ids, published_at")
-      .eq("is_drop", true)
-      .returns<{ product_ids: string[] | null; published_at: string | null }[]>();
-    if (error) {
-      if (!isMissingSchema(error)) console.warn("Drops unavailable; the bot hides nothing", { code: error.code, message: error.message });
-      return new Set();
-    }
-    return unreleasedProductIds(data.map((row) => ({ isDrop: true, productIds: row.product_ids ?? [], publishedAt: row.published_at })));
-  }
-
   async loadCatalog(): Promise<CatalogItem[]> {
-    const [{ data, error }, hidden] = await Promise.all([
-      this.client
-        .from("products")
-        .select(
-          "id, sku, name, description, category, color, material, style_tags, aliases, price_pkr, created_at, product_variants(size_label, normalized_size, stock_qty), product_images(storage_path, sort_order, ai_description)",
-        )
-        .eq("status", "active")
-        .limit(2_000)
-        .returns<ProductRow[]>(),
-      this.unreleasedIds(),
-    ]);
+    const withGroups = Date.now() >= styleGroupUnavailableUntil;
+    let { data, error } = await this.selectCatalog(withGroups ? `${CATALOG_COLUMNS}, style_group` : CATALOG_COLUMNS);
+    if (error && withGroups && isMissingSchema(error)) {
+      // Colour groups only make the suggestions after a card better; the bot works the same without them.
+      styleGroupUnavailableUntil = Date.now() + 10 * 60_000;
+      ({ data, error } = await this.selectCatalog(CATALOG_COLUMNS));
+    }
     if (error) throw error;
-    return (data ?? []).filter((row) => !hidden.has(row.id)).map((row) => {
-      const images = [...row.product_images].sort((a, b) => a.sort_order - b.sort_order);
+    return (data ?? []).map((row) => {
+      // A sample picture ("photo coming soon") shows nothing of the piece: it goes out in words until it has a photo.
+      const images = row.product_images.filter((image) => image.sample !== true).sort((a, b) => a.sort_order - b.sort_order);
       return {
         id: row.id,
         sku: row.sku,
@@ -514,8 +347,14 @@ export class SupabaseBrainRepository implements BrainRepository {
         variants: row.product_variants.map((variant) => ({ size: variant.size_label, normalizedSize: variant.normalized_size, stockQty: variant.stock_qty })),
         imagePaths: images.map((image) => image.storage_path),
         aiText: images.map((image) => image.ai_description ?? "").join(" ").trim(),
+        // Undefined when the column wasn't loaded, so "no group" (null) and "not known" stay apart.
+        styleGroup: row.style_group,
       };
     });
+  }
+
+  private selectCatalog(columns: string) {
+    return this.client.from("products").select(columns).eq("status", "active").limit(2_000).returns<ProductRow[]>();
   }
 
   async recordAgentRun(run: AgentRunRecord): Promise<void> {

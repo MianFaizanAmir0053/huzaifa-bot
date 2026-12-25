@@ -1,10 +1,10 @@
 "use client";
 
-import { ImagePlus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { PRODUCT_IMAGE_MIME_TYPES } from "@/catalog/admin/validation";
 import { FormStatus } from "@/components/admin/form-status";
+import { buttonVariants } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { analyzeProductImage } from "../ai-actions";
@@ -48,25 +48,29 @@ export function ImageUploader({ productId, aiEnabled }: { productId: string; aiE
   }
 
   return (
-    <div className="flex flex-col gap-2">
-      <label
-        className={cn(
-          "flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground has-[:focus-visible]:border-ring has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-ring/50",
-          status.kind === "busy" && "cursor-wait bg-muted/50",
-        )}
-      >
-        {status.kind === "busy" ? <Spinner aria-hidden className="size-5 shrink-0" /> : <ImagePlus className="size-5 shrink-0" aria-hidden="true" />}
-        <span>{status.kind === "busy" ? status.text : "Add images (JPEG, PNG, WebP · up to 10 MB each)"}</span>
-        <input
-          ref={inputRef}
-          type="file"
-          className="sr-only"
-          accept={PRODUCT_IMAGE_MIME_TYPES.join(",")}
-          multiple
-          disabled={status.kind === "busy"}
-          onChange={(event) => void handleFiles(event.target.files)}
-        />
-      </label>
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <label
+          className={cn(
+            buttonVariants({ variant: "secondary" }),
+            "relative has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring",
+            status.kind === "busy" && "cursor-wait hover:bg-secondary",
+          )}
+        >
+          {status.kind === "busy" ? <Spinner aria-hidden /> : null}
+          {status.kind === "busy" ? status.text : "Add images"}
+          <input
+            ref={inputRef}
+            type="file"
+            className="sr-only"
+            accept={PRODUCT_IMAGE_MIME_TYPES.join(",")}
+            multiple
+            disabled={status.kind === "busy"}
+            onChange={(event) => void handleFiles(event.target.files)}
+          />
+        </label>
+        <span className="text-sm text-muted-foreground">JPEG, PNG or WebP. They are made smaller for you.</span>
+      </div>
       <FormStatus state={status.kind === "error" ? { error: status.text } : status.kind === "ok" ? { message: status.text } : {}} />
     </div>
   );

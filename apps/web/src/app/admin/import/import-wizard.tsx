@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { IMPORT_MAX_BYTES, assignPhotos, type ImportFill, type RowPreview } from "@/catalog/admin/import-plan";
 import { PRODUCT_IMAGE_MIME_TYPES } from "@/catalog/admin/validation";
 import { FormStatus } from "@/components/admin/form-status";
+import { Section } from "@/components/admin/section";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -17,7 +18,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -35,9 +35,9 @@ type Report = { rows: ImportedRow[]; notes: string[]; summary: string; stopped: 
 
 const KIND_LABELS = { new: "New", update: "Update", unchanged: "No change", skipped: "Skipped", error: "Error" } as const;
 const OUTCOME_LABELS = { created: "Created", updated: "Updated", unchanged: "No change", skipped: "Skipped", error: "Error" } as const;
-type BadgeVariant = "default" | "secondary" | "destructive" | "outline";
-const KIND_VARIANTS: Record<keyof typeof KIND_LABELS, BadgeVariant> = { new: "default", update: "secondary", unchanged: "outline", skipped: "outline", error: "destructive" };
-const OUTCOME_VARIANTS: Record<keyof typeof OUTCOME_LABELS, BadgeVariant> = { created: "default", updated: "secondary", unchanged: "outline", skipped: "outline", error: "destructive" };
+type BadgeVariant = "secondary" | "destructive" | "ghost";
+const KIND_VARIANTS: Record<keyof typeof KIND_LABELS, BadgeVariant> = { new: "secondary", update: "secondary", unchanged: "ghost", skipped: "ghost", error: "destructive" };
+const OUTCOME_VARIANTS: Record<keyof typeof OUTCOME_LABELS, BadgeVariant> = { created: "secondary", updated: "secondary", unchanged: "ghost", skipped: "ghost", error: "destructive" };
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
 function sheetForm(text: string, options: Options): FormData {
@@ -243,100 +243,93 @@ export function ImportWizard({ aiEnabled }: { aiEnabled: boolean }) {
   }
 
   return (
-    <div className="flex flex-col gap-6">
-      <Card role="region" aria-labelledby="sheet-heading">
-        <CardHeader>
-          <CardTitle><h2 id="sheet-heading">1. Products</h2></CardTitle>
-          <CardDescription className="break-words">
+    <div className="flex flex-col gap-10">
+      <Section
+        title="1. Products"
+        description={
+          <>
             Use the template, an export, or your own sheet with at least code, price and sizes columns. Or paste one product per line, the way
-            you write it on WhatsApp: <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">K12 | 3500 | S2 M3 L1 | lawn, 3 piece</code>
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <FieldGroup>
-            <Field>
-              <FieldLabel htmlFor="import-file">CSV or text file</FieldLabel>
-              <Input id="import-file" type="file" accept=".csv,.txt,.tsv,text/csv,text/plain" disabled={Boolean(busy)} onChange={(event) => {
-                void chooseFile(event.target.files?.[0]);
-                // The same file can be picked again after it's been edited.
-                event.target.value = "";
-              }} />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="import-text">{fileName ? `From ${fileName}` : "Or paste here"}</FieldLabel>
-              <Textarea
-                id="import-text"
-                value={text}
-                onChange={(event) => changeText(event.target.value)}
-                rows={7}
-                disabled={Boolean(busy)}
-                spellCheck={false}
-                className="max-h-96 font-mono text-xs md:text-xs"
-                placeholder={"code,price,sizes,name,category\nK12,3500,S2 M3 L1,Maroon Lawn Suit,lawn suit"}
-              />
-              <FieldDescription>
-                Up to 500 products and 1 MB. Blank cells change nothing. For was_price and colour_group, write none to remove what a product has.
-              </FieldDescription>
-            </Field>
-          </FieldGroup>
-        </CardContent>
-      </Card>
+            you write it on WhatsApp: <code className="mt-2 block w-fit bg-muted px-2 py-1 font-mono text-xs text-foreground">K12 | 3500 | S2 M3 L1 | lawn, 3 piece</code>
+          </>
+        }
+      >
+        <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor="import-file">CSV or text file</FieldLabel>
+            <Input id="import-file" type="file" accept=".csv,.txt,.tsv,text/csv,text/plain" disabled={Boolean(busy)} onChange={(event) => {
+              void chooseFile(event.target.files?.[0]);
+              // The same file can be picked again after it's been edited.
+              event.target.value = "";
+            }} />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="import-text">{fileName ? `From ${fileName}` : "Or paste here"}</FieldLabel>
+            <Textarea
+              id="import-text"
+              value={text}
+              onChange={(event) => changeText(event.target.value)}
+              rows={7}
+              disabled={Boolean(busy)}
+              spellCheck={false}
+              className="max-h-96 font-mono text-xs md:text-xs"
+              placeholder={"code,price,sizes,name,category\nK12,3500,S2 M3 L1,Maroon Lawn Suit,lawn suit"}
+            />
+            <FieldDescription>
+              Up to 500 products and 1 MB. Blank cells change nothing. For was_price and colour_group, write none to remove what a product has.
+            </FieldDescription>
+          </Field>
+        </FieldGroup>
+      </Section>
 
-      <Card role="region" aria-labelledby="options-heading">
-        <CardHeader>
-          <CardTitle><h2 id="options-heading">2. Options</h2></CardTitle>
-        </CardHeader>
-        <CardContent>
-          <FieldGroup>
-            <FieldSet disabled={Boolean(busy)}>
-              <FieldLegend className="sr-only">Import options</FieldLegend>
-              <FieldGroup className="gap-3">
-                <Field orientation="horizontal">
-                  <Checkbox id="opt-update" checked={options.updateExisting} disabled={Boolean(busy)} onCheckedChange={(checked) => changeOptions({ ...options, updateExisting: checked })} />
-                  <FieldLabel htmlFor="opt-update" className="font-normal">Update existing products</FieldLabel>
-                </Field>
-                <Field orientation="horizontal">
-                  <Checkbox id="opt-replace" checked={options.replaceStock} disabled={Boolean(busy)} onCheckedChange={(checked) => changeOptions({ ...options, replaceStock: checked })} />
-                  <FieldLabel htmlFor="opt-replace" className="font-normal">Replace stock counts of sizes already in the shop</FieldLabel>
-                </Field>
-                <Field orientation="horizontal">
-                  <Checkbox id="opt-publish" checked={publish} disabled={Boolean(busy)} onCheckedChange={(checked) => setPublish(checked)} />
-                  <FieldLabel htmlFor="opt-publish" className="font-normal">Publish rows that are complete (name, category, price, size and photo)</FieldLabel>
-                </Field>
-                <Field orientation="horizontal" data-disabled={!aiEnabled || undefined}>
-                  <Checkbox id="opt-ai" checked={useAi} disabled={!aiEnabled || Boolean(busy)} onCheckedChange={(checked) => setUseAi(checked)} />
-                  <FieldLabel htmlFor="opt-ai" className="font-normal">
-                    Fill missing name, category and colour from the photo with AI{aiEnabled ? "" : " (needs GEMINI_API_KEY)"}
-                  </FieldLabel>
-                </Field>
-              </FieldGroup>
-            </FieldSet>
-            <Field>
-              <FieldLabel htmlFor="import-photos">Product photos (optional), named by code such as K12-1.jpg</FieldLabel>
-              <Input id="import-photos" type="file" multiple accept={PRODUCT_IMAGE_MIME_TYPES.join(",")} disabled={Boolean(busy)} onChange={(event) => setPhotos([...(event.target.files ?? [])])} />
-            </Field>
-            {photos.length ? (
-              <>
-                <Field orientation="horizontal">
-                  <Checkbox id="opt-add-photos" checked={addPhotos} disabled={Boolean(busy)} onCheckedChange={(checked) => setAddPhotos(checked)} />
-                  <FieldLabel htmlFor="opt-add-photos" className="font-normal">Also add to products that already have photos</FieldLabel>
-                </Field>
-                {preview ? (
-                  <p className="text-sm text-muted-foreground" role="status">
-                    {photos.length - matched.unmatched.length} of {plural(photos.length, "photo")} matched to a code.
-                    {matched.unmatched.length ? ` Not matched: ${matched.unmatched.slice(0, 5).join(", ")}${matched.unmatched.length > 5 ? ` and ${matched.unmatched.length - 5} more` : ""}.` : ""}
-                  </p>
-                ) : null}
-              </>
-            ) : null}
-          </FieldGroup>
-        </CardContent>
-        <CardFooter>
-          <Button type="button" variant="outline" disabled={Boolean(busy) || !text.trim()} onClick={() => void runPreview(text, options)}>
-            {busy === "preview" ? <><Spinner aria-hidden="true" /> Checking…</> : "Preview"}
-          </Button>
-        </CardFooter>
-      </Card>
+      <Section title="2. Options">
+        <FieldGroup>
+          <FieldSet disabled={Boolean(busy)}>
+            <FieldLegend className="sr-only">Import options</FieldLegend>
+            <FieldGroup className="gap-3 pointer-coarse:gap-6">
+              <Field orientation="horizontal">
+                <Checkbox id="opt-update" checked={options.updateExisting} disabled={Boolean(busy)} onCheckedChange={(checked) => changeOptions({ ...options, updateExisting: checked })} />
+                <FieldLabel htmlFor="opt-update" className="font-normal">Update existing products</FieldLabel>
+              </Field>
+              <Field orientation="horizontal">
+                <Checkbox id="opt-replace" checked={options.replaceStock} disabled={Boolean(busy)} onCheckedChange={(checked) => changeOptions({ ...options, replaceStock: checked })} />
+                <FieldLabel htmlFor="opt-replace" className="font-normal">Replace stock counts of sizes already in the shop</FieldLabel>
+              </Field>
+              <Field orientation="horizontal">
+                <Checkbox id="opt-publish" checked={publish} disabled={Boolean(busy)} onCheckedChange={(checked) => setPublish(checked)} />
+                <FieldLabel htmlFor="opt-publish" className="font-normal">Publish rows that are complete (name, category, price, size and photo)</FieldLabel>
+              </Field>
+              <Field orientation="horizontal" data-disabled={!aiEnabled || undefined}>
+                <Checkbox id="opt-ai" checked={useAi} disabled={!aiEnabled || Boolean(busy)} onCheckedChange={(checked) => setUseAi(checked)} />
+                <FieldLabel htmlFor="opt-ai" className="font-normal">
+                  Fill missing name, category and colour from the photo with AI{aiEnabled ? "" : " (needs GEMINI_API_KEY)"}
+                </FieldLabel>
+              </Field>
+            </FieldGroup>
+          </FieldSet>
+          <Field>
+            <FieldLabel htmlFor="import-photos">Product photos (optional), named by code such as K12-1.jpg</FieldLabel>
+            <Input id="import-photos" type="file" multiple accept={PRODUCT_IMAGE_MIME_TYPES.join(",")} disabled={Boolean(busy)} onChange={(event) => setPhotos([...(event.target.files ?? [])])} />
+          </Field>
+          {photos.length ? (
+            <>
+              <Field orientation="horizontal">
+                <Checkbox id="opt-add-photos" checked={addPhotos} disabled={Boolean(busy)} onCheckedChange={(checked) => setAddPhotos(checked)} />
+                <FieldLabel htmlFor="opt-add-photos" className="font-normal">Also add to products that already have photos</FieldLabel>
+              </Field>
+              {preview ? (
+                <p className="text-sm text-muted-foreground" role="status">
+                  {photos.length - matched.unmatched.length} of {plural(photos.length, "photo")} matched to a code.
+                  {matched.unmatched.length ? ` Not matched: ${matched.unmatched.slice(0, 5).join(", ")}${matched.unmatched.length > 5 ? ` and ${matched.unmatched.length - 5} more` : ""}.` : ""}
+                </p>
+              ) : null}
+            </>
+          ) : null}
+        </FieldGroup>
+        {/* Yellow is the next step: the preview first, then the import. */}
+        <Button type="button" variant={preview ? "secondary" : "default"} className="self-start" disabled={Boolean(busy) || !text.trim()} onClick={() => void runPreview(text, options)}>
+          {busy === "preview" ? <><Spinner aria-hidden="true" /> Checking…</> : "Preview"}
+        </Button>
+      </Section>
 
       <div aria-live="polite" className="flex flex-col gap-2 empty:hidden">
         {error ? <FormStatus state={{ error }} /> : null}
@@ -345,100 +338,94 @@ export function ImportWizard({ aiEnabled }: { aiEnabled: boolean }) {
       {busy === "import" && progress.value !== null ? <Progress value={progress.value} aria-label="Import progress" /> : null}
 
       {preview ? (
-        <Card role="region" aria-labelledby="preview-heading">
-          <CardHeader>
-            <CardTitle><h2 id="preview-heading">3. Preview</h2></CardTitle>
-            <CardDescription role="status">
+        <Section
+          title="3. Preview"
+          description={
+            <span role="status">
               {counts.new ?? 0} new, {counts.update ?? 0} to update, {counts.unchanged ?? 0} unchanged{counts.skipped ? `, ${counts.skipped} skipped (updating is off)` : ""}, {plural(counts.error ?? 0, "error")}.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-4">
-            {preview.ignoredColumns.length ? <p className="text-sm text-muted-foreground">Columns not used: {preview.ignoredColumns.join(", ")}.</p> : null}
-            <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" disabled={Boolean(busy) || toDo === 0} onClick={() => (options.replaceStock ? setConfirmReplace(true) : void runImport())}>
-                {busy === "import" ? <><Spinner aria-hidden="true" /> Importing…</> : "Import"}
-              </Button>
-              {busy === "import" ? <Button type="button" variant="outline" onClick={() => (stop.current = true)}>Stop</Button> : null}
-              {toDo === 0 ? <span className="text-sm text-muted-foreground">Nothing to import.</span> : null}
-            </div>
-            <div className="rounded-lg border">
-              <Table aria-label="What each row will do">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Line</TableHead>
-                    <TableHead>Product</TableHead>
-                    <TableHead>Result</TableHead>
-                    <TableHead>Details</TableHead>
+            </span>
+          }
+          className="xl:grid-cols-1"
+        >
+          {preview.ignoredColumns.length ? <p className="text-sm text-muted-foreground">Columns not used: {preview.ignoredColumns.join(", ")}.</p> : null}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" disabled={Boolean(busy) || toDo === 0} onClick={() => (options.replaceStock ? setConfirmReplace(true) : void runImport())}>
+              {busy === "import" ? <><Spinner aria-hidden="true" /> Importing…</> : "Import"}
+            </Button>
+            {busy === "import" ? <Button type="button" variant="secondary" onClick={() => (stop.current = true)}>Stop</Button> : null}
+            {toDo === 0 ? <span className="text-sm text-muted-foreground">Nothing to import.</span> : null}
+          </div>
+          <Table aria-label="What each row will do">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Line</TableHead>
+                <TableHead>Product</TableHead>
+                <TableHead>Result</TableHead>
+                <TableHead>Details</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {preview.rows.map((row) => {
+                const kind = kindOf(row);
+                const rowPhotos = matched.byCode.get(row.code)?.length ?? 0;
+                return (
+                  <TableRow key={row.line}>
+                    <TableCell className="align-top text-muted-foreground tabular-nums">{row.line}</TableCell>
+                    <TableCell className="align-top">
+                      <div className="flex flex-col">
+                        <strong className="font-medium">{row.sku || "no code"}</strong>
+                        {row.name ? <span className="max-w-48 truncate text-xs text-muted-foreground">{row.name}</span> : null}
+                      </div>
+                    </TableCell>
+                    <TableCell className="align-top"><Badge variant={KIND_VARIANTS[kind]}>{KIND_LABELS[kind]}</Badge></TableCell>
+                    <TableCell className="min-w-64 align-top whitespace-normal">
+                      <div className="flex flex-col gap-0.5">
+                        {row.error ? <span className="text-destructive">{row.error}</span> : null}
+                        {row.kind === "new" ? <span>{[row.price, row.sizes || "no sizes"].join(" · ")}</span> : null}
+                        {row.kind === "new" && kind === "error" ? <span className="text-destructive">Needs a {missing(row).join(" and a ")}{aiEnabled ? ", or a photo with AI filling on" : ""}.</span> : null}
+                        {willRead(row) ? <span>AI will fill {row.blank.join(", ")} from the photo.</span> : null}
+                        {row.changes.map((change) => <span key={change.label}>{change.label}: <s className="text-muted-foreground">{change.from}</s> → {change.to}</span>)}
+                        {rowPhotos && kind !== "error" && kind !== "skipped" ? <span className="text-muted-foreground">{takesPhotos(row) ? plural(rowPhotos, "photo") : `${plural(rowPhotos, "photo")} not added (it has photos)`}</span> : null}
+                      </div>
+                    </TableCell>
                   </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {preview.rows.map((row) => {
-                    const kind = kindOf(row);
-                    const rowPhotos = matched.byCode.get(row.code)?.length ?? 0;
-                    return (
-                      <TableRow key={row.line}>
-                        <TableCell className="align-top text-muted-foreground tabular-nums">{row.line}</TableCell>
-                        <TableCell className="align-top">
-                          <div className="flex flex-col">
-                            <strong className="font-medium">{row.sku || "no code"}</strong>
-                            {row.name ? <span className="max-w-48 truncate text-xs text-muted-foreground">{row.name}</span> : null}
-                          </div>
-                        </TableCell>
-                        <TableCell className="align-top"><Badge variant={KIND_VARIANTS[kind]}>{KIND_LABELS[kind]}</Badge></TableCell>
-                        <TableCell className="min-w-64 align-top whitespace-normal">
-                          <div className="flex flex-col gap-0.5">
-                            {row.error ? <span className="text-destructive">{row.error}</span> : null}
-                            {row.kind === "new" ? <span>{[row.price, row.sizes || "no sizes"].join(" · ")}</span> : null}
-                            {row.kind === "new" && kind === "error" ? <span className="text-destructive">Needs a {missing(row).join(" and a ")}{aiEnabled ? ", or a photo with AI filling on" : ""}.</span> : null}
-                            {willRead(row) ? <span>AI will fill {row.blank.join(", ")} from the photo.</span> : null}
-                            {row.changes.map((change) => <span key={change.label}>{change.label}: <s className="text-muted-foreground">{change.from}</s> → {change.to}</span>)}
-                            {rowPhotos && kind !== "error" && kind !== "skipped" ? <span className="text-muted-foreground">{takesPhotos(row) ? plural(rowPhotos, "photo") : `${plural(rowPhotos, "photo")} not added (it has photos)`}</span> : null}
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </div>
-          </CardContent>
-        </Card>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </Section>
       ) : null}
 
       {report ? (
-        <Card role="region" aria-labelledby="report-heading">
-          <CardHeader>
-            <CardTitle><h2 id="report-heading" ref={reportHeading} tabIndex={-1} className="outline-none">{report.stopped ? "Import stopped" : "Import finished"}</h2></CardTitle>
-            <CardDescription role="status">{report.summary}</CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-4">
-            {report.notes.length ? <ul className="flex list-disc flex-col gap-1 pl-5 text-sm text-muted-foreground">{report.notes.map((note, index) => <li key={index}>{note}</li>)}</ul> : null}
-            <div className="rounded-lg border">
-              <Table aria-label="Result of each row">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Line</TableHead>
-                    <TableHead>Product</TableHead>
-                    <TableHead>Result</TableHead>
-                    <TableHead>Details</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {report.rows.map((row) => (
-                    <TableRow key={row.line}>
-                      <TableCell className="align-top text-muted-foreground tabular-nums">{row.line}</TableCell>
-                      <TableCell className="align-top">
-                        {row.productId ? <Link className="font-medium underline-offset-4 hover:underline" href={`/admin/products/${row.productId}`} prefetch={false}>{row.sku}</Link> : <strong className="font-medium">{row.sku || "no code"}</strong>}
-                      </TableCell>
-                      <TableCell className="align-top"><Badge variant={OUTCOME_VARIANTS[row.outcome]}>{OUTCOME_LABELS[row.outcome]}</Badge></TableCell>
-                      <TableCell className="min-w-64 align-top whitespace-normal">{row.message}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          </CardContent>
-        </Card>
+        <section aria-labelledby="report-heading" className="flex flex-col gap-5 border-t pt-6">
+          <div className="flex flex-col gap-1.5">
+            <h2 id="report-heading" ref={reportHeading} tabIndex={-1} className="type-wide text-xl leading-tight font-bold focus-visible:outline-none">{report.stopped ? "Import stopped" : "Import finished"}</h2>
+            <p role="status" className="text-sm text-muted-foreground">{report.summary}</p>
+          </div>
+          {report.notes.length ? <ul className="flex list-disc flex-col gap-1 pl-5 text-sm text-muted-foreground">{report.notes.map((note, index) => <li key={index}>{note}</li>)}</ul> : null}
+          <Table aria-label="Result of each row">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Line</TableHead>
+                <TableHead>Product</TableHead>
+                <TableHead>Result</TableHead>
+                <TableHead>Details</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {report.rows.map((row) => (
+                <TableRow key={row.line}>
+                  <TableCell className="align-top text-muted-foreground tabular-nums">{row.line}</TableCell>
+                  <TableCell className="align-top">
+                    {row.productId ? <Link className="font-medium underline-offset-4 hover:underline" href={`/admin/products/${row.productId}`} prefetch={false}>{row.sku}</Link> : <strong className="font-medium">{row.sku || "no code"}</strong>}
+                  </TableCell>
+                  <TableCell className="align-top"><Badge variant={OUTCOME_VARIANTS[row.outcome]}>{OUTCOME_LABELS[row.outcome]}</Badge></TableCell>
+                  <TableCell className="min-w-64 align-top whitespace-normal">{row.message}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </section>
       ) : null}
 
       <AlertDialog open={confirmReplace} onOpenChange={setConfirmReplace}>

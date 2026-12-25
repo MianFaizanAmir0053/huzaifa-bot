@@ -2,6 +2,7 @@
 
 import { useActionState, useId } from "react";
 import { FormStatus, type ActionState } from "@/components/admin/form-status";
+import { NativeCheckbox } from "@/components/admin/native-checkbox";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -104,7 +105,7 @@ export function ProductForm({
         </Field>
         <Field>
           <FieldLabel htmlFor={fieldId("tags")}>Style tags</FieldLabel>
-          <Input id={fieldId("tags")} name="styleTags" defaultValue={defaults.styleTags.join(", ")} placeholder="printed, casual" />
+          <Input id={fieldId("tags")} name="styleTags" defaultValue={defaults.styleTags.join(", ")} placeholder="printed, winter, kids" />
         </Field>
         <Field className="sm:col-span-2">
           <FieldLabel htmlFor={fieldId("aliases")}>Other names customers use</FieldLabel>
@@ -115,20 +116,13 @@ export function ProductForm({
           <Textarea id={fieldId("description")} name="description" defaultValue={defaults.description} rows={4} maxLength={4000} className="min-h-24" />
         </Field>
         <Field orientation="horizontal" className="sm:col-span-2">
-          {/* A native box: the form posts "on" when it's ticked, and React's reset after a save puts it back correctly. */}
-          <input
-            id={fieldId("featured")}
-            name="featured"
-            type="checkbox"
-            defaultChecked={defaults.featured}
-            className="size-4 shrink-0 cursor-pointer rounded-[4px] accent-primary focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-          />
+          <NativeCheckbox id={fieldId("featured")} name="featured" defaultChecked={defaults.featured} />
           <FieldLabel htmlFor={fieldId("featured")} className="font-normal">Featured on the store home page</FieldLabel>
         </Field>
       </FieldGroup>
       <div className="flex flex-wrap items-center gap-3">
         <Button type="submit" disabled={pending}>
-          {pending ? <Spinner aria-hidden data-icon="inline-start" /> : null}
+          {pending ? <Spinner aria-hidden /> : null}
           {pending ? "Saving…" : submitLabel}
         </Button>
         <FormStatus state={state} />

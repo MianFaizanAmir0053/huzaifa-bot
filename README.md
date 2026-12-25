@@ -1,15 +1,15 @@
 # Huzaifa WhatsApp Catalog Agent
 
-A WhatsApp shopping assistant for a clothing shop. Customers message a dedicated WhatsApp number in English, Urdu or Roman Urdu (text or a product photo); the bot finds matching products, answers with live PKR prices and per-size availability from Supabase, and takes orders (items, name, phone, address → a priced summary → the customer confirms → the owner confirms and ships it from the admin). Customers can ask for a person at any time; the owner is alerted on WhatsApp and the bot steps back as soon as the owner replies.
+A WhatsApp shopping assistant for a clothing shop. Customers message a dedicated WhatsApp number in English, Urdu or Roman Urdu (text or a product photo); the bot finds matching products, answers with live PKR prices and per-size availability from Supabase, and quotes the shop's delivery charges. It doesn't take orders: when a customer wants to buy, it confirms the item and size and hands them to the owner, who confirms the order in that chat. Customers can ask for a person at any time; the owner is alerted on WhatsApp and the bot steps back as soon as the owner replies.
 
-Gemini writes the words. Prices, totals, sizes and stock are always rendered from the database, never written by the model.
+Gemini writes the words. Prices, sizes and stock are always rendered from the database, never written by the model.
 
 ## Workspace
 
-- `apps/web` — Next.js (Vercel): the online store, admin console, signed gateway API, agent brain, catalog import CLI
+- `apps/web` — Next.js (Vercel): the catalog website, admin console, signed gateway API, agent brain, catalog import CLI
 - `apps/gateway` — Fastify + `whatsapp-web.js` (Railway): WhatsApp session, per-chat queue, retries, delivery reports
 - `packages/contracts` — shared Zod contracts between gateway and brain
-- `supabase/migrations` — schema, search, RLS, handoff, orders and meaning-search (pgvector) functions
+- `supabase/migrations` — schema, search, RLS, handoff and meaning-search (pgvector) functions, plus files for removed features (orders, landing pages, influencers) that nothing uses any more
 - `docs/runbook.md` — setup, deployment and recovery
 
 ## Requirements
@@ -34,7 +34,7 @@ pnpm --filter @huzaifa/gateway dev          # http://localhost:3001, QR at /admi
 
 ### Without a hosted Supabase
 
-Docker and the Supabase CLI give you the whole backend on this machine, with a demo shop (drawn product pictures, orders, visits):
+Docker and the Supabase CLI give you the whole backend on this machine, with a demo shop (drawn product pictures, sizes and stock, shop settings):
 
 ```powershell
 npx supabase@3.5.0 start -x realtime,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
@@ -47,15 +47,20 @@ Put these in `apps/web/.env.development.local` (it overrides `.env.local` for `n
 pnpm --filter @huzaifa/web seed:demo            # add --reset to start over; refuses to run against a hosted project
 ```
 
-## Online store
+## Catalog website
 
-The website's front (`/`) is the shop: search and filters (category, colour, size in stock, price, sale), product pages with photos, colours, sizes and size guide, a bag, checkout (cash on delivery or bank transfer), order tracking, saved items and help pages. It needs migration `202612020001_storefront.sql`; before that it can be browsed but not ordered from.
+The website is one catalog page (`/`): every live product, with category tabs, search, filters (category, size, season, kids or adults, colour, price, in stock, sale) and sorting, plus product pages with photos, colours, sizes and size guide, and help pages. There is no bag or checkout: buying happens on WhatsApp.
 
+- **Ordering in one tap:** the customer picks a size on a product's page and presses **Order size L on WhatsApp**. WhatsApp opens a chat with the bot's number with the order already written (name, size, code, price, link); they only press send. The bot answers it by code, with or without the AI, and tells the team. "Not sure" of the size: the bot asks for their chest and works it out from the size guide. A smaller link asks a question about the piece instead. Without a number in **Admin → Website**, the buttons are hidden.
+- **Sizes** are the biggest thing on the page after the photo, each with its inches from the size guide; sold-out ones are struck out. A piece whose sizes aren't recorded offers the usual ones, and the team checks the one picked. A size on a card opens the page with it picked (`/product/<code>?size=L`).
+- **Finding a size:** a size in the filter or the search ("hoodie l", "jeans 32", "kids 10y", "10 saal") lists the pieces known to be in stock in it first, then those whose sizes aren't recorded but that may come in it. A line above the list says how many the team still has to check.
+- **Links in the bot's replies:** once `APP_BASE_URL` is the website's public address, every product card the bot sends ends with the page to order it on (with the customer's size picked, once the bot knows it), an answer about a size ends with that page too, its suggestions link their products, and it sends the catalog or one category's page when asked for the website. The bot ignores a `localhost` or private address, so a laptop setup never sends customers dead links. Without the address the bot links nothing and works the same otherwise.
 - **Variants:** each product is one colour with its sizes and stock. Products with the same *colour group* link to each other as colours of one design.
-- **Prices and stock** are read from the database on every checkout and set there (`place_web_order`); the browser only says which product, size and quantity. Customers never see stock counts.
-- **Website orders** land in **Admin → Orders** beside WhatsApp ones and you get a WhatsApp alert; as before, stock is taken when you confirm. The customer gets a private page that follows the order.
-- Front-page text, payment options and social links are under **Admin → Online store**; policies and delivery charges come from **Shop info**.
+- **Prices and stock** come from the database, refreshed within a minute. Customers see a size as in stock, nearly gone or sold out, never the count.
+- Sale prices, featured products and colour groups need migration `202612020001_storefront.sql`; until then the catalog shows everything without them.
+- The announcement bar, front-page text, the bot's WhatsApp number, contact links and size guide are under **Admin → Website**; policies and delivery charges come from **Shop info**.
 - Search uses the bot's vocabulary, so "laal kurta" finds red kurtas.
+- Old addresses (`/shop`, `/checkout`, `/track`, `/saved`, `/collections/…`, `/order/…`, `/r/…`) redirect to the catalog.
 
 ## Adding many products at once
 
@@ -78,26 +83,26 @@ The shop sends each product on WhatsApp: its photos, with one line as the first 
    ```
    Products missing something stay drafts and the report says what. Live products are added to meaning and photo search straight away.
 
-Re-running is safe, so the next batch is just a new export of the same chat. Products match by code (`K 12` is `K12`), and a record of each import (one small JSON per code in the private `shop-config` bucket) means a photo is uploaded once: one you remove in the admin stays removed, and a run that stopped halfway finishes the rest. From a chat, the latest line per code wins (a stock update is the same code with new counts), and a product already in the shop only takes a line it hasn't had before, with the stock less what orders took after that line was sent (the shop counted before those sales). For a product made in the admin, only a line sent after its last edit counts.
+Re-running is safe, so the next batch is just a new export of the same chat. Products match by code (`K 12` is `K12`), and a record of each import (one small JSON per code in the private `shop-config` bucket) means a photo is uploaded once: one you remove in the admin stays removed, and a run that stopped halfway finishes the rest. From a chat, the latest line per code wins (a stock update is the same code with new counts), and a product already in the shop only takes a line it hasn't had before. For a product made in the admin, only a line sent after its last edit counts.
 
 ## How a reply is made
 
 1. **Gateway** waits ~2.5 s to merge a burst of messages from one chat, shows "typing…", and forwards one turn. It also watches its own WhatsApp session (restarts a hung or crashed browser, notices when messages stop arriving) and answers messages that came in while it was down (not at night, not from before the number was linked), with an apology for the wait.
 2. **Quick checks (no AI):** duplicate, paused chat, spam limit, "human/call" requests.
 3. **Memory:** last ~16 messages (customer, bot and owner), a running summary, the customer's name/city/language, products already shown.
-4. **Search (no AI):** colour, garment, size and budget are read from the words (English, Roman Urdu, Urdu; laal = red, kameez = shirt…); results are split into exact matches and honest alternatives.
+4. **Search (no AI):** colour, garment, size and budget are read from the words (English, Roman Urdu, Urdu; laal = red, kameez = shirt…); results are split into exact matches and honest alternatives. A product code (`code HZ101-MAR` from the website's chat button, `#K12`, a product page link) names exactly that product: it is listed first, its card is sent even if it was just sent, and the agent may not swap it for another. A code made only of digits (a till's item number like `2001`) counts only after "code", "sku" or "#", in a product page link, or as the whole message, so budgets and prices ("3000 tak", "2,500") are never read as codes. Colours of one design (same colour group, or the same code before the colour like `HZ602-BLA` / `HZ602-IVO`) count as one piece: the agent sees one line per design with its other colours in stock. A shared name alone doesn't group them: different designs often share a plain name.
 5. **Meaning search:** words the vocabulary doesn't know ("chadar", "burqa", "pishwas", misspellings) are embedded with Gemini and matched against product embeddings in the database (pgvector); the closest items are offered as guesses.
-   **Photo search:** a customer's photo is embedded with Gemini's image model and matched against the shop's product photos (pgvector); the closest few go to the agent with their shop photos attached, so it compares them by eye before calling anything the same item.
-6. **Agent (Gemini):** writes 1–3 short messages in the customer's language and tone, can call search/product/browse tools (≤2 rounds, 30 s budget), builds the customer's order, and may ask for a person. The language to answer in is detected by code and pinned.
-7. **Fact check (code):** products appear only as `{{product:P1}}` / `{{size:P1:M}}` / `{{sizes:P1}}` tags and photo cards; names, prices and stock are filled from the database; typed prices, stock counts, untagged size claims and false "order placed" claims are rejected (one rewrite, then removed).
-8. **Orders (code):** the order the model describes is checked against the catalog and stock; when it's complete the customer gets a priced summary (items, delivery, total), and it's placed only when they confirm that exact summary. The owner gets a WhatsApp alert and confirms, ships or cancels it under **Orders** (stock is taken on confirm).
-   A customer who saw the summary and went quiet gets one reminder (during opening hours, never at night); the owner gets a note about carts that stay quiet and placed orders still waiting for confirmation. The gateway asks the brain for these every 5 minutes (`/api/gateway/followups`).
-9. **Handoff:** the owner gets an alert; the bot keeps helping until the owner replies in that chat, then steps back until "Resume bot".
-10. **After the reply:** the conversation summary is refreshed in the background.
+   **Photo search:** a customer's photo is embedded with Gemini's image model and matched against the shop's product photos (pgvector); the closest few go to the agent with their shop photos attached, so it compares them by eye before calling anything the same item. Matches are ranked by how alike the pictures are. When the caption names the item, colour or other details ("ye maroon kurta hai?"), more matches are fetched; among about equally alike ones those fitting the words come first, and other kinds of item are left out, but never the closest match. Something asked for along with it ("iske saath dupatta hai?") isn't taken as the item in the photo.
+   **Orders from the website** skip the agent: code reads the piece and size from the message, takes the price and stock from the database, answers and alerts the team ("New order request from the website"). A sold-out size gets the sizes in stock, a sold-out piece gets similar ones. "42" or "M" as the answer to a size question completes the order. The agent only answers what else the customer typed with it.
+6. **Agent (Gemini):** writes 1–3 short messages in the customer's language and tone, can call search/product/browse tools (≤2 rounds, 30 s budget), and may ask for a person. It never takes an order: when a customer wants to buy, it confirms the item and size and hands them over (step 8), or, when the website's address is known, leads them to the piece's page to order it. The language to answer in is detected by code and pinned.
+7. **Fact check (code):** products appear only as `{{product:P1}}` / `{{size:P1:M}}` / `{{sizes:P1}}` tags and photo cards; names, prices and stock are filled from the database; typed prices, stock counts, untagged size claims, typed links (any web address; the whole sentence goes) and claims that an order is placed are rejected (one rewrite, then removed). Links come only from code: `{{order:P1}}` / `{{order:P1:L}}` (a piece's page, with the size picked) and `{{catalog}}` / `{{catalog:kurta}}` tags, offered only when the website's address is known, and the way to order at the end of each card. Cards name the colour ("*Cambric Straight Trouser (Black)*"), and one card per design lists the other colours in stock ("Aur colours: Ivory, White") unless the customer asks for particular colours or all of them. Pieces without a photo go out together in one text, numbered when no photo cards go with it: "2" then picks the second. When a customer asks to see cards again ("yehi dikha do"), they are sent again; a reply saying they were sent above is rejected. Asking for more, the website or a size chart isn't asking again. Right after a list of suggestions, "inki pics bhejo" shows the suggested pieces; "dobara bhejo" still means the cards.
+   **Suggestions (code):** after one or two new cards, one short message lists up to three related pieces in stock (same category, shared style or fabric; never the card's own other colours, anything shown or named in the last two replies, or anything this reply names) with price and page link, then the card's category on the website. After three cards only the category link comes. None on a turn that hands the customer to the team; it is the first message dropped when a turn has too many.
+8. **Handoff:** the owner gets a WhatsApp alert when a customer asks for a person, wants to buy ("Wants to order: <item>, size <X>", with the product's name, code and price) or asks about an order (the bot can't see orders). A buyer is told the team will confirm the order in that chat. The bot keeps helping until the owner replies there, then steps back until "Resume bot".
+9. **After the reply:** the conversation summary is refreshed in the background.
 
-If Gemini is down, rule-based replies take over (greetings, search with closest items, overview, and handing buyers and open orders to the team) so a customer is never left hanging.
+If Gemini is down, rule-based replies take over (greetings, search with closest items, overview, and handing buyers and order questions to the owner) so a customer is never left hanging.
 
-`pnpm --filter @huzaifa/web eval` scores the agent on ~46 real-style messages including a full order (`apps/web/evals`); `--rules` gives the rules-only baseline, `--no-semantic` skips meaning search. Evals use your Gemini quota (about 50–90 requests a run).
+`pnpm --filter @huzaifa/web eval` scores the agent on ~50 real-style messages (`apps/web/evals`), as if the website were live; `--rules` gives the rules-only baseline, `--no-semantic` skips meaning search, `--no-site` runs without the website, `--only=site-,colours-` runs only the cases whose ids start that way. Evals use your Gemini quota (about 50–90 requests a run).
 
 ## Checks
 
@@ -110,15 +115,13 @@ pnpm build
 
 ## Admin
 
-- **Analytics** — sales, orders, average order, visitors and conversion against the period before; sales per day by channel; best sellers, categories, cities, sizes, visit-to-order funnel, stock value; any date range, CSV export
 - **Products** — search, filter and sort; create, edit, duplicate, add another colour, delete; bulk publish, price change, feature and delete; sale price, featured, images (direct-to-storage upload), sizes and stock, Gemini image suggestions, meaning-search index; CSV export
 - **Inventory** — every size with quick stock edits, low and sold-out filters, retail value
 - **Import** — CSV or pasted lines plus photos, with a preview
-- **Customers** — everyone who has ordered, with totals; CSV export
-- **Online store** — front page, checkout, payment, contact and size guide
-- **Conversations** — who needs a person, message history, lead status, orders, private notes, Resume bot, delete customer data
-- **Orders** — website and WhatsApp orders, search, CSV export and printable slips; new orders to confirm (takes stock), ship (optional tracking number), deliver or cancel (gives stock back), each optionally messaging the customer on WhatsApp; open carts
+- **Workers' photo page** (`/photos/<key>`, link under Products) — staff add photos and choose the product by name or code, without signing in. The link only allows adding photos and undoing them within the hour; making a new one stops the old one
+- **Website** — announcement bar, front-page text, the bot's WhatsApp number for the order buttons, contact links and size guide
+- **Conversations** — who needs a person, message history, lead status, private notes, Resume bot, delete customer data
 - **WhatsApp** — QR linking, connection status, restart/unlink
-- **Shop info** — delivery, payment, returns, hours, address, order taking and delivery charges, order reminders and owner notes, tone notes and real example chats the assistant learns its voice from
+- **Shop info** — delivery, payment, returns, hours, address, delivery charges, tone notes and real example chats the assistant learns its voice from
 
 `whatsapp-web.js` is unofficial and can break or get a number banned. Use a dedicated number and keep the transport boundary (`apps/gateway/src/transport.ts`) so the gateway can move to the Meta Cloud API later.

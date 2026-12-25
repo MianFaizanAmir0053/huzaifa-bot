@@ -16,8 +16,8 @@ export function Pagination({ page, path, params, noun }: { page: Page<unknown>; 
         <PaginationContent className="gap-1">
           {page.page > 1 ? (
             <PaginationItem>
-              <LinkButton variant="outline" href={pageHref(path, params, page.page - 1)} rel="prev">
-                <ChevronLeft data-icon="inline-start" />
+              <LinkButton variant="secondary" href={pageHref(path, params, page.page - 1)} rel="prev">
+                <ChevronLeft />
                 Previous
                 <LinkPending />
               </LinkButton>
@@ -30,10 +30,10 @@ export function Pagination({ page, path, params, noun }: { page: Page<unknown>; 
           </PaginationItem>
           {page.page < page.pageCount ? (
             <PaginationItem>
-              <LinkButton variant="outline" href={pageHref(path, params, page.page + 1)} rel="next">
+              <LinkButton variant="secondary" href={pageHref(path, params, page.page + 1)} rel="next">
                 Next
                 <LinkPending />
-                <ChevronRight data-icon="inline-end" />
+                <ChevronRight />
               </LinkButton>
             </PaginationItem>
           ) : null}

@@ -29,7 +29,8 @@ export type GeminiJsonRequest = {
   // Overall limit across all models and keys; attempts get whatever time is left.
   budgetMs?: number;
   // Time the preferred models get in total before only the last model in the chain is tried. Overloaded models
-  // can take 8-10s just to answer 503; a customer shouldn't wait that out twice.
+  // can take 8-10s just to answer 503; a customer shouldn't wait that out twice. The last model is asked a little
+  // before that time is up (HEAD_START_MS).
   lastResortAfterMs?: number;
   // "low"/"minimal" skip reasoning for simple extraction; omit to use the model's default.
   thinkingLevel?: "minimal" | "low" | "medium" | "high";
@@ -100,54 +101,98 @@ function isCapacityProblem(error: unknown): boolean {
 
 // Models that just failed (slow/overloaded/out of quota) are tried last for a while, so the next
 // messages go straight to a healthy model instead of waiting out the same timeout again. Overload
-// ("high demand" 503s) tends to last many minutes; rate limits clear within one.
-const MODEL_COOLDOWN_MS = { overloaded: 5 * 60_000, rateLimited: 60_000 };
+// ("high demand" 503s) tends to last many minutes, so each failure in a row doubles the wait: in a quiet
+// chat the retry would otherwise fall on nearly every message. Rate limits clear within a minute.
+const MODEL_COOLDOWN_MS = { overloaded: 5 * 60_000, longest: 30 * 60_000, rateLimited: 60_000 };
+// A model that was given this long and still didn't answer is overloaded, also when the preferred models' shared
+// limit stopped it. One cut off sooner may just have come after a slow one.
+const FAIR_CHANCE_MS = 8_000;
 const modelCooldownUntil = new Map<string, number>();
+const modelOverloads = new Map<string, number>();
+
+function coolDown(model: string, rateLimited: boolean): void {
+  const overloads = rateLimited ? 0 : (modelOverloads.get(model) ?? 0) + 1;
+  if (overloads) modelOverloads.set(model, overloads);
+  const wait = overloads ? Math.min(MODEL_COOLDOWN_MS.overloaded * 2 ** (overloads - 1), MODEL_COOLDOWN_MS.longest) : MODEL_COOLDOWN_MS.rateLimited;
+  modelCooldownUntil.set(model, Date.now() + wait);
+}
+
+const isCooling = (model: string, now: number) => (modelCooldownUntil.get(model) ?? 0) > now;
 
 export function orderByHealth(models: readonly string[], now = Date.now()): string[] {
-  const healthy = models.filter((model) => (modelCooldownUntil.get(model) ?? 0) <= now);
-  const cooling = models.filter((model) => (modelCooldownUntil.get(model) ?? 0) > now);
-  return [...healthy, ...cooling];
+  return [...models.filter((model) => !isCooling(model, now)), ...models.filter((model) => isCooling(model, now))];
 }
 
 export function resetModelHealth(): void {
   modelCooldownUntil.clear();
+  modelOverloads.clear();
   keyCooldownUntil.clear();
 }
 
+// An overloaded model often says nothing until its time is up. The last model is asked this long before that, so its
+// answer is there by then instead of seconds later.
+const HEAD_START_MS = 4_000;
+
 export async function generateGeminiJson(request: GeminiJsonRequest): Promise<GeminiJsonResult> {
   const chain = [...new Set([request.model, ...(request.fallbackModels ?? [])])];
-  const lastResort = chain[chain.length - 1];
+  const lastResort = chain[chain.length - 1]!;
   const models = orderByHealth(chain);
   const started = Date.now();
   const deadline = started + (request.budgetMs ?? Number.POSITIVE_INFINITY);
-  const preferredDeadline = started + (request.lastResortAfterMs ?? Number.POSITIVE_INFINITY);
-  let lastError: unknown = new GeminiError("Gemini request timed out", "timeout");
-  for (const model of models) {
-    const now = Date.now();
-    const remaining = deadline - now;
-    if (remaining < 1_000) break;
-    const preferred = model !== lastResort;
-    if (preferred && preferredDeadline - now < 1_000) {
-      request.onAttempt?.({ model, outcome: "skipped: out of time for preferred models", ms: 0 });
-      continue;
-    }
-    const ownTimeout = Math.min(request.timeoutMs ?? 30_000, remaining);
-    const timeoutMs = Math.min(ownTimeout, preferred ? preferredDeadline - now : Number.POSITIVE_INFINITY);
-    try {
-      const result = await generateAcrossKeys(request, model, timeoutMs);
-      modelCooldownUntil.delete(model);
-      return result;
-    } catch (error) {
-      lastError = error;
-      if (!isModelProblem(error)) throw error;
-      // Cut short by the preferred-models cap rather than its own timeout: slow this once, not overloaded.
-      const cutShort = timeoutMs < ownTimeout && error instanceof GeminiError && error.kind === "timeout";
-      if (isCapacityProblem(error) && !cutShort) {
-        const rateLimited = error instanceof GeminiError && error.status === 429;
-        modelCooldownUntil.set(model, Date.now() + (rateLimited ? MODEL_COOLDOWN_MS.rateLimited : MODEL_COOLDOWN_MS.overloaded));
+  const preferredDeadline = Math.min(deadline, started + (request.lastResortAfterMs ?? Number.POSITIVE_INFINITY));
+  const timeLeft = () => Math.min(request.timeoutMs ?? 30_000, deadline - Date.now());
+
+  // The last model's early answer. Its attempts are reported only when it is used.
+  const early: { answer?: Promise<GeminiJsonResult>; attempts: GeminiAttempt[] } = { attempts: [] };
+  const askEarly = () => {
+    early.answer = generateAcrossKeys({ ...request, onAttempt: (attempt) => void early.attempts.push(attempt) }, lastResort, Math.max(1, timeLeft()));
+    // Nobody waits for it when a preferred model answers after all.
+    early.answer.catch(() => undefined);
+  };
+  const askLast = async () => {
+    if (early.answer) {
+      try {
+        return await early.answer;
+      } catch (error) {
+        if (!isModelProblem(error) || timeLeft() < 1_000) throw error;
+      } finally {
+        for (const attempt of early.attempts) request.onAttempt?.(attempt);
       }
     }
+    return generateAcrossKeys(request, lastResort, timeLeft());
+  };
+  const preferredMs = preferredDeadline - started;
+  const headStart = request.lastResortAfterMs !== undefined && models[0] !== lastResort && !isCooling(lastResort, started);
+  const timer = headStart ? setTimeout(askEarly, preferredMs - Math.max(1_000, Math.min(HEAD_START_MS, preferredMs / 3))) : undefined;
+
+  let lastError: unknown = new GeminiError("Gemini request timed out", "timeout");
+  try {
+    for (const model of models) {
+      const now = Date.now();
+      if (deadline - now < 1_000 && !early.answer) break;
+      const preferred = model !== lastResort;
+      if (preferred && preferredDeadline - now < 1_000) {
+        request.onAttempt?.({ model, outcome: "skipped: out of time for preferred models", ms: 0 });
+        continue;
+      }
+      const ownTimeout = timeLeft();
+      const timeoutMs = Math.min(ownTimeout, preferred ? preferredDeadline - now : Number.POSITIVE_INFINITY);
+      if (!preferred) clearTimeout(timer);
+      try {
+        const result = await (preferred ? generateAcrossKeys(request, model, timeoutMs) : askLast());
+        modelCooldownUntil.delete(model);
+        modelOverloads.delete(model);
+        return result;
+      } catch (error) {
+        lastError = error;
+        if (!isModelProblem(error)) throw error;
+        // Cut short by the preferred-models cap rather than its own timeout, and quickly: slow this once, not overloaded.
+        const cutShort = timeoutMs < Math.min(ownTimeout, FAIR_CHANCE_MS) && error instanceof GeminiError && error.kind === "timeout";
+        if (isCapacityProblem(error) && !cutShort) coolDown(model, error instanceof GeminiError && error.status === 429);
+      }
+    }
+  } finally {
+    clearTimeout(timer);
   }
   throw lastError;
 }

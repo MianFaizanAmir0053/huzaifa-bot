@@ -1,17 +1,18 @@
 import { AlertTriangle, CircleCheck } from "lucide-react";
+import type { Metadata } from "next";
 import { AutoRefresh } from "../_components/auto-refresh";
 import { NavLink, NavTab, NavTabs } from "../_components/nav-link";
 import { requireAdmin } from "@/auth/admin";
 import { PageBody, PageHeader } from "@/components/admin/page-header";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Card } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemTitle } from "@/components/ui/item";
 import { getRecentProblems, listConversations } from "@/conversations/admin-queries";
 
+export const metadata: Metadata = { title: "Conversations" };
+
 const stateLabels = { bot_active: "Bot", handoff_requested: "Waiting", human_active: "Human" } as const;
-const stateVariants = { bot_active: "outline", handoff_requested: "default", human_active: "secondary" } as const;
+const stateVariants = { bot_active: "ghost", handoff_requested: "default", human_active: "secondary" } as const;
 
 function timeAgo(iso: string): string {
   const minutes = Math.round((Date.now() - new Date(iso).getTime()) / 60_000);
@@ -49,56 +50,56 @@ export default async function ConversationsPage({ searchParams }: { searchParams
           <AlertDescription>Last 24 hours: {problemParts.join(" · ")}. Check the WhatsApp page and your Gemini key.</AlertDescription>
         </Alert>
       ) : null}
-      <NavTabs aria-label="Filter conversations">
-        <NavTab href="/admin/conversations" active={filter === "needs_human"}>Needs a human</NavTab>
-        <NavTab href="/admin/conversations?view=all" active={filter === "all"}>All</NavTab>
-      </NavTabs>
+      <div className="flex flex-col">
+        <NavTabs aria-label="Filter conversations">
+          <NavTab href="/admin/conversations" active={filter === "needs_human"}>Needs a human</NavTab>
+          <NavTab href="/admin/conversations?view=all" active={filter === "all"}>All</NavTab>
+        </NavTabs>
 
-      {conversations.length === 0 ? (
-        <Empty className="border">
-          {filter === "needs_human" ? (
-            <EmptyHeader>
-              <EmptyDescription>
-                No one is waiting for a person right now. <NavLink href="/admin/conversations?view=all">See all conversations</NavLink>
-              </EmptyDescription>
-            </EmptyHeader>
-          ) : (
-            <EmptyHeader>
-              <EmptyTitle>No customer has messaged the bot yet.</EmptyTitle>
-              <EmptyDescription>
-                Chats appear here as soon as someone sends a WhatsApp message to the bot&apos;s number. To test, send &quot;hi&quot; to it
-                from another phone. Messages sent from the bot&apos;s own phone are ignored.
-              </EmptyDescription>
-            </EmptyHeader>
-          )}
-        </Empty>
-      ) : (
-        <Card className="gap-0 py-0">
-          <ItemGroup className="gap-0 divide-y">
+        {conversations.length === 0 ? (
+          <Empty className="mt-6">
+            {filter === "needs_human" ? (
+              <EmptyHeader>
+                <EmptyDescription>
+                  No one is waiting for a person right now. <NavLink href="/admin/conversations?view=all">See all conversations</NavLink>
+                </EmptyDescription>
+              </EmptyHeader>
+            ) : (
+              <EmptyHeader>
+                <EmptyTitle>No customer has messaged the bot yet.</EmptyTitle>
+                <EmptyDescription>
+                  Chats appear here as soon as someone sends a WhatsApp message to the bot&apos;s number. To test, send &quot;hi&quot; to it
+                  from another phone. Messages sent from the bot&apos;s own phone are ignored.
+                </EmptyDescription>
+              </EmptyHeader>
+            )}
+          </Empty>
+        ) : (
+          <ul>
             {conversations.map((conversation) => (
-              <div role="listitem" key={conversation.id}>
-                <Item render={<NavLink href={`/admin/conversations/${conversation.id}`} />} className="rounded-none px-4 py-3">
-                  <ItemContent className="min-w-0 basis-56">
-                    <ItemTitle>{conversation.contactLabel}</ItemTitle>
-                    <ItemDescription className="line-clamp-1">{conversation.preview ?? "No messages"}</ItemDescription>
+              <li key={conversation.id} className="border-b">
+                <NavLink href={`/admin/conversations/${conversation.id}`} className="group flex items-start gap-4 py-4">
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <strong className="truncate font-semibold underline-offset-4 group-hover:underline">{conversation.contactLabel}</strong>
+                    <span className="truncate text-sm text-muted-foreground">{conversation.preview ?? "No messages"}</span>
                     {conversation.openHandoff ? (
-                      <span className="flex items-center gap-1.5 text-xs font-medium">
-                        {conversation.openHandoff.alertFailed ? <AlertTriangle className="size-3.5 text-destructive" aria-label="Support alert failed" /> : null}
+                      <span className="mt-1 flex items-center gap-1.5 text-sm">
+                        {conversation.openHandoff.alertFailed ? <AlertTriangle className="size-4 text-destructive" aria-label="Support alert failed" /> : null}
                         Asked for a person {timeAgo(conversation.openHandoff.requestedAt)}
                       </span>
                     ) : null}
-                  </ItemContent>
-                  <ItemActions className="flex-wrap text-xs text-muted-foreground">
-                    <span>{timeAgo(conversation.lastMessageAt)}</span>
-                    {conversation.leadStatus ? <span>Lead: {conversation.leadStatus}</span> : null}
+                  </span>
+                  <span className="flex shrink-0 flex-col items-end gap-1 text-xs text-muted-foreground">
+                    <span className="flex h-6 items-center">{timeAgo(conversation.lastMessageAt)}</span>
                     <Badge variant={stateVariants[conversation.state]}>{stateLabels[conversation.state]}</Badge>
-                  </ItemActions>
-                </Item>
-              </div>
+                    {conversation.leadStatus ? <span>Lead: {conversation.leadStatus}</span> : null}
+                  </span>
+                </NavLink>
+              </li>
             ))}
-          </ItemGroup>
-        </Card>
-      )}
+          </ul>
+        )}
+      </div>
     </PageBody>
   );
 }

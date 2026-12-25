@@ -348,6 +348,7 @@ export class WhatsAppWebTransport implements WhatsAppTransport {
       isGroup: false,
       text: message.body || undefined,
       media: message.type === "image" && message.hasMedia ? await downloadPhoto(message) : undefined,
+      quotedText: quotedText(message),
     };
     // Hand over without waiting for the answer: the per-chat chain only orders preparation, and waiting here
     // would hold the next message back until this whole turn was answered (no burst merging).
@@ -838,6 +839,13 @@ function readLinkedAt(authPath: string): number {
 
 function isCustomerChatMessage(message: Message): boolean {
   return !message.fromMe && !NON_CUSTOMER_CHAT.test(message.from);
+}
+
+// Read from the message's own data, so nothing is asked of the page. A photo's body is its thumbnail, not its words.
+function quotedText(message: Message): string | undefined {
+  const { quotedMsg } = (message.rawData ?? {}) as { quotedMsg?: { type?: unknown; body?: unknown; caption?: unknown } };
+  const words = quotedMsg?.type === "chat" ? quotedMsg.body : quotedMsg?.caption;
+  return typeof words === "string" ? words.trim().slice(0, 1_000) || undefined : undefined;
 }
 
 function occurredAt(message: Message): string {

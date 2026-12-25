@@ -1,4 +1,4 @@
-import { CircleAlert, ExternalLink } from "lucide-react";
+import { CircleAlert } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { requireAdmin } from "@/auth/admin";
@@ -10,7 +10,7 @@ import { loadShopSettings } from "@/shop/settings-store";
 import { saveStorefrontSettings } from "./actions";
 import { StorefrontForm } from "./storefront-form";
 
-export const metadata: Metadata = { title: "Online store" };
+export const metadata: Metadata = { title: "Website" };
 
 const linkClass = "font-medium text-foreground underline underline-offset-4 hover:text-primary";
 
@@ -22,13 +22,13 @@ export default async function StorefrontPage() {
   return (
     <PageBody>
       <PageHeader
-        title="Online store"
+        title="Website"
         description={
           <>
-            What customers see on the website. The shop name, address, opening hours, delivery charge and policies come from <Link className={linkClass} href="/admin/shop">Shop info</Link>; products, prices and stock from <Link className={linkClass} href="/admin/products">Products</Link>.
+            What customers see on the catalog website. The shop name, address, opening hours, delivery charge and policies come from <Link className={linkClass} href="/admin/shop">Shop info</Link>; products, prices and stock from <Link className={linkClass} href="/admin/products">Products</Link>.
           </>
         }
-        actions={<LinkButton variant="outline" href="/" target="_blank"><ExternalLink aria-hidden="true" /> View store</LinkButton>}
+        actions={<LinkButton variant="secondary" href="/" target="_blank">View website</LinkButton>}
       />
       {settings ? (
         <StorefrontForm settings={settings.storefront} action={saveStorefrontSettings} />

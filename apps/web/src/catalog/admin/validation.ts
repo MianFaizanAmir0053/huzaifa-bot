@@ -127,6 +127,19 @@ export function normalizeSize(label: string): string {
   return sizeSynonyms[compact] ?? compact.replace(/\s+/g, "").toUpperCase();
 }
 
+// "2XL" and "XXL" are one size.
+export const letterSize = (label: string): string => normalizeSize(label).replace(/^([23])XL$/, (_, count: string) => `${"X".repeat(Number(count))}L`);
+
+// For telling whether two labels are the same size: "5-6 years" is 5-6Y, and 1-2Y is not 12Y, which a normalized size
+// makes of it.
+export const sizeKey = (label: string): string => letterSize(label.replace(/(\d)\s*[-–_]\s*(?=\d)/g, "$1/")).replace(/(\d)(?:YEARS?|YRS?)$/, "$1Y");
+
+// Stock the shop has without a size written down (Candela's report leaves it at "Default"): the sheet and the database
+// say "Ask us" in the size's place (tools/candela-report). It is never a size to offer or to rule out.
+export const UNKNOWN_SIZE_LABEL = "Ask us";
+const UNKNOWN_SIZE = normalizeSize(UNKNOWN_SIZE_LABEL);
+export const isUnknownSize = (label: string): boolean => normalizeSize(label) === UNKNOWN_SIZE;
+
 const sizeOrder = ["XXS", "XS", "S", "M", "L", "XL", "XXL", "XXXL", "FREE"];
 
 export function compareSizes(a: string, b: string): number {

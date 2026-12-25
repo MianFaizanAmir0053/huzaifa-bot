@@ -1,5 +1,4 @@
 import "server-only";
-import { isMissingSchema } from "@/catalog/repository";
 import { searchIndexStatus } from "@/catalog/embeddings";
 import { photoIndexStatus } from "@/catalog/image-embeddings";
 import { getVisionEnvironment } from "@/config/env";
@@ -15,17 +14,12 @@ import { karachiDayStart, type ShopSettings } from "@/shop/settings";
 
 export type Overview = {
   needsPerson: number | null;
-  newOrders: number | null;
-  cartsAwaitingConfirm: number | null;
   messagesToday: number | null;
-  ordersToday: { count: number; totalPkr: number } | null;
   bot: { replies: number; byAi: number; rules: number; failures: number; medianMs: number | null } | null;
   catalog: { active: number; drafts: number; withoutPhoto: number; soldOut: number } | null;
   shop: ShopSettings | null;
   meaningSearch: { available: boolean; indexed: number; total: number } | null;
   photoSearch: { available: boolean; indexed: number; total: number } | null;
-  ordersMigration: boolean | null;
-  followUpsMigration: boolean | null;
   whatsapp: GatewaySession | null;
   whatsappProblem: string | null;
 };
@@ -55,24 +49,9 @@ export async function loadOverview(now = new Date()): Promise<Overview> {
     return value ?? 0;
   };
 
-  const [needsPerson, newOrders, cartsAwaitingConfirm, messagesToday, ordersToday, bot, catalog, shop, meaningSearch, photoSearch, ordersMigration, followUpsMigration, session] = await Promise.all([
+  const [needsPerson, messagesToday, bot, catalog, shop, meaningSearch, photoSearch, session] = await Promise.all([
     optional(countNeedingHuman()),
-    optional(count(supabase.from("orders").select("id", { count: "exact", head: true }).eq("status", "placed"))),
-    optional(count(supabase.from("orders").select("id", { count: "exact", head: true }).eq("status", "draft").not("summary_fingerprint", "is", null))),
     optional(count(supabase.from("messages").select("id", { count: "exact", head: true }).eq("direction", "inbound").gte("created_at", dayStart))),
-    optional(
-      (async () => {
-        const { data, error } = await supabase
-          .from("orders")
-          .select("items_total_pkr, delivery_fee_pkr")
-          .neq("status", "draft")
-          .neq("status", "cancelled")
-          .gte("placed_at", dayStart)
-          .returns<{ items_total_pkr: number; delivery_fee_pkr: number | null }[]>();
-        if (error) throw new Error(error.message);
-        return { count: data.length, totalPkr: data.reduce((sum, row) => sum + row.items_total_pkr + (row.delivery_fee_pkr ?? 0), 0) };
-      })(),
-    ),
     optional(
       (async () => {
         const { data, error } = await supabase
@@ -96,16 +75,17 @@ export async function loadOverview(now = new Date()): Promise<Overview> {
       (async () => {
         const { data, error } = await supabase
           .from("products")
-          .select("status, product_images(id), product_variants(stock_qty)")
+          .select("status, product_images(sample:ai_attributes->sample), product_variants(stock_qty)")
           .in("status", ["active", "draft"])
           .limit(5_000)
-          .returns<{ status: "active" | "draft"; product_images: { id: string }[]; product_variants: { stock_qty: number }[] }[]>();
+          .returns<{ status: "active" | "draft"; product_images: { sample: unknown }[]; product_variants: { stock_qty: number }[] }[]>();
         if (error) throw new Error(error.message);
         const active = data.filter((row) => row.status === "active");
         return {
           active: active.length,
           drafts: data.length - active.length,
-          withoutPhoto: active.filter((row) => !row.product_images.length).length,
+          // A sample picture ("photo coming soon") isn't a photo of the product.
+          withoutPhoto: active.filter((row) => !row.product_images.some((image) => image.sample !== true)).length,
           soldOut: active.filter((row) => !row.product_variants.some((variant) => variant.stock_qty > 0)).length,
         };
       })(),
@@ -113,21 +93,6 @@ export async function loadOverview(now = new Date()): Promise<Overview> {
     optional(loadShopSettings(service)),
     optional(searchIndexStatus(service)),
     optional((async () => photoIndexStatus(service, getVisionEnvironment().imageEmbeddingModel))()),
-    // Applied migrations, checked the way the features themselves check: does the table / column answer?
-    optional(
-      (async () => {
-        const { error } = await supabase.from("orders").select("id").limit(1);
-        if (error && !isMissingSchema(error)) throw new Error(error.message);
-        return !error;
-      })(),
-    ),
-    optional(
-      (async () => {
-        const { error } = await supabase.from("orders").select("summary_sent_at").limit(1);
-        if (error && !isMissingSchema(error)) throw new Error(error.message);
-        return !error;
-      })(),
-    ),
     getGatewaySession(),
   ]);
 
@@ -140,17 +105,12 @@ export async function loadOverview(now = new Date()): Promise<Overview> {
 
   return {
     needsPerson,
-    newOrders,
-    cartsAwaitingConfirm,
     messagesToday,
-    ordersToday,
     bot,
     catalog,
     shop,
     meaningSearch,
     photoSearch,
-    ordersMigration,
-    followUpsMigration,
     whatsapp: session.ok ? session.data : null,
     whatsappProblem: session.ok ? null : (problems[session.reason] ?? "The gateway isn't reachable."),
   };

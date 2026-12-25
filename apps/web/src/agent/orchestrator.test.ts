@@ -1,14 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { InboundMessage, OutboundAction } from "@huzaifa/contracts";
 import { resetModelHealth } from "../ai/gemini";
-import { OrderError, type AgentRunRecord, type BrainRepository, type ConversationState, type CustomerDetails, type IngestResult, type OpenHandoff, type SavedOrderDraft } from "../catalog/repository";
+import type { AgentRunRecord, BrainRepository, ConversationState, CustomerDetails, IngestResult, OpenHandoff } from "../catalog/repository";
 import type { CatalogItem } from "../catalog/search";
 import type { PhotoHit, SemanticHit } from "../catalog/semantic";
-import { EMPTY_DETAILS, NO_ORDERS, orderFingerprint, type OrderDraft, type OrderState } from "../orders/cart";
-import { NO_LOOKUP, type FoundOrder, type OrderLookup, type OrderLookupQuery } from "../orders/lookup";
 import { DEFAULT_SHOP_SETTINGS } from "../shop/settings";
 import type { StoredMessage } from "./memory";
-import { processInboundMessage, type OrchestratorDependencies } from "./orchestrator";
+import { asksAboutOrder, capActions, processInboundMessage, wantsToOrder, withoutOrderWords, type OrchestratorDependencies } from "./orchestrator";
 
 const product = (partial: Partial<CatalogItem> & Pick<CatalogItem, "id" | "name" | "category">): CatalogItem => ({
   sku: partial.id.toUpperCase(),
@@ -104,28 +102,8 @@ class FakeRepository implements BrainRepository {
   async replayPendingActions(): Promise<OutboundAction[]> {
     return this.replay;
   }
-  orders: OrderState = NO_ORDERS;
-  savedDrafts: { draft: OrderDraft; options: { deliveryFeePkr: number | null; summaryFingerprint: string | null } }[] = [];
-  placed: { orderId: string; fingerprint: string }[] = [];
-  discarded = 0;
-  placeError: OrderError | null = null;
   semantic: SemanticHit[] = [];
   semanticQueries = 0;
-  async loadOrderState(): Promise<OrderState> {
-    return this.orders;
-  }
-  async saveOrderDraft(_conversationId: string, draft: OrderDraft, options: { deliveryFeePkr: number | null; summaryFingerprint: string | null }): Promise<SavedOrderDraft> {
-    this.savedDrafts.push({ draft, options });
-    return { id: draft.id ?? "order-1", number: draft.number ?? 1024, itemsTotalPkr: 0 };
-  }
-  async discardOrderDraft(): Promise<void> {
-    this.discarded += 1;
-  }
-  async placeOrder(orderId: string, fingerprint: string): Promise<number> {
-    if (this.placeError) throw this.placeError;
-    this.placed.push({ orderId, fingerprint });
-    return 1024;
-  }
   async matchProducts(): Promise<SemanticHit[]> {
     this.semanticQueries += 1;
     return this.semantic;
@@ -135,13 +113,6 @@ class FakeRepository implements BrainRepository {
   async matchProductImages(_embedding: readonly number[], count: number, minSimilarity: number): Promise<PhotoHit[]> {
     this.photoQueries.push({ count, minSimilarity });
     return this.photo;
-  }
-  // Placed orders the customer may ask about; NO_LOOKUP is a database without the orders migration.
-  lookup: OrderLookup = NO_LOOKUP;
-  lookupQueries: OrderLookupQuery[] = [];
-  async findCustomerOrders(query: OrderLookupQuery): Promise<OrderLookup> {
-    this.lookupQueries.push(query);
-    return this.lookup;
   }
 }
 
@@ -223,15 +194,16 @@ describe("rules only (Gemini unavailable) — the four messages from the real ch
     const repository = new FakeRepository();
     const response = await processInboundMessage(message("Aap kon ho muje call pe baat krni ha"), deps(repository));
     const alert = response.actions.find((action) => action.recipientChatId === "923249469424@c.us");
-    expect(alert?.type === "text" ? alert.text : "").toContain("Customer wants to talk to a person");
+    expect(alert?.type === "text" ? alert.text : "").toMatch(/^A customer needs you\n/);
+    expect(alert?.type === "text" ? alert.text : "").toContain("Reason: Customer asked for a person");
     expect(repository.handoffs).toHaveLength(1);
     expect(repository.pendingMarked).toBe(1);
-    expect(texts(response.actions)[0]).toMatch(/team/i);
+    expect(texts(response.actions)[0]).toMatch(/^Main shop ka automated assistant hoon\. .*team/);
     // saveActions gets the customer's chat id so the alert is stored as a system message, out of chat memory.
     expect(repository.saved[0]?.customerChatId).toBe("98100000000068@lid");
   });
 
-  it('"Apke paas kya available ha abhi" shows an overview with the newest items', async () => {
+  it('"Apke paas kya available ha abhi" shows an overview with the most stocked items', async () => {
     const repository = new FakeRepository();
     const response = await processInboundMessage(message("Apke paas kya available ha abhi"), deps(repository));
     expect(texts(response.actions)[0]).toMatch(/hamare paas .*kurta/i);
@@ -272,10 +244,12 @@ describe("agent path", () => {
       gemini({ messages: ["Red shirt to abhi nahi hai bhai, lekin {{product:P1}} same rang mein hai 👇", "Kaunsa size chahiye?"], show_products: ["P1"] }),
     );
     const response = await processInboundMessage(message("Yr apke paas red shirt available ha?"), deps(repository, { agent: agentDeps(fetchImpl) }));
-    expect(response.actions.map((action) => action.type)).toEqual(["text", "image", "text"]);
+    // Right after the new card: a related piece, written by code from the database; the model's question stays last.
+    expect(response.actions.map((action) => action.type)).toEqual(["text", "image", "text", "text"]);
     expect(texts(response.actions)[0]).toContain("*Ruby Kurta*");
+    expect(texts(response.actions).slice(1)).toEqual(["Ye bhi pasand aa sakte hain:\n• Emerald Lawn Kurta (green) – Rs 4,500", "Kaunsa size chahiye?"]);
     const card = response.actions[1];
-    expect(card?.type === "image" ? card.caption : "").toMatch(/Qeemat: Rs 3,200\nSizes: S$/);
+    expect(card?.type === "image" ? card.caption : "").toMatch(/^\*Ruby Kurta \(red\)\*\nQeemat: Rs 3,200\nSizes: S$/);
     expect(repository.runs[0]).toMatchObject({ model: "writer", outcome: "reply_products", candidateProductIds: [redKurta.id] });
   });
 
@@ -284,7 +258,7 @@ describe("agent path", () => {
     repository.history = [
       { id: "h1", direction: "inbound", source: "customer", contentType: "text", text: "Salam bhai", mediaPath: null, occurredAt: "2026-09-28T15:50:00Z" },
       { id: "h2", direction: "outbound", source: "agent", contentType: "text", text: "Walaikum assalam! Kya dhoond rahe hain?", mediaPath: null, occurredAt: "2026-09-28T15:50:05Z" },
-      { id: "h3", direction: "outbound", source: "system", contentType: "text", text: "Customer wants to talk to a person", mediaPath: null, occurredAt: "2026-09-28T15:51:00Z" },
+      { id: "h3", direction: "outbound", source: "system", contentType: "text", text: "A customer needs you", mediaPath: null, occurredAt: "2026-09-28T15:51:00Z" },
     ];
     const fetchImpl = vi.fn<typeof fetch>(async () => gemini({ messages: ["Ji bilkul!"] }));
     await processInboundMessage(message("red kurta hai?"), deps(repository, { agent: agentDeps(fetchImpl) }));
@@ -292,7 +266,7 @@ describe("agent path", () => {
     const context = body.contents[0].parts[0].text as string;
     expect(context).toContain("Customer: Salam bhai");
     expect(context).toContain("You: Walaikum assalam!");
-    expect(context).not.toContain("Customer wants to talk to a person");
+    expect(context).not.toContain("A customer needs you");
     expect(context).toContain('WhatsApp name "Faizan"');
     expect(context).toMatch(/Matches:\n\[P1\] Ruby Kurta/);
     expect(body.systemInstruction.parts[0].text).toContain("Never type prices");
@@ -460,7 +434,7 @@ describe("review fixes (second pass)", () => {
     repository.extras = { duplicate: true };
     repository.replay = [
       { actionId: "a1", recipientChatId: "98100000000068@lid", type: "text", text: "Old bot reply" },
-      { actionId: "a2", recipientChatId: "923249469424@c.us", type: "text", text: "Customer wants to talk to a person" },
+      { actionId: "a2", recipientChatId: "923249469424@c.us", type: "text", text: "A customer needs you" },
     ];
     const response = await processInboundMessage(message("hello?"), deps(repository));
     expect(response.actions.map((action) => action.actionId)).toEqual(["a2"]);
@@ -479,163 +453,209 @@ describe("review fixes (second pass)", () => {
     const repository = new FakeRepository();
     const response = await processInboundMessage(message("ye kurta order karna hai"), deps(repository));
     const alert = response.actions.find((action) => action.recipientChatId === "923249469424@c.us");
-    expect(alert?.type === "text" ? alert.text : "").toContain("Reason: Wants to order");
+    expect(alert?.type === "text" ? alert.text : "").toContain("Reason: Wants to order (AI unavailable)");
     expect(texts(response.actions)[0]).toMatch(/team/i);
   });
 });
 
-// Orders: the model says what the customer wants, code checks it against the catalog and renders prices.
+// Orders: the bot settles the item and size; the team takes every order in the chat.
 const kurtaShown: StoredMessage[] = [{ id: "h1", direction: "outbound", source: "agent", contentType: "image", text: "*Ruby Kurta*", mediaPath: `products/${redKurta.id}/a.jpg`, occurredAt: "" }];
-const orderShop = { ...DEFAULT_SHOP_SETTINGS, deliveryFeePkr: 200 };
-const pricing = { deliveryFeePkr: 200, freeDeliveryFromPkr: null };
-const noOrder = { action: "none", items: [], name: "", phone: "", address: "", city: "", note: "" };
-const cartDraft: OrderDraft = { id: "order-1", number: 1024, lines: [{ productId: redKurta.id, size: "S", normalizedSize: "S", quantity: 1 }], details: EMPTY_DETAILS, summaryFingerprint: null };
-const completeDraft: OrderDraft = { ...cartDraft, details: { ...EMPTY_DETAILS, name: "Ali Khan", phone: "923001234567", address: "House 5, Street 2, Gulberg", city: "Lahore" } };
-const catalogMap = () => new Map([blueShirt, redKurta, greenKurta].map((item) => [item.id, item]));
+const support = "923249469424@c.us";
+const toCustomer = (actions: OutboundAction[]) => actions.filter((action) => action.recipientChatId !== support);
+const alertText = (actions: OutboundAction[]) => {
+  const alert = actions.find((action) => action.recipientChatId === support);
+  return alert?.type === "text" ? alert.text : "";
+};
+const overloaded = () => new Response(JSON.stringify({ error: { message: "overloaded" } }), { status: 503 });
 
-describe("orders", () => {
-  function orderSetup(draft: OrderDraft | null) {
+describe("orders go to the team", () => {
+  it("hands a buyer to the team with the item and size; the alert shows the product and its price", async () => {
     const repository = new FakeRepository();
     repository.history = kurtaShown;
-    repository.orders = { available: true, draft, recent: null };
-    return repository;
-  }
-
-  it("adds the item to the order and asks for details, telling the model it can take orders", async () => {
-    const repository = orderSetup(null);
     const bodies: string[] = [];
     const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
       bodies.push(String(init?.body));
-      return gemini({ messages: ["Zabardast! Order ke liye naam, number aur address bata dein."], order: { ...noOrder, action: "update", items: [{ product: "P1", size: "S", quantity: 1 }] } });
+      return gemini({ messages: ["Ji zaroor! Team aap se isi chat mein order confirm karegi."], handoff: { requested: true, reason: "Wants to order: Ruby Kurta, size S" } });
     });
-    const response = await processInboundMessage(message("S wala le lunga"), deps(repository, { shop: orderShop, agent: agentDeps(fetchImpl) }));
-    expect(bodies[0]).toContain("ORDERS (you take orders in this chat)");
-    expect(bodies[0]).toContain("No open order.");
-    expect(repository.savedDrafts).toHaveLength(1);
-    expect(repository.savedDrafts[0]?.draft.lines).toEqual([{ productId: redKurta.id, size: "S", normalizedSize: "S", quantity: 1 }]);
-    expect(repository.savedDrafts[0]?.options).toEqual({ deliveryFeePkr: 200, summaryFingerprint: null });
-    expect(texts(response.actions)).toEqual(["Zabardast! Order ke liye naam, number aur address bata dein."]);
-    expect(repository.runs[0]?.outcome).toBe("order_updated");
-  });
+    const response = await processInboundMessage(message("S wala le lunga", { phoneNumber: "923001234567", displayName: "Faizan" }), deps(repository, { agent: agentDeps(fetchImpl) }));
 
-  it("sends the priced summary right after the message pointing at it once the order is complete", async () => {
-    const repository = orderSetup(cartDraft);
-    const fetchImpl = vi.fn<typeof fetch>(async () =>
-      gemini({
-        messages: ["Shukriya Ali bhai! Ye raha aap ka order summary 👇", "Sab theek hai to confirm kar dein?"],
-        order: { ...noOrder, action: "update", name: "Ali Khan", phone: "0300 1234567", address: "House 5, Street 2, Gulberg", city: "Lahore" },
-      }),
+    const body = JSON.parse(bodies[0]!);
+    expect(body.systemInstruction.parts[0].text).toContain('reason "Wants to order: <item>, size <X>"');
+    expect(body.systemInstruction.parts[0].text).toContain("Never say an order is booked, placed or confirmed.");
+    expect(body.generationConfig.responseJsonSchema.required).toEqual(["language", "tool_calls", "messages", "show_products", "handoff", "customer"]);
+    expect(texts(toCustomer(response.actions))).toEqual(["Ji zaroor! Team aap se isi chat mein order confirm karegi."]);
+    expect(alertText(response.actions)).toBe(
+      [
+        "A customer needs you",
+        "Name: Faizan",
+        "WhatsApp: +923001234567 (https://wa.me/923001234567)",
+        "Reason: Wants to order: Ruby Kurta, size S",
+        `Product: Ruby Kurta (${redKurta.sku}), Rs 3,200`,
+        'Message: "S wala le lunga"',
+        "The bot keeps helping until you reply in that chat; once you reply it steps back. Resume it from the admin when done.",
+      ].join("\n"),
     );
-    const response = await processInboundMessage(message("Ali Khan, 0300 1234567, House 5 Street 2 Gulberg Lahore"), deps(repository, { shop: orderShop, agent: agentDeps(fetchImpl) }));
-    const replies = texts(response.actions);
-    expect(replies[0]).toBe("Shukriya Ali bhai! Ye raha aap ka order summary 👇");
-    expect(replies[1]).toContain("🧾 *Aap ka order — abhi place nahi hua*\n1. Ruby Kurta — S × 1 — Rs 3,200");
-    expect(replies[1]).toContain("Delivery: Rs 200\n*Total: Rs 3,400*");
-    expect(replies[1]).toContain("Phone: 0300 1234567");
-    expect(replies[2]).toBe("Sab theek hai to confirm kar dein?");
-    expect(repository.savedDrafts[0]?.options.summaryFingerprint).toBe(orderFingerprint(completeDraft, catalogMap(), pricing));
+    expect(repository.handoffs).toEqual([[redKurta.id]]);
+    expect(repository.pendingMarked).toBe(1);
+    expect(repository.runs[0]?.outcome).toBe("handoff");
   });
 
-  it("places a confirmed order, thanks the customer with the number and alerts the owner", async () => {
-    const shown = { ...completeDraft, summaryFingerprint: orderFingerprint(completeDraft, catalogMap(), pricing) };
-    const repository = orderSetup(shown);
-    const fetchImpl = vi.fn<typeof fetch>(async () => gemini({ messages: ["Bohat shukriya! 🙏"], order: { ...noOrder, action: "place" } }));
-    const response = await processInboundMessage(message("ji confirm"), deps(repository, { shop: orderShop, agent: agentDeps(fetchImpl), adminBaseUrl: "https://shop.example.com/" }));
-    expect(repository.placed).toEqual([{ orderId: "order-1", fingerprint: shown.summaryFingerprint }]);
-    const customer = response.actions.filter((action) => action.recipientChatId === "98100000000068@lid");
-    expect(texts(customer)).toEqual(["Bohat shukriya! 🙏", "✅ Order #1024 mil gaya! Team confirm karke dispatch ki details yahin bhej degi."]);
-    const alert = response.actions.find((action) => action.recipientChatId === "923249469424@c.us");
-    expect(alert?.type === "text" ? alert.text : "").toContain("🛒 New order #1024");
-    expect(alert?.type === "text" ? alert.text : "").toContain("Confirm or cancel: https://shop.example.com/admin/orders/order-1");
-    expect(repository.runs[0]?.outcome).toBe("order_placed");
+  it("names the product the reason is about, even when another card went out this turn", async () => {
+    const repository = new FakeRepository();
+    repository.history = kurtaShown;
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      const context = JSON.parse(String(init?.body)).contents[0].parts[0].text as string;
+      const green = context.match(/\[(P\d+)\] Emerald Lawn Kurta/)![1]!;
+      return gemini({ messages: ["Ji! Team aap se isi chat mein order confirm karegi. Ye green wala bhi dekhein 👇"], show_products: [green], handoff: { requested: true, reason: "Wants to order: Ruby Kurta, size S" } });
+    });
+    const response = await processInboundMessage(message("S wala le lunga, aur green kurta bhi dikhao"), deps(repository, { agent: agentDeps(fetchImpl) }));
+    // The green kurta (no photo) went out as a text card, named with its colour.
+    expect(texts(toCustomer(response.actions)).join("\n")).toContain("*Emerald Lawn Kurta (green)*");
+    // A turn that hands the customer to the team gets no suggestions.
+    expect(texts(toCustomer(response.actions)).join("\n")).not.toContain("pasand aa sakte");
+    expect(alertText(response.actions)).toContain(`Product: Ruby Kurta (${redKurta.sku}), Rs 3,200`);
+    expect(repository.handoffs[0]?.[0]).toBe(redKurta.id);
   });
 
-  it("replaces the reply with an apology when the database refuses the order", async () => {
-    const shown = { ...completeDraft, summaryFingerprint: orderFingerprint(completeDraft, catalogMap(), pricing) };
-    const repository = orderSetup(shown);
-    repository.placeError = new OrderError("out_of_stock", "out_of_stock: Ruby Kurta (S)");
-    const fetchImpl = vi.fn<typeof fetch>(async () => gemini({ messages: ["Bohat shukriya!"], order: { ...noOrder, action: "place" } }));
-    const response = await processInboundMessage(message("confirm"), deps(repository, { shop: orderShop, agent: agentDeps(fetchImpl) }));
-    expect(texts(response.actions)).toEqual(["Maazrat, order ki ek item abhi stock se khatam ho gayi, is liye order place nahi ho saka. Kuch milta julta dikhaun?"]);
-    expect(repository.runs[0]?.errorCode).toBe("order_out_of_stock");
+  it("without the AI, hands a buyer to the team and says the team will confirm the order in this chat", async () => {
+    const repository = new FakeRepository();
+    repository.history = kurtaShown;
+    const fetchImpl = vi.fn<typeof fetch>(async () => overloaded());
+    const response = await processInboundMessage(message("S wala le lunga"), deps(repository, { agent: agentDeps(fetchImpl) }));
+    expect(texts(toCustomer(response.actions))).toEqual(["Ji zaroor — maine team ko bata diya hai, wo jald isi chat mein aap se order confirm kar lenge."]);
+    expect(alertText(response.actions)).toContain("Reason: Wants to order (AI unavailable)");
+    // The product under discussion, from the chat.
+    expect(alertText(response.actions)).toContain(`Product: Ruby Kurta (${redKurta.sku}), Rs 3,200`);
+    expect(repository.handoffs).toHaveLength(1);
+    expect(repository.runs[0]).toMatchObject({ outcome: "handoff", errorCode: "agent_http_503" });
   });
 
-  it("sends the model back when it claims an order it didn't place", async () => {
-    const repository = orderSetup(null);
+  it("lists every piece an order may be about, never one picked for them", async () => {
+    const shown = (product: CatalogItem): StoredMessage => ({ id: product.id, direction: "outbound", source: "agent", contentType: "text", text: `*${product.name}*\nQeemat: Rs 1`, mediaPath: null, occurredAt: "" });
+    const order = async (text: string, fetchImpl?: typeof fetch) => {
+      const repository = new FakeRepository();
+      repository.history = [shown(greenKurta), shown(redKurta), shown(blueShirt)];
+      const response = await processInboundMessage(message(text), deps(repository, fetchImpl ? { agent: agentDeps(fetchImpl) } : {}));
+      return { alert: alertText(response.actions), ids: repository.handoffs[0] };
+    };
+    const green = `Emerald Lawn Kurta (${greenKurta.sku}), Rs 4,500`;
+    const red = `Ruby Kurta (${redKurta.sku}), Rs 3,200`;
+    const blue = `Oxford Shirt (${blueShirt.sku}), Rs 2,800`;
+    // Without the AI: the cards they answered, in the order they came.
+    const vague = await order("ye wali final kar dein");
+    expect(vague.alert).toContain(`They were just shown:\n1. ${green}\n2. ${red}\n3. ${blue}\nMessage: "ye wali final kar dein"`);
+    expect(vague.ids).toEqual([greenKurta.id, redKurta.id, blueShirt.id]);
+    // By place or price: that one.
+    for (const [text, piece] of [["pehli wali order kar dein", green], ["doosri wali final kar dein", red], ["last wali final kar dein", blue], ["2 number wali order kar dein", red], ["2,800 wali order kar dein", blue], ["دوسری والی آرڈر کر دیں", red]] as const) {
+      expect((await order(text)).alert, text).toContain(`\nProduct: ${piece}\n`);
+    }
+    expect((await order("pehli aur teesri wali order kar dein")).alert).toContain(`They were just shown:\n1. ${green}\n2. ${blue}\nMessage`);
+    expect((await order("pehli baar order kar raha hoon, ye final kar dein")).alert).toContain(`3. ${blue}`);
+    // Their words fit some of them, or one.
+    expect((await order("kurta final kar dein")).alert).toContain(`They were just shown:\n1. ${green}\n2. ${red}\nMessage`);
+    expect((await order("kurta aur shirt dono final kar dein")).alert).toContain(`3. ${blue}`);
+    expect((await order("ruby wala order kar dein")).alert).toContain(`\nProduct: ${red}\n`);
+    // One they name that wasn't on the cards, from the website or a list.
+    const elsewhere = new FakeRepository();
+    elsewhere.history = [shown(greenKurta), shown(blueShirt)];
+    expect(alertText((await processInboundMessage(message("ruby wala order kar dein"), deps(elsewhere))).actions)).toContain(`\nProduct: ${red}\n`);
+    // The model named two.
+    const both = await order("ruby kurta aur oxford shirt dono M mein bhej dein", async () => gemini({ messages: ["Ji, team confirm karegi."], handoff: { requested: true, reason: "Wants to order: Oxford Shirt, size M and Ruby Kurta, size M" } }));
+    expect(both.alert).toContain(`Products:\n1. ${blue}\n2. ${red} (size M is not in stock by our records)\n`);
+    expect(both.ids?.slice(0, 2)).toEqual([blueShirt.id, redKurta.id]);
+  });
+
+  it("without the AI, hands a question about a placed order to the team", async () => {
+    const repository = new FakeRepository();
+    const response = await processInboundMessage(message("mera order kahan hai?"), deps(repository));
+    expect(texts(toCustomer(response.actions))).toEqual(["Main orders khud nahi dekh sakta, is liye team ko bata diya hai — wo check karke jald isi chat mein batayenge."]);
+    expect(alertText(response.actions)).toContain("Reason: Asks about their order (AI unavailable)");
+    expect(repository.handoffs).toHaveLength(1);
+    expect(repository.pendingMarked).toBe(1);
+  });
+
+  it("lets the model repeat an order number the customer wrote while the team checks it", async () => {
+    const repository = new FakeRepository();
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      gemini({ messages: ["Order #1024 ke baare mein team check karke isi chat mein batayegi."], handoff: { requested: true, reason: "Asks about their order #1024" } }),
+    );
+    const response = await processInboundMessage(message("order #1024 kab aayega?"), deps(repository, { agent: agentDeps(fetchImpl) }));
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    expect(texts(toCustomer(response.actions))).toEqual(["Order #1024 ke baare mein team check karke isi chat mein batayegi."]);
+    expect(alertText(response.actions)).toContain("Reason: Asks about their order #1024");
+  });
+
+  it("sends the model back when it says an order went through, and uses the rewrite", async () => {
+    const repository = new FakeRepository();
+    repository.history = kurtaShown;
     const bodies: string[] = [];
     const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
       bodies.push(String(init?.body));
       return bodies.length === 1
-        ? gemini({ messages: ["Aap ka order confirm ho gaya ✅"], order: { ...noOrder, action: "update", items: [{ product: "P1", size: "S", quantity: 1 }] } })
-        : gemini({ messages: ["Ji zaroor! Order ke liye apna naam bata dein."], order: { ...noOrder, action: "update", items: [{ product: "P1", size: "S", quantity: 1 }] } });
+        ? gemini({ messages: ["Aap ka order confirm ho gaya ✅"], handoff: { requested: true, reason: "Wants to order: Ruby Kurta, size S" } })
+        : gemini({ messages: ["Ji zaroor! Team aap se isi chat mein order confirm karegi."], handoff: { requested: true, reason: "Wants to order: Ruby Kurta, size S" } });
     });
-    const response = await processInboundMessage(message("order kar do"), deps(repository, { shop: orderShop, agent: agentDeps(fetchImpl) }));
+    const response = await processInboundMessage(message("S wala order kar do"), deps(repository, { agent: agentDeps(fetchImpl) }));
     expect(bodies).toHaveLength(2);
-    expect(bodies[1]).toContain("says the order is placed or confirmed, but it isn't");
-    expect(texts(response.actions)).toEqual(["Ji zaroor! Order ke liye apna naam bata dein."]);
+    expect(bodies[1]).toContain("don't say an order is placed, booked or confirmed");
+    expect(texts(toCustomer(response.actions))).toEqual(["Ji zaroor! Team aap se isi chat mein order confirm karegi."]);
+    expect(alertText(response.actions)).toContain("Reason: Wants to order: Ruby Kurta, size S");
   });
 
-  it("doesn't place an order when the customer's message isn't a yes", async () => {
-    const shown = { ...completeDraft, summaryFingerprint: orderFingerprint(completeDraft, catalogMap(), pricing) };
-    const repository = orderSetup(shown);
-    const bodies: string[] = [];
-    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
-      bodies.push(String(init?.body));
-      return bodies.length === 1
-        ? gemini({ messages: ["Bohat shukriya!"], order: { ...noOrder, action: "place" } })
-        : gemini({ messages: ["Delivery 3-5 din mein hoti hai. Order confirm kar dein?"], order: { ...noOrder, action: "none" } });
-    });
-    await processInboundMessage(message("delivery kab tak hogi?"), deps(repository, { shop: orderShop, agent: agentDeps(fetchImpl) }));
-    expect(bodies[1]).toContain("isn't a clear yes to the summary");
-    expect(repository.placed).toEqual([]);
-  });
-
-  it("never sends more than 8 actions, keeping the order messages and alerts", async () => {
-    const shown = { ...completeDraft, summaryFingerprint: orderFingerprint(completeDraft, catalogMap(), pricing) };
-    const repository = orderSetup(shown);
-    const many = [blueShirt, redKurta, greenKurta].map((item) => ({ ...item, imagePaths: [`products/${item.id}/a.jpg`] }));
-    repository.catalog.splice(0, repository.catalog.length, ...many);
-    const fetchImpl = vi.fn<typeof fetch>(async () =>
-      gemini({
-        messages: ["Bohat shukriya! 🙏", "Aur ye bhi dekhein 👇", "Koi aur cheez?"],
-        show_products: ["P1", "P2", "P3"],
-        handoff: { requested: true, reason: "Wants a call about delivery" },
-        order: { ...noOrder, action: "place" },
-      }),
-    );
-    const response = await processInboundMessage(message("ji confirm, call me please"), deps(repository, { shop: orderShop, agent: agentDeps(fetchImpl) }));
-    expect(response.actions.length).toBeLessThanOrEqual(8);
-    const all = texts(response.actions).join("\n");
-    expect(all).toContain("✅ Order #1024 mil gaya!");
-    expect(all).toContain("🛒 New order #1024");
-    expect(all).toContain("Customer wants to talk to a person");
-  });
-
-  it("hands a cart in progress to the team when the AI is down", async () => {
-    const repository = orderSetup(completeDraft);
-    const response = await processInboundMessage(message("ji theek hai confirm"), deps(repository, { shop: orderShop }));
-    const alert = response.actions.find((action) => action.recipientChatId === "923249469424@c.us");
-    expect(alert?.type === "text" ? alert.text : "").toContain("Reason: Wants to order");
-    expect(texts(response.actions)[0]).toMatch(/team/i);
-    expect(repository.placed).toEqual([]);
-  });
-
-  it("keeps handing buyers to the team until the orders migration is applied", async () => {
+  it("never sends a reply saying an order went through, and the buyer still reaches the team", async () => {
     const repository = new FakeRepository();
     repository.history = kurtaShown;
-    const bodies: string[] = [];
-    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
-      bodies.push(String(init?.body));
-      return gemini({
-        messages: ["Ji, team aap se order confirm karegi."],
-        handoff: { requested: true, reason: "Wants to order: Ruby Kurta, size S" },
-        order: { ...noOrder, action: "update", items: [{ product: "P1", size: "S", quantity: 1 }] },
-      });
-    });
-    const response = await processInboundMessage(message("S wala le lunga"), deps(repository, { shop: orderShop, agent: agentDeps(fetchImpl) }));
-    expect(bodies[0]).toContain("You can't take orders, payments or addresses here");
-    expect(repository.savedDrafts).toEqual([]);
-    expect(response.actions.some((action) => action.recipientChatId === "923249469424@c.us")).toBe(true);
+    const fetchImpl = vi.fn<typeof fetch>(async () => gemini({ messages: ["Done! Aapka order confirm hai ✅"], handoff: { requested: true, reason: "Wants to order: Ruby Kurta, size S" } }));
+    const response = await processInboundMessage(message("ok S size"), deps(repository, { agent: agentDeps(fetchImpl) }));
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(repository.runs[0]?.errorCode).toBe("agent_fact_check");
+    const replies = texts(toCustomer(response.actions));
+    expect(replies.join("\n")).not.toMatch(/confirm hai/);
+    // The rules reply says the team is coming, since the model's handoff still goes out.
+    expect(replies[0]).toMatch(/team/i);
+    expect(alertText(response.actions)).toContain("Reason: Wants to order: Ruby Kurta, size S");
+    expect(alertText(response.actions)).toContain(`Product: Ruby Kurta (${redKurta.sku}), Rs 3,200`);
+  });
+
+  it("tells the model the delivery charge set in Shop info", async () => {
+    const repository = new FakeRepository();
+    const fetchImpl = vi.fn<typeof fetch>(async () => gemini({ messages: ["Ji!"] }));
+    const shop = { ...DEFAULT_SHOP_SETTINGS, deliveryFeePkr: 200, freeDeliveryFromPkr: 5000 };
+    await processInboundMessage(message("delivery charges kitne hain?"), deps(repository, { shop, agent: agentDeps(fetchImpl) }));
+    const context = JSON.parse(String(fetchImpl.mock.calls[0]![1]?.body)).contents[0].parts[0].text as string;
+    expect(context).toContain("Delivery charge: Rs 200, free from Rs 5,000");
+  });
+});
+
+describe("wantsToOrder", () => {
+  it.each(["ok ye final kar dein", "final krdo bhai", "ye wali pack kar dein", "leni hy ye", "book kar do", "order karna hai"])("hears a buyer in %j", (text) => {
+    expect(wantsToOrder(text)).toBe(true);
+  });
+  it.each(["final price kya hai?", "backpack hai?", "facebook pe dekha tha", "L size hai?"])("not in %j", (text) => {
+    expect(wantsToOrder(text)).toBe(false);
+  });
+});
+
+describe("withoutOrderWords", () => {
+  it.each([
+    ["L order kar dein", "L"], ["ye le lunga", "ye"], ["511 wali final krdo", "511 wali"], ["order karna hai red kurta", "red kurta"], ["leni hy ye", "ye"],
+    ["Le Printemps Polo order", "Le Printemps Polo"], ["pack of 3 socks", "pack of 3 socks"], ["backpack lena hai", "backpack"], ["final price?", "final price?"],
+  ])("%j → %j", (text, rest) => {
+    expect(withoutOrderWords(text).replace(/^hai\s+/, "")).toBe(rest);
+  });
+});
+
+describe("asksAboutOrder", () => {
+  it("knows a question about an order's status", () => {
+    for (const text of ["mera order kahan hai?", "Order status?", "where is my order", "track my parcel", "میرا آرڈر کہاں ہے", "order kab aayega", "parcel abhi tak nahi aaya", "maine order kiya tha, kab tak aayega?"]) {
+      expect(asksAboutOrder(text), text).toBe(true);
+    }
+  });
+
+  it("isn't fooled by wanting to order", () => {
+    for (const text of ["order karna hai", "L size order kar do", "delivery charges kitne hain?", "hi", "L size order karna hai, delivery kab tak hogi?", "I want to order this, when will it be delivered?"]) {
+      expect(asksAboutOrder(text), text).toBe(false);
+    }
   });
 });
 
@@ -648,8 +668,7 @@ describe("meaning-based search", () => {
     const embed = vi.fn<typeof fetch>(async () => embedding());
     const response = await processInboundMessage(message("pishwas dikhao"), deps(repository, { embeddings: { apiKey: ["e".repeat(30)], model: "embed", fetchImpl: embed } }));
     expect(embed).toHaveBeenCalledOnce();
-    expect(texts(response.actions)[0]).toBe("Shayad aap ye dhoond rahe hain 👇");
-    expect(texts(response.actions).join("\n")).toContain("*Emerald Lawn Kurta*");
+    expect(texts(response.actions)[0]).toMatch(/^Shayad aap ye dhoond rahe hain 👇\n\n\*Emerald Lawn Kurta \(green\)\*\n/);
     expect(repository.runs[0]?.diagnostics).toMatchObject({ semantic: { query: "pishwas dikhao", hits: ["Emerald Lawn Kurta 0.71"] } });
   });
 
@@ -711,9 +730,11 @@ describe("photo search", () => {
       { inline_data: { mime_type: "image/jpeg", data: "U0hPUA==" } },
     ]);
     expect(JSON.parse(bodies[0]!).systemInstruction.parts[0].text).toContain("Never say it's the same item unless it clearly looks the same");
-    expect(response.actions.map((action) => action.type)).toEqual(["text", "image"]);
-    expect(repository.runs[0]?.diagnostics).toMatchObject({ photo: { hits: ["Ruby Kurta 0.72"], compared: 1 } });
-    expect(repository.runs[0]?.promptVersion).toBe("agent-v7");
+    // The card, then a related piece.
+    expect(response.actions.map((action) => action.type)).toEqual(["text", "image", "text"]);
+    expect(texts(response.actions)[1]).toBe("Ye bhi pasand aa sakte hain:\n• Emerald Lawn Kurta (green) – Rs 4,500");
+    expect(repository.runs[0]?.diagnostics).toMatchObject({ photo: { hits: ["Ruby Kurta (red) 0.72"], compared: 1 } });
+    expect(repository.runs[0]?.promptVersion).toBe("agent-v17");
   });
 
   it("leaves the photo to the model alone when nothing looks like it", async () => {
@@ -755,7 +776,7 @@ describe("photo search", () => {
     expect(texts(response.actions)[0]).toBe("Kya ye wala hai? 👇");
     const cards = response.actions.filter((action) => action.type === "image");
     expect(cards).toHaveLength(1);
-    expect(cards[0]?.type === "image" ? cards[0].caption : "").toContain("*Ruby Kurta*");
+    expect(cards[0]?.type === "image" ? cards[0].caption : "").toContain("*Ruby Kurta (red)*");
   });
 
   it("without the AI, a merely similar photo gets the usual photo reply", async () => {
@@ -807,6 +828,14 @@ describe("late replies", () => {
     expect(bodies.every((body) => !body.includes("apology for the late reply"))).toBe(true);
   });
 
+  it("has the rules apologise too when their size is about several cards", async () => {
+    const repository = new FakeRepository();
+    const card = (product: CatalogItem, time: string): StoredMessage => ({ id: product.id, direction: "outbound", source: "agent", contentType: "text", text: `*${product.name}*\nQeemat: Rs 1`, mediaPath: null, occurredAt: `2026-09-28T13:5${time}:00Z` });
+    repository.history = [card(greenKurta, "8"), card(blueShirt, "9")];
+    const response = await processInboundMessage(lateMessage("M"), deps(repository, { siteUrl: "https://huzaifa.pk" }));
+    expect(texts(response.actions)[0]).toMatch(/^(?:Maazrat|Sorry)[^\n]*(?:apne size|in your size)[^\n]*:\n• \*Emerald Lawn Kurta/);
+  });
+
   it("has the rules apologise too when the AI is down", async () => {
     const response = await processInboundMessage(lateMessage("Salam"), deps(new FakeRepository()));
     expect(texts(response.actions)[0]).toMatch(/^Maazrat, jawab mein der ho gayi\. Walaikum assalam!/);
@@ -830,7 +859,8 @@ describe("repeated product cards (from a real chat)", () => {
       return gemini({ messages: ["Koi baat nahi! Ye green wala hi hai abhi 👇", "Kaunsa colour chahiye?"], show_products: ["P1"] });
     });
     const response = await processInboundMessage(message("nai chaiye ye wala"), deps(repository, { agent: agentDeps(agentFetch) }));
-    expect(JSON.parse(bodies[0]!).contents[0].parts[0].text).toContain("Emerald Lawn Kurta — kurta, green, lawn — Rs 4,500 — in stock: M [no photo] — card just sent");
+    // A card from before colours were added to captions ("*Emerald Lawn Kurta*") is still recognised.
+    expect(JSON.parse(bodies[0]!).contents[0].parts[0].text).toContain("Emerald Lawn Kurta (green) — kurta, green, lawn — Rs 4,500 — in stock: M [no photo] — card just sent");
     expect(texts(response.actions)).toEqual(["Koi baat nahi! Ye green wala hi hai abhi", "Kaunsa colour chahiye?"]);
   });
 
@@ -839,146 +869,784 @@ describe("repeated product cards (from a real chat)", () => {
     repository.history = sawEmerald;
     const agentFetch = vi.fn<typeof fetch>(async () => gemini({ messages: ["Ye rahi details 👇"], show_products: ["P1"] }));
     const response = await processInboundMessage(message("iski price dobara batao"), deps(repository, { agent: agentDeps(agentFetch) }));
-    expect(texts(response.actions)[1]).toContain("*Emerald Lawn Kurta*");
+    // A card sent again brings no suggestions.
+    expect(texts(response.actions)).toEqual(["Ye rahi details 👇\n\n*Emerald Lawn Kurta (green)*\nQeemat: Rs 4,500\nSizes: M"]);
   });
 });
 
-// "Mera order kahan hai?": placed orders (WhatsApp or website) the customer may hear about, and only those.
-describe("order status", () => {
-  const shipped: FoundOrder = {
-    number: 1639,
-    status: "shipped",
-    channel: "web",
-    placedAt: "2026-09-26T08:00:00Z",
-    items: [{ name: "Woven Wool Shawl", size: "Free", quantity: 1 }],
-    itemsTotalPkr: 4850,
-    deliveryFeePkr: 0,
-    payment: "cod",
-    trackingNumber: "TCS 7712345678",
-    cancelReason: null,
-    accessToken: "5d6adda3-5f39-441a-8c19-9d99ca9465f2",
-    match: "phone",
-  };
-  const support = "923249469424@c.us";
+// ---- The catalog website, product codes, colours of one design and suggestions.
 
-  it("sends the status card of an order on file right under the message pointing at it", async () => {
-    const repository = new FakeRepository();
-    repository.lookup = { available: true, orders: [shipped] };
-    repository.orders = { available: true, draft: null, recent: { id: "x", number: 1639, status: "shipped", placedAt: "2026-09-26T08:00:00Z" } };
-    const bodies: string[] = [];
-    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
-      bodies.push(String(init?.body));
-      return gemini({ messages: ["Ji, ye raha aap ka order #1639 👇", "Aur kuch madad chahiye?"], show_order: 1639 });
-    });
-    const response = await processInboundMessage(
-      message("mera order kahan hai?", { phoneNumber: "923001234567" }),
-      deps(repository, { agent: agentDeps(fetchImpl), adminBaseUrl: "https://shop.example.com/" }),
-    );
+const site = "https://huzaifa.pk";
+const trouser = (id: string, sku: string, color: string) =>
+  product({ id, sku, name: "Cambric Straight Trouser", category: "trouser", color, material: "cambric", pricePkr: 2450, imagePaths: [`products/${id}/a.jpg`] });
+const blackTrouser = trouser("55555555-5555-4555-8555-555555555555", "HZ602-BLA", "Black");
+const ivoryTrouser = trouser("66666666-6666-4666-8666-666666666666", "HZ602-IVO", "Ivory");
+const whiteTrouser = trouser("77777777-7777-4777-8777-777777777777", "HZ602-WHI", "White");
+const lawnKurta = product({
+  id: "88888888-8888-4888-8888-888888888888",
+  sku: "HZ101-MAR",
+  name: "Booti Lawn Kurta",
+  category: "kurta",
+  color: "Maroon",
+  material: "lawn",
+  pricePkr: 3450,
+  imagePaths: ["products/88888888-8888-4888-8888-888888888888/a.jpg"],
+});
+const abaya = product({ id: "99999999-9999-4999-8999-999999999999", name: "Black Abaya", category: "abaya", color: "black", imagePaths: ["products/99999999-9999-4999-8999-999999999999/a.jpg"] });
+const shopCatalog = [blackTrouser, ivoryTrouser, whiteTrouser, lawnKurta, blueShirt, redKurta, greenKurta];
+const captionsOf = (actions: OutboundAction[]) => actions.flatMap((action) => (action.type === "image" ? [action.caption ?? ""] : []));
+const contextOf = (body: string) => JSON.parse(body).contents[0].parts[0].text as string;
+const systemOf = (body: string) => JSON.parse(body).systemInstruction.parts[0].text as string;
+const chatButton = `Assalam o Alaikum, I have a question about Booti Lawn Kurta (Maroon), code HZ101-MAR. ${site}/product/hz101-mar`;
 
-    expect(repository.lookupQueries).toEqual([{ conversationId: "conversation-1", whatsappPhone: "923001234567", numbers: [], phones: [] }]);
-    const body = JSON.parse(bodies[0]!);
-    expect(body.systemInstruction.parts[0].text).toContain("ORDER STATUS (orders already placed, in this chat or on the website)");
-    expect(body.generationConfig.responseJsonSchema.required).toContain("show_order");
-    const context: string = body.contents[0].parts[0].text;
-    expect(context).toContain("ORDERS ON FILE (already placed; checked by the system for this customer — the only orders you may discuss)\n- #1639 · website order · placed 26 Sep · shipped (tracking number on file) · Woven Wool Shawl (Free) ×1");
-    // Listed once: ORDERS ON FILE replaces the ORDER section's "last order" line.
-    expect(context).not.toContain("Their last order");
-
-    const replies = texts(response.actions);
-    expect(replies).toHaveLength(3);
-    expect(replies[0]).toBe("Ji, ye raha aap ka order #1639 👇");
-    expect(replies[1]).toBe(
+describe("the website's chat button and product codes", () => {
+  it("without the AI, shows exactly the coded product, its page, related pieces and the category", async () => {
+    const repository = new FakeRepository(shopCatalog);
+    const remember = vi.spyOn(repository, "rememberProduct");
+    const response = await processInboundMessage(message(chatButton), deps(repository, { siteUrl: `${site}/` }));
+    expect(response.actions.map((action) => action.type)).toEqual(["text", "image", "text", "text"]);
+    expect(captionsOf(response.actions)).toEqual([`*Booti Lawn Kurta (Maroon)*\nPrice: Rs 3,450\nSizes: M\nPick your size and order: ${site}/product/hz101-mar`]);
+    expect(texts(response.actions)).toEqual([
+      "Here it is 👇",
       [
-        "📦 Order #1639 · 26 Sep",
-        "Status: Courier ke paas hai, raaste mein 🚚",
-        "Tracking: TCS 7712345678",
-        "• Woven Wool Shawl (Free) × 1",
-        "Total: Rs 4,850, cash on delivery",
-        "Poori tafseel: https://shop.example.com/order/5d6adda3-5f39-441a-8c19-9d99ca9465f2",
+        "You may also like:",
+        `• Emerald Lawn Kurta (green) – Rs 4,500 – ${site}/product/${greenKurta.id}`,
+        `• Ruby Kurta (red) – Rs 3,200 – ${site}/product/${redKurta.id}`,
+        `Browse the Kurta collection: ${site}/?category=kurta`,
       ].join("\n"),
-    );
-    expect(replies[2]).toBe("Aur kuch madad chahiye?");
-    expect(response.actions.some((action) => action.recipientChatId === support)).toBe(false);
-    expect(repository.runs[0]?.outcome).toBe("order_status");
-    expect(repository.runs[0]?.diagnostics).toMatchObject({ orders: { found: [1639], shown: 1639 } });
+      "Which size do you need?",
+    ]);
+    expect(repository.runs[0]?.diagnostics).toMatchObject({ codes: ["HZ101-MAR"], suggested: ["Emerald Lawn Kurta (green)", "Ruby Kurta (red)"] });
+    // The coded product is now the one under discussion ("M hai?" next is about it).
+    expect(remember).toHaveBeenCalledWith("conversation-1", lawnKurta.id);
   });
 
-  it("never shows an order that isn't on file, and asks for the number and phone instead", async () => {
-    const repository = new FakeRepository();
-    repository.lookup = { available: true, orders: [] };
+  it("gives the model the coded product first, with the rule never to swap it", async () => {
+    const repository = new FakeRepository(shopCatalog);
     const bodies: string[] = [];
-    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+    const agentFetch = vi.fn<typeof fetch>(async (_url, init) => {
       bodies.push(String(init?.body));
-      return bodies.length === 1
-        ? gemini({ messages: ["Ye raha aap ka order 👇"], show_order: 1638 })
-        : gemini({ messages: ["Order #1638 ke liye woh phone number bata dein jis se order kiya tha?"], show_order: 0 });
+      return gemini({ messages: ["Ji, ye raha 👇"], show_products: ["P1"] });
     });
-    const response = await processInboundMessage(message("order #1638 ka status?"), deps(repository, { agent: agentDeps(fetchImpl) }));
-
-    expect(repository.lookupQueries[0]).toMatchObject({ numbers: [1638], phones: [] });
-    const context: string = JSON.parse(bodies[0]!).contents[0].parts[0].text;
-    expect(context).toContain("None for this chat or their WhatsApp number.");
-    expect(context).toContain("They mentioned order #1638: no order matches");
-    expect(bodies).toHaveLength(2);
-    expect(bodies[1]).toContain("show_order 1638 isn't in ORDERS ON FILE");
-    // Repeating the number they wrote is fine; it says nothing about whether that order exists.
-    expect(texts(response.actions)).toEqual(["Order #1638 ke liye woh phone number bata dein jis se order kiya tha?"]);
-    expect(repository.runs[0]?.diagnostics).toMatchObject({ orders: { found: [] } });
+    await processInboundMessage(message(chatButton), deps(repository, { agent: agentDeps(agentFetch), siteUrl: site }));
+    expect(contextOf(bodies[0]!)).toContain(
+      "Named by code in the new message (they mean exactly these pieces):\n[P1] Booti Lawn Kurta (Maroon) — kurta, Maroon, lawn — Rs 3,450 — in stock: M",
+    );
+    expect(systemOf(bodies[0]!)).toContain("never swap in a different product");
+    expect(systemOf(bodies[0]!)).toContain("write {{catalog}}");
+    expect(repository.runs[0]?.promptVersion).toBe("agent-v17");
   });
 
-  it("looks orders up with the order number and phone the customer wrote earlier in the chat", async () => {
+  it("treats an unknown code like any other words", async () => {
+    const repository = new FakeRepository(shopCatalog);
+    const response = await processInboundMessage(message("code HZ999-XYZ wala kurta hai?"), deps(repository));
+    expect(repository.runs[0]?.diagnostics).not.toHaveProperty("codes");
+    expect(texts(response.actions)[0]).toBe("Ji, ye dekhein 👇");
+  });
+
+  // A till's item number for a code (4500) is also a price a customer may write.
+  const silk = product({ id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", sku: "4500", name: "Silk Kurta", category: "kurta", color: "gold", material: "silk", pricePkr: 9900 });
+
+  it.each(["under 4500 kuch hai?", "4500 mein koi kurta mil jayega?", "mera budget 4500 hai"])("doesn't take a budget for an item number: %s", async (text) => {
+    const repository = new FakeRepository([...shopCatalog, silk]);
+    const response = await processInboundMessage(message(text), deps(repository));
+    expect(repository.runs[0]?.diagnostics).not.toHaveProperty("codes");
+    expect(texts(response.actions)[0]).not.toMatch(/^(Here it is|Ji, ye raha)/);
+  });
+
+  it("reads an item number sent on its own, or after code", async () => {
+    for (const text of ["4500", "code 4500 hai?"]) {
+      const repository = new FakeRepository([...shopCatalog, silk]);
+      await processInboundMessage(message(text), deps(repository));
+      expect(repository.runs[0]?.diagnostics, text).toMatchObject({ codes: ["4500"] });
+    }
+  });
+
+  // The customer got the kurta's card, opened its page, and pressed the chat button there.
+  const sawKurta: StoredMessage[] = [
+    { id: "k1", direction: "inbound", source: "customer", contentType: "text", text: "maroon kurta?", mediaPath: null, occurredAt: "2026-09-28T15:58:00Z" },
+    { id: "k2", direction: "outbound", source: "agent", contentType: "text", text: "Ji, ye dekhein 👇", mediaPath: null, occurredAt: "2026-09-28T15:58:10Z" },
+    {
+      id: "k3",
+      direction: "outbound",
+      source: "agent",
+      contentType: "image",
+      text: `*Booti Lawn Kurta (Maroon)*\nQeemat: Rs 3,450\nSizes: M\n${site}/product/hz101-mar`,
+      mediaPath: lawnKurta.imagePaths[0]!,
+      occurredAt: "2026-09-28T15:58:11Z",
+    },
+  ];
+  const kurtaCaption = `*Booti Lawn Kurta (Maroon)*\nPrice: Rs 3,450\nSizes: M\nPick your size and order: ${site}/product/hz101-mar`;
+
+  it("sends the coded product's card even when it just went out", async () => {
+    const repository = new FakeRepository(shopCatalog);
+    repository.history = sawKurta;
+    const response = await processInboundMessage(message(chatButton), deps(repository, { siteUrl: site }));
+    expect(texts(response.actions)).toEqual(["Here it is 👇", "Which size do you need?"]);
+    expect(captionsOf(response.actions)).toEqual([kurtaCaption]);
+    // The model shows it, as the prompt says.
+    const ai = new FakeRepository(shopCatalog);
+    ai.history = sawKurta;
+    const agentFetch = vi.fn<typeof fetch>(async () => gemini({ language: "en", messages: ["Here it is 👇", "Which size do you need?"], show_products: ["P1"] }));
+    const answered = await processInboundMessage(message(chatButton), deps(ai, { agent: agentDeps(agentFetch), siteUrl: site }));
+    expect(texts(answered.actions)).toEqual(["Here it is 👇", "Which size do you need?"]);
+    expect(captionsOf(answered.actions)).toEqual([kurtaCaption]);
+  });
+
+  it("cards each colour of a design the customer names by its code", async () => {
+    const repository = new FakeRepository(shopCatalog);
+    const response = await processInboundMessage(message("HZ602-BLA aur HZ602-IVO dono dikhao"), deps(repository));
+    expect(captionsOf(response.actions)).toEqual([
+      "*Cambric Straight Trouser (Black)*\nQeemat: Rs 2,450\nSizes: M\nAur colours: White",
+      "*Cambric Straight Trouser (Ivory)*\nQeemat: Rs 2,450\nSizes: M",
+    ]);
+  });
+
+  it("tells the model about the website only when its address is known", async () => {
+    const bodies: string[] = [];
+    const agentFetch = vi.fn<typeof fetch>(async (_url, init) => {
+      bodies.push(String(init?.body));
+      return gemini({ messages: ["Ji!"] });
+    });
+    await processInboundMessage(message("salam"), deps(new FakeRepository(), { agent: agentDeps(agentFetch) }));
+    expect(systemOf(bodies[0]!)).not.toMatch(/\{\{(?:catalog|order)/);
+    expect(systemOf(bodies[0]!)).toContain("- Never type links or web addresses.");
+  });
+});
+
+describe("links in replies", () => {
+  it("turns {{catalog}} tags into the website's links, and leaves them out without the address", async () => {
+    const reply = () => gemini({ messages: ["Ji zaroor! Kurtas yahan dekhein: {{catalog:kurtas}}", "Ya poora catalog: {{catalog}}"] });
+    const withSite = await processInboundMessage(message("website ka link bhej do"), deps(new FakeRepository(), { agent: agentDeps(vi.fn<typeof fetch>(async () => reply())), siteUrl: site }));
+    expect(texts(withSite.actions)).toEqual([`Ji zaroor! Kurtas yahan dekhein: ${site}/?category=kurta`, `Ya poora catalog: ${site}/`]);
+    const without = await processInboundMessage(message("website ka link bhej do"), deps(new FakeRepository(), { agent: agentDeps(vi.fn<typeof fetch>(async () => reply())) }));
+    expect(texts(without.actions)).toEqual(["Ji zaroor!"]);
+  });
+
+  it("sends the model back when it types a link, and uses the rewrite with a tag", async () => {
+    const bodies: string[] = [];
+    const agentFetch = vi.fn<typeof fetch>(async (_url, init) => {
+      bodies.push(String(init?.body));
+      return bodies.length === 1 ? gemini({ messages: ["Hamari website: https://huzaifa-collection.pk"] }) : gemini({ messages: ["Hamari website: {{catalog}}"] });
+    });
+    const response = await processInboundMessage(message("website ka link?"), deps(new FakeRepository(), { agent: agentDeps(agentFetch), siteUrl: site }));
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toContain("{{catalog}} for the website");
+    expect(texts(response.actions)).toEqual([`Hamari website: ${site}/`]);
+  });
+
+  it("without the AI, answers a request for the website with the catalog link", async () => {
+    const response = await processInboundMessage(message("website ka link bhej do"), deps(new FakeRepository(), { siteUrl: site }));
+    expect(texts(response.actions)).toEqual([`Ye hamara catalog hai: ${site}/`, "Jo pasand aaye bata dein, main yahin bhi dikha deta hoon."]);
+  });
+});
+
+describe("leading a customer to the order page", () => {
+  // The kurta's card went out a while ago, without the way to order; now they settle their size.
+  const sawKurta: StoredMessage[] = [
+    { id: "s1", direction: "inbound", source: "customer", contentType: "text", text: "maroon kurta hai?", mediaPath: null, occurredAt: "2026-09-28T15:58:00Z" },
+    { id: "s2", direction: "outbound", source: "agent", contentType: "image", text: "*Booti Lawn Kurta (Maroon)*\nQeemat: Rs 3,450\nSizes: M", mediaPath: lawnKurta.imagePaths[0]!, occurredAt: "2026-09-28T15:58:11Z" },
+  ];
+  const saw = (...more: StoredMessage[]) => {
+    const repository = new FakeRepository(shopCatalog);
+    repository.history = [...sawKurta, ...more];
+    repository.extras = { conversation: { id: "conversation-1", state: "bot_active", activeProductId: lawnKurta.id, summary: null } };
+    return repository;
+  };
+  const page = `${site}/product/hz101-mar?size=M`;
+  const ai = (payload: Record<string, unknown>) => agentDeps(vi.fn<typeof fetch>(async () => gemini(payload)));
+
+  it("adds the page with their size when the model answers about it without a link", async () => {
+    const response = await processInboundMessage(message("M size hai?"), deps(saw(), { agent: ai({ messages: ["Ji, {{size:P1:M}}."] }), siteUrl: site }));
+    expect(texts(response.actions)).toEqual([expect.stringMatching(/M/), `M size order karein: ${page}`]);
+  });
+
+  it("doesn't add it twice, without a website, when the size is sold out, or on the way to the team", async () => {
+    const linked = await processInboundMessage(message("M size hai?"), deps(saw(), { agent: ai({ messages: ["Ji hai! Yahan se order kar dein: {{order:P1:M}}"] }), siteUrl: site }));
+    expect(texts(linked.actions)).toEqual([`Ji hai! Yahan se order kar dein: ${page}`]);
+    const justSent: StoredMessage = { id: "s3", direction: "outbound", source: "agent", contentType: "text", text: `M size order karein: ${page}`, mediaPath: null, occurredAt: "2026-09-28T15:58:12Z" };
+    const again = await processInboundMessage(message("M size pakka hai?"), deps(saw(justSent), { agent: ai({ messages: ["Ji, {{size:P1:M}}."] }), siteUrl: site }));
+    expect(texts(again.actions)).toHaveLength(1);
+    expect(texts((await processInboundMessage(message("M size hai?"), deps(saw(), { agent: ai({ messages: ["Ji, {{size:P1:M}}."] }) }))).actions)).toHaveLength(1);
+    const gone = await processInboundMessage(message("XL size hai?"), deps(saw(), { agent: ai({ messages: ["{{size:P1:XL}}."] }), siteUrl: site }));
+    expect(texts(gone.actions).join(" ")).not.toContain("http");
+    const buyer = saw();
+    const handed = await processInboundMessage(message("M size order karna hai"), deps(buyer, { agent: ai({ messages: ["Ji zaroor, team isi chat mein confirm karegi."], handoff: { requested: true, reason: "Wants to order: Booti Lawn Kurta (Maroon), size M" } }), siteUrl: site }));
+    expect(texts(handed.actions).filter((text) => text.includes("http"))).toEqual([]);
+    expect(buyer.handoffs).toHaveLength(1);
+  });
+
+  it("doesn't send a buyer to the website once the team has their order with its size", async () => {
+    const say = async (messages: string[], reason: string) => {
+      const repository = saw();
+      const response = await processInboundMessage(message("ok ye lena hai"), deps(repository, { agent: ai({ messages, handoff: { requested: true, reason } }), siteUrl: site }));
+      expect(repository.handoffs).toHaveLength(1);
+      return texts(response.actions.filter((action) => action.recipientChatId !== "923249469424@c.us"));
+    };
+    const sized = "Wants to order: Booti Lawn Kurta (Maroon), size M";
+    expect(await say(["Ji bilkul, iska order yahan se confirm kar dein: {{order:P1:M}}"], sized)).toEqual(["Ji zaroor — maine team ko bata diya hai, wo jald isi chat mein aap se order confirm kar lenge."]);
+    expect(await say(["Zabardast! Team isi chat mein aap se order confirm karegi. Ya yahan se: {{order:P1:M}}"], sized)).toEqual(["Zabardast! Team isi chat mein aap se order confirm karegi."]);
+    // The size is still open: they can pick it there.
+    expect(await say(["Size yahan chun lein: {{order:P1}}"], "Wants to order: Booti Lawn Kurta (Maroon)")).toEqual([`Size yahan chun lein: ${site}/product/hz101-mar`]);
+  });
+
+  it("leaves it out when the model asks which piece they mean", async () => {
+    const response = await processInboundMessage(message("M size chahiye"), deps(saw(), { agent: ai({ messages: ["Kaunsa colour chahiye?"] }), siteUrl: site }));
+    expect(texts(response.actions)).toEqual(["Kaunsa colour chahiye?"]);
+  });
+
+  it("without the AI, answers the size and gives the page", async () => {
+    const response = await processInboundMessage(message("M size hai?"), deps(saw(), { siteUrl: site }));
+    expect(texts(response.actions).at(-1)).toBe(`Yahan se order kar dein: ${page}`);
+    // Without a website it asks as before.
+    expect(texts((await processInboundMessage(message("M size hai?"), deps(saw()))).actions).join(" ")).not.toMatch(/http|order kar dein:/);
+  });
+
+  it("without the AI, explains how to order: a tap on the website, not a sale for the team yet", async () => {
+    const repository = saw();
+    const about = await processInboundMessage(message("order kaise karna hai?"), deps(repository, { siteUrl: site }));
+    expect(texts(about.actions)).toEqual([`Bohat aasan hai: yahan apna size chun kar order ka button dabayein, order isi chat mein aa jayega: ${site}/product/hz101-mar`]);
+    expect(repository.handoffs).toHaveLength(0);
+    const general = await processInboundMessage(message("how do I order?"), deps(new FakeRepository(shopCatalog), { siteUrl: site }));
+    expect(texts(general.actions)).toEqual([`Easy: open the piece you like, pick your size and tap the order button, it comes straight to this chat: ${site}/`]);
+    // An order they placed already, or a shop without a website: the team.
+    for (const [text, extra] of [["order cancel kaise karna hai?", { siteUrl: site }], ["order kaise karna hai?", {}]] as const) {
+      const toTeam = saw();
+      await processInboundMessage(message(text), deps(toTeam, extra));
+      expect(toTeam.handoffs, text).toHaveLength(1);
+    }
+  });
+});
+
+describe("colours of one design (the owner's live test)", () => {
+  it("without the AI, sends one card per design naming the other colours", async () => {
+    const repository = new FakeRepository(shopCatalog);
+    const response = await processInboundMessage(message("trouser dikhao"), deps(repository));
+    const captions = captionsOf(response.actions);
+    expect(captions).toHaveLength(1);
+    expect(captions[0]).toMatch(/^\*Cambric Straight Trouser \((Black|Ivory|White)\)\*\nQeemat: Rs 2,450\nSizes: M\nAur colours: \w+, \w+$/);
+  });
+
+  it("shows the model one line per design, with its other colours", async () => {
+    const repository = new FakeRepository(shopCatalog);
+    const bodies: string[] = [];
+    const agentFetch = vi.fn<typeof fetch>(async (_url, init) => {
+      bodies.push(String(init?.body));
+      return gemini({ messages: ["Ji!"] });
+    });
+    await processInboundMessage(message("trouser hai?"), deps(repository, { agent: agentDeps(agentFetch) }));
+    const matches = contextOf(bodies[0]!).split("Matches:\n")[1]!.split("\n\n")[0]!;
+    expect(matches.match(/Cambric Straight Trouser/g)).toHaveLength(1);
+    expect(matches).toMatch(/Cambric Straight Trouser \(Black\) — trouser, Black, cambric — Rs 2,450 — in stock: M — also in Ivory, White/);
+  });
+
+  it("never takes different designs that share a plain name for colours of one", async () => {
+    const suit = (n: number, sku: string, color: string) => {
+      const id = `cccccccc-cccc-4ccc-8ccc-${String(n).padStart(12, "0")}`;
+      return product({ id, sku, name: "Embroidered Lawn Suit", category: "lawn suit", color, imagePaths: [`products/${id}/a.jpg`] });
+    };
+    const suits = [suit(1, "2001", "Pink"), suit(2, "2003", "Blue"), suit(3, "2007", "Green")];
+    const response = await processInboundMessage(message("lawn suit dikhao"), deps(new FakeRepository(suits)));
+    expect(captionsOf(response.actions)).toHaveLength(3);
+    expect(captionsOf(response.actions).join("\n")).not.toContain("Aur colours");
+  });
+});
+
+describe('seeing the cards again ("Yehi dekha do then")', () => {
+  // The live chat: no jeans, three trouser cards, then "show me these then".
+  const sawTrousers: StoredMessage[] = [
+    { id: "h1", direction: "inbound", source: "customer", contentType: "text", text: "jeans hai?", mediaPath: null, occurredAt: "2026-09-28T15:58:00Z" },
+    { id: "h2", direction: "outbound", source: "agent", contentType: "text", text: "Jeans abhi nahi hain, ye dekhein 👇", mediaPath: null, occurredAt: "2026-09-28T15:58:10Z" },
+    ...[blackTrouser, ivoryTrouser, whiteTrouser].map(
+      (shown, index): StoredMessage => ({
+        id: `h${3 + index}`,
+        direction: "outbound",
+        source: "agent",
+        contentType: "image",
+        text: "*Cambric Straight Trouser*\nQeemat: Rs 2,450\nSizes: M",
+        mediaPath: shown.imagePaths[0]!,
+        occurredAt: `2026-09-28T15:58:1${1 + index}Z`,
+      }),
+    ),
+  ];
+
+  it("asks the model to send the cards again, and sends one card per design even if it lists every colour", async () => {
+    const repository = new FakeRepository(shopCatalog);
+    repository.history = sawTrousers;
+    const bodies: string[] = [];
+    const agentFetch = vi.fn<typeof fetch>(async (_url, init) => {
+      bodies.push(String(init?.body));
+      return gemini({ messages: ["Ji, ye dekhein 👇"], show_products: ["P1", "P2", "P3"] });
+    });
+    const response = await processInboundMessage(message("Yehi dekha do then"), deps(repository, { agent: agentDeps(agentFetch) }));
+    expect(contextOf(bodies[0]!)).toContain("SYSTEM NOTE: The customer asks to see the items you just showed again: send their cards again in show_products");
+    const captions = captionsOf(response.actions);
+    expect(captions).toHaveLength(1);
+    expect(captions[0]).toMatch(/^\*Cambric Straight Trouser \((Black|Ivory|White)\)\*\n[\s\S]*\nAur colours: \w+, \w+$/);
+    // Cards sent again bring no suggestions.
+    expect(texts(response.actions)).toEqual(["Ji, ye dekhein 👇"]);
+    expect(repository.runs[0]?.diagnostics).toMatchObject({ seeAgain: true });
+  });
+
+  it("never answers that they were sent above: a reply pointing up is rewritten, then replaced by the cards", async () => {
+    const repository = new FakeRepository(shopCatalog);
+    repository.history = sawTrousers;
+    const bodies: string[] = [];
+    const agentFetch = vi.fn<typeof fetch>(async (_url, init) => {
+      bodies.push(String(init?.body));
+      return gemini({ messages: ["Yeh upar bhej diye hain bhai 👇"] });
+    });
+    const response = await processInboundMessage(message("Yehi dekha do then"), deps(repository, { agent: agentDeps(agentFetch) }));
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toContain("said the items are above or already sent");
+    expect(texts(response.actions).join("\n")).not.toMatch(/upar|bhej diye/i);
+    expect(texts(response.actions)).toEqual(["Ji zaroor, ye dobara dekhein 👇", "Koi pasand aye to bata dein."]);
+    expect(captionsOf(response.actions)).toHaveLength(1);
+    expect(repository.runs[0]?.errorCode).toBe("agent_fact_check");
+  });
+
+  it("without the AI, sends the cards again", async () => {
+    const repository = new FakeRepository(shopCatalog);
+    repository.history = sawTrousers;
+    const response = await processInboundMessage(message("Yehi dekha do then"), deps(repository));
+    expect(response.actions.map((action) => action.type)).toEqual(["text", "image", "text"]);
+    expect(texts(response.actions)).toEqual(["Ji zaroor, ye dobara dekhein 👇", "Koi pasand aye to bata dein."]);
+    // The first colour sent, naming the others.
+    expect(captionsOf(response.actions)).toEqual(["*Cambric Straight Trouser (Black)*\nQeemat: Rs 2,450\nSizes: M\nAur colours: Ivory, White"]);
+  });
+
+  it("isn't fooled when they ask for something else", async () => {
+    const repository = new FakeRepository(shopCatalog);
+    repository.history = sawTrousers;
+    const response = await processInboundMessage(message("ye nahi, kuch aur dikhao"), deps(repository));
+    expect(repository.runs[0]?.diagnostics).not.toHaveProperty("seeAgain");
+    expect(texts(response.actions)[0]).not.toBe("Ji zaroor, ye dobara dekhein 👇");
+  });
+
+  // The review's cases: more pieces, or the website, right after the cards.
+  it.each(["show me more", "send more pics", "send me the website link"])("doesn't send the same cards again for %j", async (text) => {
+    const repository = new FakeRepository(shopCatalog);
+    repository.history = sawTrousers;
+    const response = await processInboundMessage(message(text), deps(repository, { siteUrl: site }));
+    expect(repository.runs[0]?.diagnostics).not.toHaveProperty("seeAgain");
+    expect(texts(response.actions).join("\n")).not.toMatch(/here they are again|dobara dekhein/i);
+    expect(captionsOf(response.actions).join("\n")).not.toContain("Cambric Straight Trouser");
+    // Nor tells the model to, and holds back a card just sent if the model shows it anyway.
+    const ai = new FakeRepository(shopCatalog);
+    ai.history = sawTrousers;
+    const bodies: string[] = [];
+    const aiResponse = await processInboundMessage(
+      message(text),
+      deps(ai, {
+        siteUrl: site,
+        agent: agentDeps(
+          vi.fn<typeof fetch>(async (_url, init) => {
+            bodies.push(String(init?.body));
+            return gemini({ messages: ["Ji, ye dekhein 👇", "Koi khaas style chahiye?"], show_products: ["P1"] });
+          }),
+        ),
+      }),
+    );
+    expect(contextOf(bodies[0]!)).not.toContain("see the items you just showed again");
+    expect(contextOf(bodies[0]!)).toMatch(/\[P1\] Cambric Straight Trouser \(\w+\) .* — card just sent/);
+    expect(captionsOf(aiResponse.actions)).toEqual([]);
+    expect(texts(aiResponse.actions)).toEqual(["Koi khaas style chahiye?"]);
+  });
+
+  it("without the AI, answers a request for the website right after cards with the link", async () => {
+    const repository = new FakeRepository(shopCatalog);
+    repository.history = sawTrousers;
+    const response = await processInboundMessage(message("send me the website link"), deps(repository, { siteUrl: site }));
+    expect(texts(response.actions)[0]).toBe(`Here's our catalog: ${site}/`);
+  });
+
+  // The last reply: Ruby's card, then a list suggesting two more pieces by name and link.
+  const sawSuggestions: StoredMessage[] = [
+    { id: "s1", direction: "inbound", source: "customer", contentType: "text", text: "red kurta?", mediaPath: null, occurredAt: "2026-09-28T15:58:00Z" },
+    { id: "s2", direction: "outbound", source: "agent", contentType: "text", text: "Ji, ye dekhein 👇", mediaPath: null, occurredAt: "2026-09-28T15:58:10Z" },
+    {
+      id: "s3",
+      direction: "outbound",
+      source: "agent",
+      contentType: "image",
+      text: "*Ruby Kurta (red)*\nQeemat: Rs 3,200\nSizes: S",
+      mediaPath: redKurta.imagePaths[0]!,
+      occurredAt: "2026-09-28T15:58:11Z",
+    },
+    {
+      id: "s4",
+      direction: "outbound",
+      source: "agent",
+      contentType: "text",
+      text: `Ye bhi pasand aa sakte hain:\n• Emerald Lawn Kurta (green) – Rs 4,500 – ${site}/product/${greenKurta.id}\n• Oxford Shirt (blue) – Rs 2,800 – ${site}/product/${blueShirt.id}`,
+      mediaPath: null,
+      occurredAt: "2026-09-28T15:58:12Z",
+    },
+  ];
+
+  const pictured = (product: CatalogItem) => ({ ...product, imagePaths: [`products/${product.id}/a.jpg`] });
+
+  it("right after a suggestion list, sends the pieces it named when asked for their photos", async () => {
+    const repository = new FakeRepository([pictured(blueShirt), redKurta, pictured(greenKurta)]);
+    repository.history = sawSuggestions;
+    const response = await processInboundMessage(message("inki pics bhejo"), deps(repository));
+    expect(texts(response.actions)[0]).toBe("Ji, ye dekhein 👇");
+    expect(repository.runs[0]?.candidateProductIds).toEqual([greenKurta.id, blueShirt.id]);
+    // Without a photo there's nothing to send yet: the team does.
+    const none = new FakeRepository();
+    none.history = sawSuggestions;
+    const asked = await processInboundMessage(message("inki pics bhejo"), deps(none));
+    expect(texts(asked.actions)[0]).toBe("Photo abhi mere paas nahi hai, maine team ko bata diya hai. Wo jald isi chat mein bhej denge.");
+    expect(texts(asked.actions).at(-1)).toMatch(/Asks about a photo[^]*Emerald Lawn Kurta[^]*Oxford Shirt/);
+    // "Again" means the card itself.
+    const again = new FakeRepository();
+    again.history = sawSuggestions;
+    const resent = await processInboundMessage(message("inko dobara bhejo"), deps(again));
+    expect(texts(resent.actions)[0]).toBe("Ji zaroor, ye dobara dekhein 👇");
+    expect(again.runs[0]?.candidateProductIds).toEqual([redKurta.id]);
+  });
+
+  it("right after a suggestion list, tells the model which pieces they want to see", async () => {
+    const repository = new FakeRepository([pictured(blueShirt), redKurta, pictured(greenKurta)]);
+    repository.history = sawSuggestions;
+    const bodies: string[] = [];
+    const agentFetch = vi.fn<typeof fetch>(async (_url, init) => {
+      bodies.push(String(init?.body));
+      return gemini({ messages: ["Ji!"] });
+    });
+    await processInboundMessage(message("inki pics bhejo"), deps(repository, { agent: agentDeps(agentFetch) }));
+    const context = contextOf(bodies[0]!);
+    const ref = (name: string) => context.match(new RegExp(`\\[(P\\d+)\\] ${name}`))![1]!;
+    expect(context).toContain(
+      `SYSTEM NOTE: The customer asks to see the pieces your last message suggested (${ref("Emerald Lawn Kurta")}, ${ref("Oxford Shirt")}): send their cards in show_products.`,
+    );
+    expect(context).not.toContain("see the items you just showed again");
+  });
+});
+
+describe("suggestions after new cards", () => {
+  const showsRuby = (extra: Record<string, unknown> = {}) =>
+    vi.fn<typeof fetch>(async (_url, init) => {
+      const ruby = contextOf(String(init?.body)).match(/\[(P\d+)\] Ruby Kurta/)![1]!;
+      return gemini({ messages: ["Ye dekhein 👇", "Kaunsa size chahiye?"], show_products: [ruby], ...extra });
+    });
+
+  it("follow the card with related pieces and the category, linked when the website is known", async () => {
+    const response = await processInboundMessage(message("red kurta hai?"), deps(new FakeRepository(), { agent: agentDeps(showsRuby()), siteUrl: site }));
+    expect(response.actions.map((action) => action.type)).toEqual(["text", "image", "text", "text"]);
+    expect(texts(response.actions)[1]).toBe(
+      `Ye bhi pasand aa sakte hain:\n• Emerald Lawn Kurta (green) – Rs 4,500 – ${site}/product/${greenKurta.id}\nKurta collection dekhein: ${site}/?category=kurta`,
+    );
+  });
+
+  it("leave out a piece the reply itself names", async () => {
+    // Ruby has no L; the model shows Ruby's card and names Emerald (which has L) in its text.
+    const namesEmerald = vi.fn<typeof fetch>(async (_url, init) => {
+      const context = contextOf(String(init?.body));
+      const ref = (name: string) => context.match(new RegExp(`\\[(P\\d+)\\] ${name}`))![1]!;
+      const [ruby, emerald] = [ref("Ruby Kurta"), ref("Emerald Lawn Kurta")];
+      return gemini({ messages: [`{{product:${ruby}}} mein {{size:${ruby}:L}} 👇`, `Lekin {{product:${emerald}}} mein {{size:${emerald}:L}}.`], show_products: [ruby] });
+    });
+    const withL = { ...greenKurta, variants: [{ size: "L", normalizedSize: "L", stockQty: 2 }] };
+    const response = await processInboundMessage(message("red kurta L size?"), deps(new FakeRepository([blueShirt, redKurta, withL]), { agent: agentDeps(namesEmerald), siteUrl: site }));
+    expect(texts(response.actions).join("\n")).not.toContain("• Emerald Lawn Kurta");
+    expect(texts(response.actions)).toContain(`Kurta collection dekhein: ${site}/?category=kurta`);
+  });
+
+  it("leave out what the bot named in its last replies", async () => {
     const repository = new FakeRepository();
     repository.history = [
-      { id: "h1", direction: "inbound", source: "customer", contentType: "text", text: "Website se order kiya tha, number 1639, phone 0300-1234567", mediaPath: null, occurredAt: "2026-09-28T15:58:00Z" },
-      { id: "h2", direction: "outbound", source: "agent", contentType: "text", text: "Shukriya! Ek minute.", mediaPath: null, occurredAt: "2026-09-28T15:58:10Z" },
+      { id: "h1", direction: "inbound", source: "customer", contentType: "text", text: "lawn?", mediaPath: null, occurredAt: "2026-09-28T15:58:00Z" },
+      { id: "h2", direction: "outbound", source: "agent", contentType: "text", text: "*Emerald Lawn Kurta* lawn mein hai", mediaPath: null, occurredAt: "2026-09-28T15:58:10Z" },
     ];
-    repository.lookup = { available: true, orders: [{ ...shipped, match: "given" }] };
-    const fetchImpl = vi.fn<typeof fetch>(async () => gemini({ messages: ["Ye raha 👇"], show_order: 1639 }));
-    const response = await processInboundMessage(message("status?"), deps(repository, { agent: agentDeps(fetchImpl) }));
-    expect(repository.lookupQueries).toEqual([{ conversationId: "conversation-1", whatsappPhone: null, numbers: [1639], phones: ["923001234567"] }]);
-    expect(texts(response.actions)[1]).toMatch(/^📦 Order #1639/);
-    // No page link without the app's URL.
-    expect(texts(response.actions)[1]).not.toContain("/order/");
+    const response = await processInboundMessage(message("red kurta hai?"), deps(repository, { agent: agentDeps(showsRuby()), siteUrl: site }));
+    expect(texts(response.actions)[1]).toBe(`Kurta collection dekhein: ${site}/?category=kurta`);
   });
 
-  it("without the AI, answers a status question with the card instead of treating it as a new order", async () => {
-    const repository = new FakeRepository();
-    repository.lookup = { available: true, orders: [shipped] };
-    const response = await processInboundMessage(message("mera order kahan hai?"), deps(repository));
-    const replies = texts(response.actions);
-    expect(replies[0]).toBe("Ye raha aap ke order ka status 👇");
-    expect(replies[1]).toMatch(/^📦 Order #1639 · 26 Sep\nStatus: Courier ke paas hai/);
-    expect(repository.handoffs).toHaveLength(0);
-    expect(repository.runs[0]?.outcome).toBe("order_status");
+  it("give only the category after three cards, and don't repeat a category link the reply has", async () => {
+    const kurtas = [redKurta, greenKurta, lawnKurta, product({ id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", name: "Chikan Kurta", category: "kurta", color: "white" })];
+    const three = vi.fn<typeof fetch>(async () => gemini({ messages: ["Ye dekhein 👇"], show_products: ["P1", "P2", "P3"] }));
+    const response = await processInboundMessage(message("kurta dikhao"), deps(new FakeRepository(kurtas), { agent: agentDeps(three), siteUrl: site }));
+    expect(texts(response.actions).at(-1)).toMatch(/order karein\.\n\nKurta collection dekhein: https:\/\/huzaifa\.pk\/\?category=kurta$/);
+    const linked = vi.fn<typeof fetch>(async () => gemini({ messages: ["Ye dekhein 👇 Baaqi yahan: {{catalog:kurta}}"], show_products: ["P1", "P2", "P3"] }));
+    const again = await processInboundMessage(message("kurta dikhao"), deps(new FakeRepository(kurtas), { agent: agentDeps(linked), siteUrl: site }));
+    expect(texts(again.actions).join("\n")).not.toContain("collection dekhein");
+    // Nothing to add without the website: three cards are plenty.
+    const plain = await processInboundMessage(message("kurta dikhao"), deps(new FakeRepository(kurtas), { agent: agentDeps(three) }));
+    expect(texts(plain.actions).join("\n")).not.toMatch(/collection dekhein|pasand aa sakte/);
+    // The same messages as with the website: the category line stood at the end of the list.
+    expect(plain.actions).toHaveLength(response.actions.length);
+  });
+});
+
+describe("photos with a caption", () => {
+  const embedding = () => new Response(JSON.stringify({ embedding: { values: Array.from({ length: 768 }, () => 0.01) } }), { status: 200 });
+  const photoMessage = (caption: string) =>
+    message(caption, { type: "image", media: { objectPath: `messages/${"a".repeat(24)}/${"b".repeat(32)}.jpg`, mimeType: "image/jpeg", sizeBytes: 2048 } });
+  const photoDeps = (repository: FakeRepository, extra: Partial<OrchestratorDependencies> = {}) =>
+    deps(repository, {
+      loadImage: async () => ({ base64: "Q1VTVE9NRVI=", mimeType: "image/jpeg" }),
+      photoSearch: { apiKey: ["e".repeat(30)], model: "gemini-embedding-2", fetchImpl: vi.fn<typeof fetch>(async () => embedding()) },
+      ...extra,
+    });
+  // The abaya's photo is the closest, but the caption says it's a kurta.
+  const hits: PhotoHit[] = [
+    { id: abaya.id, similarity: 0.96, imagePath: abaya.imagePaths[0]! },
+    { id: greenKurta.id, similarity: 0.95, imagePath: null },
+    { id: redKurta.id, similarity: 0.8, imagePath: redKurta.imagePaths[0]! },
+  ];
+
+  it("asks for more matches, and among about equally similar photos puts the ones fitting the caption first", async () => {
+    const repository = new FakeRepository([abaya, blueShirt, redKurta, greenKurta]);
+    repository.photo = hits;
+    const bodies: string[] = [];
+    const agentFetch = vi.fn<typeof fetch>(async (_url, init) => {
+      bodies.push(String(init?.body));
+      return gemini({ messages: ["Ji, ye dekhein 👇"], show_products: ["P1"] });
+    });
+    await processInboundMessage(photoMessage("ye wala kurta hai?"), photoDeps(repository, { agent: agentDeps(agentFetch) }));
+    expect(repository.photoQueries).toEqual([{ count: 10, minSimilarity: 0.6 }]);
+    // The kurta first, but the abaya, the most similar photo, is still compared; the much less similar kurta isn't.
+    expect(contextOf(bodies[0]!)).toMatch(
+      /Looks like the customer's photo \(image similarity, best first; among about equally similar ones, those matching their words \(kurta\) first[^\n]*\n\[P\d+\] Emerald Lawn Kurta \(green\)[^\n]*\n\[P\d+\] Black Abaya[^\n]*\nSearch for the new message/,
+    );
+    expect(repository.runs[0]?.diagnostics).toMatchObject({
+      photo: { words: "kurta", hits: ["Emerald Lawn Kurta (green) 0.95 fits 3", "Black Abaya 0.96", "Ruby Kurta (red) 0.80 fits 3"] },
+    });
   });
 
-  it("without the AI, an order number written with the phone it was placed with counts as asking", async () => {
-    const repository = new FakeRepository();
-    repository.lookup = { available: true, orders: [{ ...shipped, match: "given" }] };
-    const response = await processInboundMessage(message("1639 0300 1234567"), deps(repository));
-    expect(repository.lookupQueries[0]).toMatchObject({ numbers: [1639], phones: ["923001234567"] });
-    expect(texts(response.actions)[1]).toMatch(/^📦 Order #1639/);
+  it("without the AI, offers a photo match only when it is clearly the most similar, whatever the caption says", async () => {
+    // The abaya is as close as the kurta the caption names: no guess; the caption's words are searched instead.
+    const repository = new FakeRepository([abaya, blueShirt, redKurta, greenKurta]);
+    repository.photo = hits;
+    const response = await processInboundMessage(photoMessage("ye wala kurta hai?"), photoDeps(repository));
+    expect(texts(response.actions)[0]).toBe("Ji, ye dekhein 👇");
+    expect(texts(response.actions).join("\n")).not.toContain("Kya ye wala hai?");
+    // Without words the closest photo (the abaya) isn't clearly ahead either: no guess.
+    const plain = new FakeRepository([abaya, blueShirt, redKurta, greenKurta]);
+    plain.photo = hits;
+    const unsure = await processInboundMessage(photoMessage("ye available hai?"), photoDeps(plain));
+    expect(plain.photoQueries).toEqual([{ count: 5, minSimilarity: 0.6 }]);
+    expect(texts(unsure.actions)[0]).toMatch(/^Photo ka shukriya!/);
   });
 
-  it("without the AI, hands a status question to the team when no order is on file", async () => {
-    const repository = new FakeRepository();
-    repository.lookup = { available: true, orders: [] };
-    const response = await processInboundMessage(message("mera order kahan hai?"), deps(repository));
-    const alert = response.actions.find((action) => action.recipientChatId === support);
-    expect(alert?.type === "text" ? alert.text : "").toContain("Reason: Asks about an order; none found for this chat or their WhatsApp number (AI unavailable)");
-    expect(texts(response.actions)[0]).toMatch(/team/i);
-    expect(texts(response.actions).some((text) => text.startsWith("📦"))).toBe(false);
+  // The review's case: a screenshot of the shop's own post of the maroon kurta matches it near-identically, other
+  // garments' photos far less. A caption naming a near colour, or what goes with it, never loses that match.
+  it.each(["ye red kurta available hai?", "is kurta ke saath trouser milega?", "kya is ke saath dupatta bhi hai?", "ye kameez kitne ki hai?"])(
+    "keeps a near-identical photo match whatever the caption says: %s",
+    async (caption) => {
+      const near: PhotoHit[] = [
+        { id: lawnKurta.id, similarity: 0.95, imagePath: lawnKurta.imagePaths[0]! },
+        { id: redKurta.id, similarity: 0.75, imagePath: redKurta.imagePaths[0]! },
+        { id: blueShirt.id, similarity: 0.72, imagePath: null },
+        { id: greenKurta.id, similarity: 0.7, imagePath: null },
+      ];
+      const repository = new FakeRepository([lawnKurta, redKurta, blueShirt, greenKurta, ...[blackTrouser, ivoryTrouser]]);
+      repository.photo = near;
+      const response = await processInboundMessage(photoMessage(caption), photoDeps(repository));
+      expect(texts(response.actions)[0]).toMatch(/^(Kya ye wala hai\?|Is it this one\?) 👇$/);
+      expect(captionsOf(response.actions)[0]).toMatch(/^\*Booti Lawn Kurta \(Maroon\)\*/);
+      // The model compares just that one.
+      const ai = new FakeRepository([lawnKurta, redKurta, blueShirt, greenKurta, ...[blackTrouser, ivoryTrouser]]);
+      ai.photo = near;
+      const bodies: string[] = [];
+      const agentFetch = vi.fn<typeof fetch>(async (_url, init) => {
+        bodies.push(String(init?.body));
+        return gemini({ messages: ["Ji!"] });
+      });
+      await processInboundMessage(photoMessage(caption), photoDeps(ai, { agent: agentDeps(agentFetch) }));
+      const photoLines = contextOf(bodies[0]!).split(/Looks like the customer's photo[^\n]*\n/)[1]!.split("\nSearch for the new message")[0]!;
+      expect(photoLines).toMatch(/^\[P\d+\] Booti Lawn Kurta \(Maroon\)[^\n]*$/);
+    },
+  );
+});
+
+describe("sold-out products", () => {
+  // Sold out in every size: never offered, shown only when the customer asks for exactly this piece.
+  const soldOutShalwar = product({
+    id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    sku: "SH-200",
+    name: "Cotton Shalwar",
+    category: "shalwar",
+    color: "black",
+    material: "cotton",
+    imagePaths: ["products/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/a.jpg"],
+    variants: [{ size: "Free Size", normalizedSize: "FREE", stockQty: 0 }],
+  });
+  const catalog = [...shopCatalog, soldOutShalwar];
+  const shalwarRef = (body: string) => contextOf(body).match(/\[(P\d+)\] Cotton Shalwar/)?.[1] ?? "P99";
+
+  it('without the AI, never shows it among the matches (the eval\'s "trouser dikhao")', async () => {
+    const response = await processInboundMessage(message("trouser dikhao"), deps(new FakeRepository(catalog)));
+    expect(captionsOf(response.actions).length).toBeGreaterThan(0);
+    expect(captionsOf(response.actions).join("\n")).not.toContain("Cotton Shalwar");
   });
 
-  it("falls back to the rules, never to a stranger's order, when the model keeps naming one not on file", async () => {
-    const repository = new FakeRepository();
-    repository.lookup = { available: true, orders: [shipped] };
-    const fetchImpl = vi.fn<typeof fetch>(async () => gemini({ messages: ["Ye raha 👇"], show_order: 1640 }));
-    const response = await processInboundMessage(message("order 1640 kahan hai?"), deps(repository, { agent: agentDeps(fetchImpl) }));
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
-    expect(repository.runs[0]?.errorCode).toBe("agent_fact_check");
-    const cards = texts(response.actions).filter((text) => text.startsWith("📦"));
-    expect(cards).toHaveLength(1);
-    expect(cards[0]).toMatch(/^📦 Order #1639/);
+  it("holds back the model's card for it when it's offered as an option", async () => {
+    const bodies: string[] = [];
+    const agentFetch = vi.fn<typeof fetch>(async (_url, init) => {
+      bodies.push(String(init?.body));
+      return gemini({ messages: ["Ji, ye dekhein 👇"], show_products: ["P1", shalwarRef(String(init?.body))] });
+    });
+    const response = await processInboundMessage(message("trouser dikhao"), deps(new FakeRepository(catalog), { agent: agentDeps(agentFetch) }));
+    expect(contextOf(bodies[0]!)).toMatch(/\[P\d+\] Cotton Shalwar \(black\) .*OUT OF STOCK/);
+    expect(captionsOf(response.actions)).toHaveLength(1);
+    expect(captionsOf(response.actions)[0]).toMatch(/^\*Cambric Straight Trouser \(\w+\)\*/);
+  });
+
+  it("shows it when the customer names it, saying it's sold out", async () => {
+    const rules = await processInboundMessage(message("Cotton Shalwar hai?"), deps(new FakeRepository(catalog)));
+    expect(captionsOf(rules.actions)[0]).toMatch(/^\*Cotton Shalwar \(black\)\*\nQeemat: Rs 3,000\nFilhal stock mein nahi/);
+    expect(texts(rules.actions)).toContain("*Cotton Shalwar* abhi stock mein nahi hai.");
+    const agentFetch = vi.fn<typeof fetch>(async (_url, init) => {
+      const ref = shalwarRef(String(init?.body));
+      return gemini({ messages: [`{{product:${ref}}} abhi khatam hai 👇`], show_products: [ref] });
+    });
+    const ai = await processInboundMessage(message("Cotton Shalwar hai?"), deps(new FakeRepository(catalog), { agent: agentDeps(agentFetch) }));
+    expect(captionsOf(ai.actions)[0]).toMatch(/^\*Cotton Shalwar \(black\)\*/);
+  });
+
+  it("shows it by its code, or as the product under discussion", async () => {
+    const coded = await processInboundMessage(message("code SH-200 hai?"), deps(new FakeRepository(catalog)));
+    expect(captionsOf(coded.actions)[0]).toMatch(/^\*Cotton Shalwar \(black\)\*/);
+    expect(texts(coded.actions)[0]).toBe("Ji, ye raha 👇");
+    expect(texts(coded.actions)).toContain("*Cotton Shalwar* abhi stock mein nahi hai.");
+    expect(texts(coded.actions).join("\n")).not.toContain("Kaunsa size chahiye?");
+    const discussing = new FakeRepository(catalog);
+    discussing.extras = { conversation: { id: "conversation-1", state: "bot_active", activeProductId: soldOutShalwar.id, summary: null } };
+    const agentFetch = vi.fn<typeof fetch>(async (_url, init) => gemini({ messages: ["Ye abhi khatam hai 👇"], show_products: [shalwarRef(String(init?.body))] }));
+    const response = await processInboundMessage(message("kab tak aayegi?"), deps(discussing, { agent: agentDeps(agentFetch) }));
+    expect(captionsOf(response.actions)[0]).toMatch(/^\*Cotton Shalwar \(black\)\*/);
+  });
+});
+
+describe("messages that never reached the customer", () => {
+  // A reply whose texts and cards all failed to send, or were never confirmed (still pending when the customer wrote
+  // again): the customer saw none of it.
+  const neverArrived = (deliveryState: "failed" | "pending"): StoredMessage[] => [
+    { id: "u1", direction: "inbound", source: "customer", contentType: "text", text: "jeans hai?", mediaPath: null, occurredAt: "2026-09-28T15:58:00Z", deliveryState: null },
+    { id: "u2", direction: "outbound", source: "agent", contentType: "text", text: "Jeans abhi nahi hain, ye dekhein 👇", mediaPath: null, occurredAt: "2026-09-28T15:58:10Z", deliveryState },
+    ...[blackTrouser, ivoryTrouser, whiteTrouser].map(
+      (shown, index): StoredMessage => ({
+        id: `u${3 + index}`,
+        direction: "outbound",
+        source: "agent",
+        contentType: "image",
+        text: "*Cambric Straight Trouser*\nQeemat: Rs 2,450\nSizes: M",
+        mediaPath: shown.imagePaths[0]!,
+        occurredAt: `2026-09-28T15:58:1${1 + index}Z`,
+        deliveryState,
+      }),
+    ),
+    { id: "u6", direction: "outbound", source: "agent", contentType: "text", text: "Ye teeno cambric ki hain.", mediaPath: null, occurredAt: "2026-09-28T15:58:15Z", deliveryState },
+  ];
+  // That reply made its first card the product under discussion.
+  const afterIt = (deliveryState: "failed" | "pending") => {
+    const repository = new FakeRepository(shopCatalog);
+    repository.history = neverArrived(deliveryState);
+    repository.extras = { conversation: { id: "conversation-1", state: "bot_active", activeProductId: blackTrouser.id, summary: null } };
+    return repository;
+  };
+  const trouserRef = (body: string) => body.match(/\[(P\d+)\] Cambric Straight Trouser \((?:Black|Ivory|White)\)/)?.[1] ?? "P99";
+  const expectNothingOfIt = (context: string) => {
+    expect(context).toContain("jeans hai?");
+    for (const undelivered of ["Jeans abhi nahi hain", "Ye teeno cambric ki hain.", "[product photo]", "Already shown in this chat", "card just sent"]) {
+      expect(context).not.toContain(undelivered);
+    }
+  };
+
+  it.each(["failed", "pending"] as const)("sends its cards as new when the customer asks again, and the model hears nothing of it (%s)", async (deliveryState) => {
+    const repository = afterIt(deliveryState);
+    const bodies: string[] = [];
+    const agentFetch = vi.fn<typeof fetch>(async (_url, init) => {
+      const body = String(init?.body);
+      bodies.push(body);
+      return gemini({ messages: ["Ji, ye dekhein 👇", "Koi pasand aye to bata dein."], show_products: [trouserRef(body)] });
+    });
+    const response = await processInboundMessage(message("trouser hai?"), deps(repository, { agent: agentDeps(agentFetch), siteUrl: site }));
+    expectNothingOfIt(contextOf(bodies[0]!));
+    expect(captionsOf(response.actions)).toHaveLength(1);
+    expect(captionsOf(response.actions)[0]).toMatch(/^\*Cambric Straight Trouser \((?:Black|Ivory|White)\)\*/);
+    // A new card: the way to the rest of the category follows it.
+    expect(texts(response.actions)).toEqual(["Ji, ye dekhein 👇", "Trouser collection dekhein: https://huzaifa.pk/?category=trouser", "Koi pasand aye to bata dein."]);
+  });
+
+  it('sends those cards for "Yehi dekha do", as new ones, never "again"', async () => {
+    const repository = afterIt("failed");
+    const bodies: string[] = [];
+    const agentFetch = vi.fn<typeof fetch>(async (_url, init) => {
+      const body = String(init?.body);
+      bodies.push(body);
+      return gemini({ messages: ["Ji, ye dekhein 👇"], show_products: [trouserRef(body)] });
+    });
+    const response = await processInboundMessage(message("Yehi dekha do then"), deps(repository, { agent: agentDeps(agentFetch), siteUrl: site }));
+    const context = contextOf(bodies[0]!);
+    expectNothingOfIt(context);
+    // Listed apart and named in the note, so the model can send them without calling them sent before.
+    expect(context).toMatch(/never reached the customer \(sending failed — they haven't seen these\):\n\[P\d+\] Cambric Straight Trouser \(Black\)/);
+    expect(context).toMatch(/SYSTEM NOTE: The customer asks to see the items your last reply showed, but those cards never reached them \(sending failed\): send them in show_products \(P\d+\)/);
+    expect(context).not.toContain("asks to see the items you just showed again");
+    expect(repository.runs[0]?.diagnostics).toMatchObject({ seeAgain: true, undelivered: ["Cambric Straight Trouser (Black)", "Cambric Straight Trouser (Ivory)", "Cambric Straight Trouser (White)"] });
+    // One card per design, as a new one: the way to the rest of the category follows it.
+    expect(captionsOf(response.actions)).toEqual([expect.stringMatching(/^\*Cambric Straight Trouser \(Black\)\*\n[\s\S]*\nAur colours: Ivory, White/)]);
+    expect(texts(response.actions)).toEqual(["Ji, ye dekhein 👇", "Trouser collection dekhein: https://huzaifa.pk/?category=trouser"]);
+    // Without the AI too.
+    const rules = await processInboundMessage(message("Yehi dekha do then"), deps(afterIt("pending")));
+    expect(texts(rules.actions)).toEqual(["Ji, ye dekhein 👇", "Koi pasand aye to bata dein."]);
+    expect(captionsOf(rules.actions)).toEqual(["*Cambric Straight Trouser (Black)*\nQeemat: Rs 2,450\nSizes: M\nAur colours: Ivory, White"]);
+  });
+
+  it('for "Yehi dekha do", sends the cards a delivered text pointed at, or else the last cards the customer did get', async () => {
+    // Only the cards failed: the text that pointed at them arrived.
+    const textArrived = new FakeRepository(shopCatalog);
+    textArrived.history = neverArrived("failed").map((sent) => (sent.id === "u2" ? { ...sent, deliveryState: "sent" as const } : sent));
+    const pointedAt = await processInboundMessage(message("Yehi dekha do then"), deps(textArrived));
+    expect(texts(pointedAt.actions)).toEqual(["Ji, ye dekhein 👇", "Koi pasand aye to bata dein."]);
+    expect(captionsOf(pointedAt.actions)[0]).toMatch(/^\*Cambric Straight Trouser \(Black\)\*/);
+    // Nothing of the last reply arrived, but the one before brought a card: that's what they saw last.
+    const sawKurta = new FakeRepository(shopCatalog);
+    sawKurta.history = [
+      { id: "k1", direction: "inbound", source: "customer", contentType: "text", text: "kurta hai?", mediaPath: null, occurredAt: "2026-09-28T15:50:00Z" },
+      { id: "k2", direction: "outbound", source: "agent", contentType: "image", text: "*Booti Lawn Kurta*\nQeemat: Rs 3,450\nSizes: M", mediaPath: lawnKurta.imagePaths[0]!, occurredAt: "2026-09-28T15:50:10Z", deliveryState: "sent" },
+      ...neverArrived("failed"),
+    ];
+    const sawLast = await processInboundMessage(message("Yehi dekha do then"), deps(sawKurta));
+    expect(texts(sawLast.actions)[0]).toBe("Ji zaroor, ye dobara dekhein 👇");
+    expect(captionsOf(sawLast.actions)).toEqual([expect.stringMatching(/^\*Booti Lawn Kurta \(Maroon\)\*/)]);
+  });
+
+  it("leaves them out of the conversation summary", async () => {
+    const repository = afterIt("failed");
+    repository.extras = { ...repository.extras, inboundTotal: 8 };
+    const tasks: (() => Promise<void>)[] = [];
+    const bodies: string[] = [];
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(gemini({ messages: ["Ji!"] }))
+      .mockImplementationOnce(async (_url, init) => {
+        bodies.push(String(init?.body));
+        return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ summary: "Asked for jeans." }) }] } }] }), { status: 200 });
+      });
+    await processInboundMessage(message("ok"), deps(repository, { agent: agentDeps(fetchImpl), defer: (task) => tasks.push(task) }));
+    await Promise.all(tasks.map((task) => task()));
+    expect(bodies[0]).toContain("jeans hai?");
+    expect(bodies[0]).not.toContain("Jeans abhi nahi hain");
+    expect(bodies[0]).not.toContain("Cambric Straight Trouser");
+  });
+});
+
+describe("capActions", () => {
+  const chat = "98100000000068@lid";
+  const action = (type: "text" | "image", id: string, recipientChatId = chat): OutboundAction =>
+    type === "text" ? { actionId: id, recipientChatId, type, text: id } : { actionId: id, recipientChatId, type, objectPath: `${id}.jpg`, url: `https://x/${id}.jpg`, caption: id };
+
+  it("drops the suggestions first, then extra cards, never the owner's alert", () => {
+    const reply = [action("text", "t1"), action("image", "c1"), action("image", "c2"), action("image", "c3"), action("text", "suggest"), action("text", "t2"), action("text", "t3")];
+    const alert = action("text", "alert", support);
+    const ids = (actions: OutboundAction[]) => actions.map((entry) => entry.actionId);
+    expect(ids(capActions([...reply, action("image", "c4"), alert], chat, "suggest"))).toEqual(["t1", "c1", "c2", "c3", "t2", "t3", "c4", "alert"]);
+    expect(ids(capActions([...reply, action("image", "c4"), action("image", "c5"), alert], chat, "suggest"))).toEqual(["t1", "c1", "c2", "c3", "t2", "t3", "c4", "alert"]);
+    // Under the cap nothing goes, the suggestions included.
+    expect(ids(capActions(reply, chat, "suggest"))).toEqual(ids(reply));
   });
 });
