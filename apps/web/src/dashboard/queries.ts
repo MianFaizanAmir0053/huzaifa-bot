@@ -6,6 +6,7 @@ import { countNeedingHuman } from "@/conversations/admin-queries";
 import { getGatewaySession, type GatewaySession } from "@/gateway/admin-client";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
+import { readPosState, type PosState } from "@/pos/store";
 import { loadShopSettings } from "@/shop/settings-store";
 import { karachiDayStart, type ShopSettings } from "@/shop/settings";
 
@@ -20,8 +21,11 @@ export type Overview = {
   shop: ShopSettings | null;
   meaningSearch: { available: boolean; indexed: number; total: number } | null;
   photoSearch: { available: boolean; indexed: number; total: number } | null;
+  pos: PosState | null;
   whatsapp: GatewaySession | null;
   whatsappProblem: string | null;
+  // The website on Vercel can't see the bot on the owner's PC.
+  whatsappElsewhere: boolean;
 };
 
 export function median(values: readonly number[]): number | null {
@@ -49,7 +53,7 @@ export async function loadOverview(now = new Date()): Promise<Overview> {
     return value ?? 0;
   };
 
-  const [needsPerson, messagesToday, bot, catalog, shop, meaningSearch, photoSearch, session] = await Promise.all([
+  const [needsPerson, messagesToday, bot, catalog, shop, meaningSearch, photoSearch, pos, session] = await Promise.all([
     optional(countNeedingHuman()),
     optional(count(supabase.from("messages").select("id", { count: "exact", head: true }).eq("direction", "inbound").gte("created_at", dayStart))),
     optional(
@@ -93,6 +97,7 @@ export async function loadOverview(now = new Date()): Promise<Overview> {
     optional(loadShopSettings(service)),
     optional(searchIndexStatus(service)),
     optional((async () => photoIndexStatus(service, getVisionEnvironment().imageEmbeddingModel))()),
+    optional(readPosState(supabase, 0)),
     getGatewaySession(),
   ]);
 
@@ -111,7 +116,9 @@ export async function loadOverview(now = new Date()): Promise<Overview> {
     shop,
     meaningSearch,
     photoSearch,
+    pos,
     whatsapp: session.ok ? session.data : null,
     whatsappProblem: session.ok ? null : (problems[session.reason] ?? "The gateway isn't reachable."),
+    whatsappElsewhere: !session.ok && session.reason === "elsewhere",
   };
 }

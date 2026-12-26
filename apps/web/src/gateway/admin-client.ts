@@ -1,6 +1,6 @@
 import "server-only";
 import { z } from "zod";
-import { getGatewayAdminEnvironment } from "@/config/env";
+import { getGatewayAdminEnvironment } from "../config/env";
 
 const SessionSnapshotSchema = z.object({
   state: z.enum(["starting", "qr_pending", "authenticated", "ready", "disconnected", "error"]),
@@ -22,11 +22,12 @@ const SessionSnapshotSchema = z.object({
 });
 export type GatewaySession = z.infer<typeof SessionSnapshotSchema>;
 
-export type GatewayResult<T> = { ok: true; data: T } | { ok: false; reason: "not_configured" | "unreachable" | "unauthorized" | "bad_response" };
+// "elsewhere": this is the website on Vercel, and the gateway runs on the owner's PC, where only the admin there reaches it.
+export type GatewayResult<T> = { ok: true; data: T } | { ok: false; reason: "elsewhere" | "not_configured" | "unreachable" | "unauthorized" | "bad_response" };
 
 async function callGateway(path: string, method: "GET" | "POST"): Promise<GatewayResult<unknown>> {
   const { GATEWAY_BASE_URL, GATEWAY_ADMIN_TOKEN } = getGatewayAdminEnvironment();
-  if (!GATEWAY_BASE_URL || !GATEWAY_ADMIN_TOKEN) return { ok: false, reason: "not_configured" };
+  if (!GATEWAY_BASE_URL || !GATEWAY_ADMIN_TOKEN) return { ok: false, reason: process.env.VERCEL ? "elsewhere" : "not_configured" };
   try {
     const response = await fetch(`${GATEWAY_BASE_URL.replace(/\/$/, "")}${path}`, {
       method,

@@ -22,6 +22,7 @@ Features that switch on with a migration (the code works without them and turns 
 | `202612050003_influencers.sql` | Nothing any more (influencer links were removed on 2026-12-06). Same as above. |
 | `202612050004_order_packing_history.sql` | Nothing any more (packing and order history went with order taking). Applying it does no harm and keeps the files in order. |
 | `202612050005_staff_roles.sql` | Marks the owner in `admin_users` (role `owner`); only that account signs in to the admin. Staff accounts were removed on 2026-12-06 (section 6). Apply after `202612050004`. |
+| `202612260001_pos_items.sql` | Stock and prices from the shop's till (Candela POS): a copy of every item at the till, and the function behind `POST /api/pos/stock` that makes stock and prices here follow it. Setup: section 7. |
 
 Each file is safe to run once in the SQL Editor (paste the whole file, Run). They were tested on Postgres 17 with pgvector before release.
 
@@ -42,6 +43,7 @@ Never put the service-role key in a `NEXT_PUBLIC_` variable.
    - `GEMINI_IMAGE_EMBEDDING_MODEL` (optional, photo search, default `gemini-embedding-2`, which embeds images; after changing it press **Products → Update search index**)
    - `APP_BASE_URL` (optional, e.g. `https://shop.example.com`): the website's public address, used for the product link inside each **Chat on WhatsApp** message, the sitemap, and the bot's links: every product card it sends ends with that product's page, its "you may also like" message links each piece and the category, and it sends the catalog link when a customer asks for the website. On Vercel the production URL is used automatically. The bot ignores a `localhost`, private-network or malformed address (so a laptop running `next dev` never sends customers dead links); without a usable address it links nothing and otherwise works the same.
    - `CRON_SECRET` — random, 16+ chars; Vercel sends it to the daily media cleanup (`vercel.json`)
+   - `POS_SYNC_SECRET` (optional, random, 32+ chars): opens `POST /api/pos/stock`, where the shop PC reports the till's stock and prices (section 7). Don't reuse `GATEWAY_HMAC_SECRET`: a secret kept on the shop PC should open nothing else.
    - Gemini free tier: keys from one Google project share its limits (about 20 requests a day on `gemini-flash-latest`, a few per minute on the others). For real traffic enable billing on that project; the bot then keeps using the stronger model.
    - Optional, replies through an OpenAI-compatible service instead of Google: `AI_BASE_URL` (its `/v1` address) and `AI_API_KEY` (one key or several, comma-separated), with `AI_MODEL_PRO`, `AI_MODEL_FALLBACKS` and `AI_MODEL_FAST` naming its models. When both are set, replies, summaries and photo reading go only there; meaning and photo search keep using `GEMINI_API_KEY`. If that account runs out of credit, every reply falls back to the keyword rules: keep it topped up, or leave `AI_BASE_URL` unset to answer with the Gemini keys.
 3. Deploy, then open `/login`.
@@ -58,7 +60,7 @@ Gateway endpoints (HMAC-signed, `x-huzaifa-timestamp` + `x-huzaifa-signature` = 
 5. Check `GET /health/live` → 200. Open the admin → WhatsApp and scan the QR with the **bot** phone (WhatsApp → Settings → Linked devices).
 6. Redeploy once and confirm the admin shows **Connected** without a new QR.
 7. The gateway looks after itself while connected: every minute it checks that WhatsApp Web still answers (three failures in a row restart the browser on the same session, no new QR), a crashed page or browser is restarted at once, and every 5 minutes it looks for unread customer messages that never came through. Those are answered late, with an apology; if they arrived while it looked connected, the hooks are broken and it restarts itself (at most once per 10 minutes, at most 6 automatic restarts an hour). After any start it also answers customers who wrote while it was down: the last 6 hours by day, only the last hour at night (10pm–9am Pakistan time), and in the morning everything since 9pm. Chats from before the number was linked are never answered (the link time is kept in `linked-at` next to the session files). `GET /health/ready` is 503 while not connected or while checks fail; the admin WhatsApp page shows the last message received, the last check, automatic restarts and recovered messages.
-8. **whatsapp-web.js patch:** WhatsApp Web renamed message ids in July 2026 (`id._serialized` became `id.$1`). whatsapp-web.js 1.34.7, the latest on npm, still connects and receives messages but fails to download customer photos, list chats (needed to find missed messages) and show "typing…". `patches/whatsapp-web.js@1.34.7.patch` applies the upstream fix (wwebjs PR #201832, merged 2026-09-26, not yet released) on install; the version is pinned to 1.34.7 for it. When a release includes the fix, update the version and delete the patch (`patchedDependencies` in `pnpm-workspace.yaml`). The admin WhatsApp page warns when the chat list can't be read.
+8. **whatsapp-web.js patch:** the version is pinned to 1.34.7, and `patches/whatsapp-web.js@1.34.7.patch` brings three fixes of 1.34.8 into it on install: message ids, which WhatsApp Web renamed in July 2026 (`id._serialized` became `id.$1`: without it no chat list, which finding missed messages needs, and no "typing…"); customers' photos, voice notes and videos, which WhatsApp Web no longer hands out the old way (found on 2026-12-26: the bot said that it couldn't open any photo); and photos the bot sends. 1.34.8 is out since 2026-11-12, but it also starts up and links numbers in a new way: to move to it, set the version, delete the patch (`patchedDependencies` in `pnpm-workspace.yaml`) and test linking a number and a photo in both directions before customers depend on it. The admin WhatsApp page warns when the chat list can't be read.
 9. **A number that is also someone's personal WhatsApp:** set `IGNORE_SAVED_CONTACTS=true`. People saved in that phone's contacts are then never answered by the bot (also not after downtime), and nothing from their chats is stored; the WhatsApp page counts what was ignored. A dedicated shop number is still the better setup.
 
 ## 4. Go-live checklist
@@ -86,7 +88,7 @@ Gateway endpoints (HMAC-signed, `x-huzaifa-timestamp` + `x-huzaifa-signature` = 
 | QR shown after every restart | Volume not mounted at `/data`, or `RAILWAY_RUN_UID=0` missing. |
 | Stuck "Disconnected" | Restart session in admin; if it persists, Unlink number and rescan. |
 | "WhatsApp kept failing… stopped restarting it" | Six automatic restarts in an hour didn't help: check the bot phone is online and still lists the device under Linked devices, then press Restart session (it also resets the count). Still failing: Unlink number and link again. |
-| Customer photos arrive without the picture, or the WhatsApp page says it can't read the chat list | whatsapp-web.js is out of step with WhatsApp Web: check that the install applied `patches/whatsapp-web.js@1.34.7.patch` (Railway build log, or `node_modules/.pnpm/whatsapp-web.js@1.34.7_patch*`), then look for a newer whatsapp-web.js release. |
+| Customer photos arrive without the picture, or the WhatsApp page says it can't read the chat list | whatsapp-web.js is out of step with WhatsApp Web: check that the install applied `patches/whatsapp-web.js@1.34.7.patch` (Railway build log, or `node_modules/.pnpm/whatsapp-web.js@1.34.7_patch*`), then look for a newer whatsapp-web.js release. The gateway's log has the reason, after “Customer's file could not be opened”. |
 | Connected, but customers get no reply | The gateway notices this itself within ~5 minutes ("WhatsApp stopped reporting incoming messages" in its log), answers the missed messages and restarts the browser. If it keeps happening, check the gateway log for health-check failures and update `whatsapp-web.js`. |
 | Friends or family got bot replies | The number is also a personal WhatsApp: set `IGNORE_SAVED_CONTACTS=true` on the gateway (see Railway step 9), or move the bot to a dedicated number. Meanwhile, replying yourself in that chat makes the bot step back there. |
 | Customers get the "temporary problem" message | Brain unreachable: check Vercel logs; webhook 401 = HMAC mismatch or clock skew, 503 = missing env. |
@@ -104,6 +106,7 @@ Gateway endpoints (HMAC-signed, `x-huzaifa-timestamp` + `x-huzaifa-signature` = 
 | A page says "Apply the database migration … to switch them on" | Apply that file from `supabase/migrations/` in the SQL Editor (section 1); the page switches on by itself. |
 | Replies turned plain and rule-based; runs show `HTTP 403: INSUFFICIENT_BALANCE` (or 401) | The account behind `AI_BASE_URL` is out of credit or its key is wrong (the errors are in `agent_runs.candidate_scores.attempts`). Top it up, or remove `AI_BASE_URL` in Vercel and redeploy so replies use the Gemini keys. |
 | The bot won't say where a customer's order is | By design: it can't see orders. It alerts you and tells the customer the team will reply; answer them in that chat. |
+| Stock or prices don't follow Candela | **Admin → Candela** says when the shop PC last reported. If that was long ago and the PC is on, look in its log (section 7). |
 | Sign-in says "not allowed to use the admin console" | Only the `ADMIN_EMAIL` account signs in. If that is the account you used, re-run `pnpm create-admin` (section 1) to mark it as the owner again. Old staff accounts can't sign in any more: delete them in Supabase → Authentication. |
 
 ## 6. Security and privacy
@@ -116,3 +119,53 @@ Gateway endpoints (HMAC-signed, `x-huzaifa-timestamp` + `x-huzaifa-signature` = 
 - A customer's data can be deleted from their conversation page (Privacy → Delete customer data).
 - Logs never contain image bytes, keys, signed URLs or full phone numbers.
 - Review Pakistan's data-protection obligations and your own retention policy before real customer use.
+
+## 7. Stock and prices from Candela (shop PC)
+
+The program in `tools/candela-sync` runs on the PC with Candela, without a window. Every minute it reads the items in Candela and sends the website those whose stock or price changed; once a day it sends all of them. It only reads Candela, and nothing has to be installed for it: Windows 10 and 11 have what it needs.
+
+**Setting it up**
+
+1. Apply `202612260001_pos_items.sql` (section 1). Set `POS_SYNC_SECRET` for the website and redeploy. This makes a new one: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
+2. Put the three files of `tools/candela-sync` in one folder on the shop PC, in the Windows account the till is used in, and open `install.cmd`.
+3. It shows the ten items with the most pieces. Compare the stock and **Customer pays** with the till before you answer `y`.
+4. Type the website's address: one that opens in the browser of that PC. In the same network, type it in full with the port, e.g. `http://192.168.1.20:3000`; `localhost` is always the computer itself. Then copy the key (`POS_SYNC_SECRET`) and press Enter: it is taken from the clipboard and kept locked to that Windows account.
+5. It sends everything once and ends with **Done**.
+
+Nobody has to type the address and the key if they are in a file `website.txt` next to `install.cmd`: the address on the first line, the key on the second. The installer deletes that file when it is done.
+
+From then on Windows starts it within 5 minutes after someone signs in, and again if it ever stops. For a new address or key, open `install.cmd` again: that is all it takes when the website moves. `remove.cmd` takes it off the PC; the website keeps the last stock and prices it got.
+
+**What the website takes over**
+
+- Stock and prices of every code it knows (**Admin → Products**: the product's code, or a size's own). Names, photos and sizes stay as they are. A code the website doesn't have changes nothing.
+- What is typed in the admin for these products is replaced at the next report, within 5 minutes. Change it in Candela instead.
+- Customers see the price they pay at the till: after the discount, or the full price without one. No percentage and no crossed-out price: a "was" price typed in the admin goes at the next report. When a discount ends in Candela, the full price is back.
+- A discount counts when it runs now, for everyone, all day and every day. For one that is only for some customers, days or hours, the website shows the full price.
+- Candela's own stock report shows a wrong discounted price for items whose discount is of another kind (rupees or percent) than the discount list they are in. The program reads each item's own discount.
+- Below zero in Candela counts as none left. An item without a price in Candela keeps the website's. If one code in Candela stands for several sizes here, only "none left" is taken over: which size was sold is for a person to say.
+
+**Admin → Candela** shows what is still missing before the first report. After it: when the shop PC last reported, when that last changed something, and what a person has to look at.
+
+- **Missing**: in stock in Candela, and no product here has the code. **Add** makes a draft with Candela's name, price and stock; **Add all as drafts** does the whole list. Customers don't see drafts: add photos and sizes, then publish. When Candela's name ends with the size, e.g. `(40)`, the codes of one product become one draft, and a new size of a product that is here goes straight into it. Otherwise the size is "Ask us" until you enter the real ones.
+- **Stock differs**: one code in Candela for several sizes here. Set those sizes by hand.
+- **Price differs**: the sizes of one product have different prices in Candela, or Candela has no price.
+
+**Today** counts them, and says "Nothing comes from Candela" when a quarter of an hour passed without a report while the shop was open (the hours in **Shop info**). With the PC off the website keeps the stock and prices it has.
+
+**The log** is `%LOCALAPPDATA%\candela-sync\log.txt` on the shop PC. A problem is in it once, and "Works." when it is over; whatever changed in between is sent then.
+
+| In the log | Action |
+| --- | --- |
+| The website can't be reached | Nothing, unless it lasts: then check the internet and the address. |
+| The website refuses the key | `POS_SYNC_SECRET` was changed: open `install.cmd` again with the new one. |
+| The website can't take it | The reason follows, e.g. the migration that has to be applied. |
+| Candela can't be read | Candela's database isn't running. Restart the PC. |
+| Candela shows … items, and had … before | More than half of the items are gone, so nothing was sent. Is it the right database? If the items really are gone: open `install.cmd` again. |
+| In stock, but not on the website yet | The first 50 of the codes under **Missing** in **Admin → Candela**, once a day. |
+
+**The endpoint**, `POST /api/pos/stock`, is signed like the gateway's (section 2) but with `POS_SYNC_SECRET`, 256 KB max:
+
+- Body: `{ "readAt": "2026-12-26T15:00:00+05:00", "items": [{ "code": "HZ602", "name": "Linen shirt", "category": "Shirts", "quantity": 3, "retailPrice": 2990, "discountedPrice": 2240 }] }`, up to 500 items. Only `code` and `quantity` are required. An empty list says the shop PC is there and nothing changed.
+- The numbers are the till's own, never differences. A report that arrives twice changes nothing, and one that arrives late never replaces a newer reading.
+- The answer lists what was `refused`, the till's codes that no size here has (`unmatched`), and what still differs: `stockDiffers` (one till code for several sizes here) and `priceDiffers` (the sizes of one product have different prices at the till: the dearest one in stock is shown).

@@ -7,21 +7,15 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { formatPrice } from "@/agent/compose";
 import { requireAdmin } from "@/auth/admin";
 import { loadOverview, type Overview } from "@/dashboard/queries";
-import { karachiTime } from "@/shop/settings";
+import { timeAgo } from "@/lib/time-ago";
+import { missedWhileOpen } from "@/pos/overview";
+import type { PosState } from "@/pos/store";
+import { karachiTime, shopStatus, type ShopSettings } from "@/shop/settings";
 
 type Fact = { value: string; text: string; href?: string };
 type Check = { done: boolean; label: string; detail: string; href?: string; action?: string };
 
 const shown = (value: number | null | undefined) => (value === null || value === undefined ? "—" : String(value));
-
-function timeAgo(iso: string | undefined): string | null {
-  if (!iso) return null;
-  const minutes = Math.round((Date.now() - new Date(iso).getTime()) / 60_000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes} min ago`;
-  const hours = Math.round(minutes / 60);
-  return hours < 48 ? `${hours} h ago` : `${Math.round(hours / 24)} days ago`;
-}
 
 // Read as one line each: "14 messages from customers today".
 function facts(overview: Overview): Fact[] {
@@ -35,15 +29,34 @@ function facts(overview: Overview): Fact[] {
   ];
 }
 
+// Candela: is the shop PC still sending, and what does it have that the website doesn't?
+function candelaChecks(pos: PosState, shop: ShopSettings | null): Check[] {
+  const href = "/admin/candela";
+  if (!pos.ready || !pos.heardAt) return [{ done: false, label: "Candela not connected", detail: "Stock and prices from the shop don't come in by themselves yet.", href, action: "Open Candela" }];
+  const lastSync = `Last sync ${timeAgo(pos.heardAt)}`;
+  const { unmatched, stockDiffers, priceDiffers } = pos.lists;
+  const differing = stockDiffers.count + priceDiffers.count;
+  return [
+    missedWhileOpen(pos.heardAt, (at) => !shop || shopStatus(shop, at).open)
+      ? { done: false, label: "Nothing comes from Candela", detail: `${lastSync}. The website may show old stock and prices.`, href, action: "Open Candela" }
+      : { done: true, label: "Candela connected", detail: `${lastSync}.` },
+    ...(unmatched.inStock ? [{ done: false, label: `${unmatched.inStock} product${unmatched.inStock === 1 ? "" : "s"} in stock not on the website`, detail: "Candela has them, but no product here has their code.", href, action: "See which" }] : []),
+    ...(differing ? [{ done: false, label: `${differing} difference${differing === 1 ? "" : "s"} from Candela`, detail: "Stock or prices that only you can put right.", href: `${href}?list=${stockDiffers.count ? "stock" : "price"}`, action: "See which" }] : []),
+  ];
+}
+
 // What still stands between the shop and good WhatsApp sales, most important first.
 function checklist(overview: Overview): Check[] {
-  const { catalog, shop, meaningSearch, photoSearch, whatsapp } = overview;
+  const { catalog, shop, meaningSearch, photoSearch, pos, whatsapp } = overview;
   const checks: Check[] = [];
   checks.push(
-    whatsapp?.state === "ready"
-      ? { done: true, label: "WhatsApp connected", detail: `${whatsapp.phoneNumber ? `+${whatsapp.phoneNumber}` : "Linked"}${whatsapp.updatedAt ? ` · status checked ${timeAgo(whatsapp.updatedAt)}` : ""}` }
-      : { done: false, label: "WhatsApp not connected", detail: overview.whatsappProblem ?? `Now: ${whatsapp?.state ?? "unknown"}. Customers get no replies.`, href: "/admin/whatsapp", action: "Open WhatsApp" },
+    overview.whatsappElsewhere
+      ? { done: true, label: "WhatsApp runs on your PC", detail: "Whether it's connected shows only on the PC where the bot runs, at localhost:3000/admin/whatsapp." }
+      : whatsapp?.state === "ready"
+        ? { done: true, label: "WhatsApp connected", detail: `${whatsapp.phoneNumber ? `+${whatsapp.phoneNumber}` : "Linked"}${whatsapp.updatedAt ? ` · status checked ${timeAgo(whatsapp.updatedAt)}` : ""}` }
+        : { done: false, label: "WhatsApp not connected", detail: overview.whatsappProblem ?? `Now: ${whatsapp?.state ?? "unknown"}. Customers get no replies.`, href: "/admin/whatsapp", action: "Open WhatsApp" },
   );
+  if (pos) checks.push(...candelaChecks(pos, shop));
   if (catalog) {
     checks.push({
       done: catalog.active >= 5,

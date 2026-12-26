@@ -123,6 +123,12 @@ export function getGatewayAdminEnvironment(): GatewayAdminEnvironment {
   });
 }
 
+// Signs the reports of the program on the shop PC. Not the gateway's secret: whoever holds this one can change stock and
+// prices, and nothing else.
+export function getPosSecret(): string {
+  return z.string().min(32).parse(process.env.POS_SYNC_SECRET);
+}
+
 let cachedEnvironment: ServerEnvironment | undefined;
 
 export function getServerEnvironment(): ServerEnvironment {

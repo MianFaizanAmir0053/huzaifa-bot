@@ -319,7 +319,7 @@ index a723639f4ef1936fc4bcf3b0267459ae6b7e9c5c..61d597851aa174e2b69f86305550dace
  
          /**
 diff --git a/src/structures/Message.js b/src/structures/Message.js
-index dd977e85b0c0c40d2625cd337264fc9ae3bed17b..c3f07a7ea1e454a601fe02250d6019765929f76a 100644
+index dd977e85b0c0c40d2625cd337264fc9ae3bed17b..4c5ee07fbf2002de732fb24e88405347abe528ad 100644
 --- a/src/structures/Message.js
 +++ b/src/structures/Message.js
 @@ -34,7 +34,9 @@ class Message extends Base {
@@ -378,11 +378,118 @@ index dd977e85b0c0c40d2625cd337264fc9ae3bed17b..c3f07a7ea1e454a601fe02250d601976
                                : data.to,
                    }
                  : undefined;
+@@ -511,80 +513,21 @@ class Message extends Base {
+      * @returns {Promise<MessageMedia>}
+      */
+     async downloadMedia() {
+-        if (!this.hasMedia) {
+-            return undefined;
+-        }
++        if (!this.hasMedia) return undefined;
+ 
+         const result = await this.client.pupPage.evaluate(async (msgId) => {
+-            const msg =
+-                window.require('WAWebCollections').Msg.get(msgId) ||
+-                (
+-                    await window
+-                        .require('WAWebCollections')
+-                        .Msg.getMessagesById([msgId])
+-                )?.messages?.[0];
++            const resolved = await window.WWebJS.resolveMediaBlob(msgId);
++            if (!resolved) return null;
+ 
+-            // REUPLOADING mediaStage means the media is expired and the download button is spinning, cannot be downloaded now
+-            if (
+-                !msg ||
+-                !msg.mediaData ||
+-                msg.mediaData.mediaStage === 'REUPLOADING'
+-            ) {
+-                return null;
+-            }
+-            if (msg.mediaData.mediaStage != 'RESOLVED') {
+-                // try to resolve media
+-                await msg.downloadMedia({
+-                    downloadEvenIfExpensive: true,
+-                    rmrReason: 1,
+-                });
+-            }
+-
+-            if (
+-                msg.mediaData.mediaStage.includes('ERROR') ||
+-                msg.mediaData.mediaStage === 'FETCHING'
+-            ) {
+-                // media could not be downloaded
+-                return undefined;
+-            }
+-
+-            try {
+-                const mockQpl = {
+-                    addAnnotations: function () {
+-                        return this;
+-                    },
+-                    addPoint: function () {
+-                        return this;
+-                    },
+-                };
+-                const decryptedMedia = await window
+-                    .require('WAWebDownloadManager')
+-                    .downloadManager.downloadAndMaybeDecrypt({
+-                        directPath: msg.directPath,
+-                        encFilehash: msg.encFilehash,
+-                        filehash: msg.filehash,
+-                        mediaKey: msg.mediaKey,
+-                        mediaKeyTimestamp: msg.mediaKeyTimestamp,
+-                        type: msg.type,
+-                        signal: new AbortController().signal,
+-                        downloadQpl: mockQpl,
+-                    });
+-
+-                const data =
+-                    await window.WWebJS.arrayBufferToBase64Async(
+-                        decryptedMedia,
+-                    );
+-
+-                return {
+-                    data,
+-                    mimetype: msg.mimetype,
+-                    filename: msg.filename,
+-                    filesize: msg.size,
+-                };
+-            } catch (e) {
+-                if (e.status && e.status === 404) return undefined;
+-                throw e;
+-            }
++            const data = await window.WWebJS.arrayBufferToBase64Async(
++                await resolved.blob.arrayBuffer(),
++            );
++            return {
++                data,
++                mimetype: resolved.mimetype,
++                filename: resolved.filename,
++                filesize: resolved.filesize,
++            };
+         }, this.id._serialized);
+ 
+         if (!result) return undefined;
 diff --git a/src/util/Injected/Utils.js b/src/util/Injected/Utils.js
-index 540078a9d07b3df07ccd51b030556a72af4cf650..d3080502352b8a3c4e1b7b49720dce17601daf7d 100644
+index 540078a9d07b3df07ccd51b030556a72af4cf650..38cfee86e0fc83b09280061fce9984c6dee7217f 100644
 --- a/src/util/Injected/Utils.js
 +++ b/src/util/Injected/Utils.js
-@@ -582,7 +582,7 @@ exports.LoadUtils = () => {
+@@ -483,6 +483,13 @@ exports.LoadUtils = () => {
+             ...extraOptions,
+         };
+ 
++        // MediaData is a model whose private __x_id field collides with Msg's
++        // internal id field when its enumerable properties are spread above,
++        // breaking getValidatedSender() during Msg initialization.
++        if (message.__x_id) {
++            delete message.__x_id;
++        }
++
+         // Bot's won't reply if canonicalUrl is set (linking)
+         if (botOptions) {
+             delete message.canonicalUrl;
+@@ -582,7 +589,7 @@ exports.LoadUtils = () => {
  
          return window
              .require('WAWebCollections')
@@ -391,7 +498,7 @@ index 540078a9d07b3df07ccd51b030556a72af4cf650..d3080502352b8a3c4e1b7b49720dce17
      };
  
      window.WWebJS.editMessage = async (msg, content, options = {}) => {
-@@ -625,7 +625,9 @@ exports.LoadUtils = () => {
+@@ -625,7 +632,9 @@ exports.LoadUtils = () => {
          await window
              .require('WAWebSendMessageEditAction')
              .sendMessageEdit(msg, content, internalOptions);
@@ -402,7 +509,7 @@ index 540078a9d07b3df07ccd51b030556a72af4cf650..d3080502352b8a3c4e1b7b49720dce17
      };
  
      window.WWebJS.toStickerData = async (mediaInfo) => {
-@@ -830,10 +832,16 @@ exports.LoadUtils = () => {
+@@ -830,10 +839,16 @@ exports.LoadUtils = () => {
  
          if (typeof msg.id.remote === 'object') {
              msg.id = Object.assign({}, msg.id, {
@@ -420,7 +527,7 @@ index 540078a9d07b3df07ccd51b030556a72af4cf650..d3080502352b8a3c4e1b7b49720dce17
          delete msg.pendingAckUpdate;
  
          return msg;
-@@ -953,7 +961,7 @@ exports.LoadUtils = () => {
+@@ -953,7 +968,7 @@ exports.LoadUtils = () => {
              model.isGroup = true;
              const chatWid = window
                  .require('WAWebWidFactory')
@@ -429,7 +536,7 @@ index 540078a9d07b3df07ccd51b030556a72af4cf650..d3080502352b8a3c4e1b7b49720dce17
              const groupMetadata =
                  window.require('WAWebCollections').GroupMetadata ||
                  window.require('WAWebCollections').WAWebGroupMetadataCollection;
-@@ -981,16 +989,17 @@ exports.LoadUtils = () => {
+@@ -981,16 +996,17 @@ exports.LoadUtils = () => {
  
          model.lastMessage = null;
          if (model.msgs && model.msgs.length) {
@@ -452,7 +559,71 @@ index 540078a9d07b3df07ccd51b030556a72af4cf650..d3080502352b8a3c4e1b7b49720dce17
                    )?.messages?.[0]
                  : null;
              lastMessage &&
-@@ -1263,9 +1272,10 @@ exports.LoadUtils = () => {
+@@ -1115,6 +1131,63 @@ exports.LoadUtils = () => {
+         return window.btoa(binary);
+     };
+ 
++    /**
++     * Resolves the media blob and metadata for a message.
++     * Shared by downloadMedia and downloadMediaStream.
++     * @param {string} msgId
++     * @returns {Promise<{blob: Blob, mimetype: string, filename: string, filesize: number}|null>}
++     */
++    window.WWebJS.resolveMediaBlob = async (msgId) => {
++        const { Msg } = window.require('WAWebCollections');
++        const msg =
++            Msg.get(msgId) ||
++            (await Msg.getMessagesById([msgId]))?.messages?.[0];
++
++        if (
++            !msg ||
++            !msg.mediaData ||
++            msg.mediaData.mediaStage === 'REUPLOADING'
++        ) {
++            return null;
++        }
++
++        // Always call internal downloadMedia - never skip based on
++        // mediaStage, because cache eviction can leave stage=RESOLVED
++        // with empty InMemoryMediaBlobCache.
++        await msg.downloadMedia({
++            downloadEvenIfExpensive: true,
++            rmrReason: 1,
++            isUserInitiated: true,
++        });
++
++        if (
++            msg.mediaData.mediaStage.includes('ERROR') ||
++            msg.mediaData.mediaStage === 'FETCHING'
++        ) {
++            return null;
++        }
++
++        const cached = window
++            .require('WAWebMediaInMemoryBlobCache')
++            .InMemoryMediaBlobCache.get(msg.mediaObject?.filehash);
++
++        let blob;
++        if (cached) {
++            blob = cached;
++        } else if (msg.mediaObject?.mediaBlob) {
++            blob = msg.mediaObject.mediaBlob.forceToBlob();
++        }
++
++        if (!blob) return null;
++
++        return {
++            blob,
++            mimetype: msg.mimetype,
++            filename: msg.filename,
++            filesize: msg.size,
++        };
++    };
++
+     window.WWebJS.arrayBufferToBase64Async = (arrayBuffer) =>
+         new Promise((resolve, reject) => {
+             const blob = new Blob([arrayBuffer], {
+@@ -1263,9 +1336,10 @@ exports.LoadUtils = () => {
      };
  
      window.WWebJS.rejectCall = async (peerJid, id) => {
@@ -465,7 +636,7 @@ index 540078a9d07b3df07ccd51b030556a72af4cf650..d3080502352b8a3c4e1b7b49720dce17
  
          const stanza = window.require('WAWap').wap(
              'call',
-@@ -1575,9 +1585,12 @@ exports.LoadUtils = () => {
+@@ -1575,9 +1649,12 @@ exports.LoadUtils = () => {
                                        .membershipRequestsActionRejectParticipantMixins
                                        ?.value.error;
                              return {
@@ -481,7 +652,7 @@ index 540078a9d07b3df07ccd51b030556a72af4cf650..d3080502352b8a3c4e1b7b49720dce17
                                  ...(error
                                      ? {
                                            error: +error,
-@@ -1594,11 +1607,15 @@ exports.LoadUtils = () => {
+@@ -1594,11 +1671,15 @@ exports.LoadUtils = () => {
                      }
                  } else {
                      result.push({

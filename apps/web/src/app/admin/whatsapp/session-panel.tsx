@@ -24,6 +24,7 @@ import { cn } from "@/lib/utils";
 import { refreshGatewaySession, requestPairingCode, runGatewayCommand } from "./actions";
 
 const reasonText: Record<string, string> = {
+  elsewhere: "The bot runs on your PC. Open this page there.",
   not_configured: "Set GATEWAY_BASE_URL and GATEWAY_ADMIN_TOKEN on the web server.",
   unreachable: "The gateway is not reachable. Is it running?",
   unauthorized: "The gateway rejected the admin token. GATEWAY_ADMIN_TOKEN must match on both sides.",

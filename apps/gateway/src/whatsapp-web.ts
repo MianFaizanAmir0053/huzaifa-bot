@@ -820,8 +820,14 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
 async function download(message: Message, { maxBytes, timeoutMs }: MediaKind): Promise<GatewayMedia> {
   if (!message.hasMedia) throw new Error("WhatsApp has no file for it (sent to be seen once, or expired)");
   if (Number((message.rawData as { size?: unknown } | undefined)?.size) > maxBytes) throw new Error("too big");
-  const downloaded = await withTimeout(message.downloadMedia(), timeoutMs, undefined);
-  if (!downloaded?.data) throw new Error("the download failed");
+  // What WhatsApp Web objected to goes to the log: that is how a change on their side shows.
+  let why = "";
+  const downloading = message.downloadMedia().catch((error: unknown) => {
+    why = `: ${errorMessage(error).slice(0, 300)}`;
+    return undefined;
+  });
+  const downloaded = await withTimeout(downloading, timeoutMs, undefined);
+  if (!downloaded?.data) throw new Error(`the download failed${why}`);
   // base64 is ~4/3 of the byte size; skip oversized payloads before decoding.
   if (downloaded.data.length * 0.75 > maxBytes) throw new Error("too big");
   return { mimeType: downloaded.mimetype, dataBase64: downloaded.data, fileName: downloaded.filename ?? undefined };

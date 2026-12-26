@@ -244,6 +244,15 @@ describe("photos, voice notes and videos", () => {
     vi.mocked(videoMoments).mockRejectedValueOnce(new Error("this video can't be played"));
     expect(await handedOver({ type: "video", hasMedia: true, body: "ye wali", downloadMedia: async () => clip })).toEqual({ text: "ye wali", unopened: "video" });
   });
+
+  it("logs what WhatsApp Web objected to, so a change on their side shows", async () => {
+    const warn = vi.fn();
+    const { client } = linkedTransport({}, { ...silent, warn });
+    const downloadMedia = async () => Promise.reject(new Error("InvalidMediaFileType: Unexpected mimetype"));
+    client.emit("message", received({ type: "image", hasMedia: true, downloadMedia }));
+    await settle();
+    expect(warn).toHaveBeenCalledWith({ type: "image", error: "the download failed: InvalidMediaFileType: Unexpected mimetype" }, "Customer's file could not be opened");
+  });
 });
 
 describe("sending", () => {

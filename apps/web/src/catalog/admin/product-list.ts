@@ -69,10 +69,13 @@ export type InventoryParams = z.output<typeof InventoryParamsSchema>;
 
 export const parseInventoryParams = (raw: RawParams): InventoryParams => InventoryParamsSchema.parse({ ...raw });
 
+export type PageParams = Record<string, string | number | undefined>;
+
 // The address of a page of results, without the parts that are at their default.
-export function pageHref(path: string, params: Partial<ListParams>, page: number): string {
+export function pageHref(path: string, params: PageParams, page: number): string {
   const search = new URLSearchParams();
-  for (const [key, value] of Object.entries({ ...params, page })) {
+  const parts: PageParams = { ...params, page };
+  for (const [key, value] of Object.entries(parts)) {
     if (!value || (key === "page" && value === 1) || (key === "stock" && value === "all") || (key === "sort" && value === "updated")) continue;
     search.set(key, String(value));
   }
