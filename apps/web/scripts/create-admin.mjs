@@ -50,9 +50,18 @@ if (user) {
   console.log("Auth user created.");
 }
 
-await call("/rest/v1/admin_users?on_conflict=user_id", {
-  method: "POST",
-  headers: { prefer: "resolution=ignore-duplicates,return=minimal" },
-  body: JSON.stringify({ user_id: user.id }),
-});
-console.log("admin_users membership ensured.");
+// ADMIN_EMAIL is the owner. New members default to staff, so the role is set; before the staff-roles migration
+// there is no role column (PGRST204) and everyone listed is the owner.
+const membership = (body, resolution) =>
+  call("/rest/v1/admin_users?on_conflict=user_id", {
+    method: "POST",
+    headers: { prefer: `resolution=${resolution},return=minimal` },
+    body: JSON.stringify(body),
+  });
+try {
+  await membership({ user_id: user.id, role: "owner" }, "merge-duplicates");
+} catch (error) {
+  if (!String(error?.message).includes("PGRST204")) throw error;
+  await membership({ user_id: user.id }, "ignore-duplicates");
+}
+console.log("admin_users membership ensured (owner).");

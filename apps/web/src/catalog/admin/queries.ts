@@ -15,6 +15,8 @@ export type AdminProductImage = {
   storagePath: string;
   url: string;
   sortOrder: number;
+  // A "photo coming soon" picture, which goes when a real photo comes.
+  sample: boolean;
   aiStatus: "pending" | "complete" | "failed";
   suggestion: StoredSuggestion | null;
 };
@@ -69,6 +71,7 @@ function sortImages(images: ProductRow["product_images"]): AdminProductImage[] {
       storagePath: image.storage_path,
       url: productImagePublicUrl(image.storage_path),
       sortOrder: image.sort_order,
+      sample: (image.ai_attributes as { sample?: unknown } | null)?.sample === true,
       aiStatus: image.extraction_status,
       suggestion: image.extraction_status === "complete" ? readStoredSuggestion(image.ai_attributes) : null,
     }));
@@ -112,19 +115,24 @@ export async function listAdminProducts(params: ListParams): Promise<{ page: Pag
   };
 }
 
+// The first real photo of each. A sample picture ("photo coming soon") doesn't count: those get the website's drawing.
 async function loadThumbnails(productIds: string[]): Promise<Map<string, string>> {
   if (!productIds.length) return new Map();
   const supabase = await createSupabaseServerClient();
   const { data, error } = await supabase
     .from("products")
-    .select("id, product_images(storage_path)")
+    .select("id, product_images(storage_path, sample:ai_attributes->sample)")
     .in("id", productIds)
     .order("sort_order", { referencedTable: "product_images" })
     .order("id", { referencedTable: "product_images" })
-    .limit(1, { referencedTable: "product_images" })
-    .returns<{ id: string; product_images: { storage_path: string }[] }[]>();
+    .returns<{ id: string; product_images: { storage_path: string; sample: unknown }[] }[]>();
   if (error) throw new Error(`Could not load product photos: ${error.message}`);
-  return new Map(data.flatMap((row) => (row.product_images[0] ? [[row.id, productImagePublicUrl(row.product_images[0].storage_path)] as const] : [])));
+  return new Map(
+    data.flatMap((row) => {
+      const photo = row.product_images.find((image) => image.sample !== true);
+      return photo ? [[row.id, productImagePublicUrl(photo.storage_path)] as const] : [];
+    }),
+  );
 }
 
 export async function getAdminProduct(productId: string): Promise<AdminProduct | null> {

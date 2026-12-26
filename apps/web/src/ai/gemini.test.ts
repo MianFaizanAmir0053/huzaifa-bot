@@ -158,6 +158,27 @@ describe("model health", () => {
     busyIsDown = false;
   });
 
+  it("benches a model longer each time it fails again, up to half an hour", async () => {
+    let busyIsDown = true;
+    const fetchImpl = vi.fn<typeof fetch>(async (url) => (String(url).includes("/busy:") && busyIsDown ? fail(503) : ok()));
+    // "busy" is the only model asked, so it is tried again at once.
+    const go = () => generateGeminiJson({ ...request(["a".repeat(30)], fetchImpl), model: "busy" }).catch(() => undefined);
+    const benchedAfter = (minutes: number) => orderByHealth(["busy", "healthy"], Date.now() + minutes * 60_000)[0] === "healthy";
+
+    await go();
+    expect([benchedAfter(4), benchedAfter(6)]).toEqual([true, false]);
+    await go();
+    expect([benchedAfter(9), benchedAfter(11)]).toEqual([true, false]);
+    for (let failure = 0; failure < 4; failure += 1) await go();
+    expect([benchedAfter(29), benchedAfter(31)]).toEqual([true, false]);
+
+    busyIsDown = false;
+    await go();
+    busyIsDown = true;
+    await go();
+    expect([benchedAfter(4), benchedAfter(6)]).toEqual([true, false]);
+  });
+
   it("benches a rate-limited model for only a minute", async () => {
     const fetchImpl = vi.fn<typeof fetch>(async (url) => (String(url).includes("/limited:") ? fail(429) : ok()));
     await generateGeminiJson({ ...request(["a".repeat(30)], fetchImpl), model: "limited", fallbackModels: ["free"] });
@@ -185,6 +206,68 @@ describe("model health", () => {
     expect(result.model).toBe("lite");
     expect(Date.now() - started).toBeLessThan(3_000);
     expect(attempts).toEqual(["pro timeout", "flash skipped: out of time for preferred models", "lite ok"]);
+  });
+});
+
+describe("head start of the last model", () => {
+  const later = <T,>(ms: number, value: () => T) => new Promise<T>((resolve) => setTimeout(() => resolve(value()), ms));
+  const hangs = (init: RequestInit | undefined) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "TimeoutError" })));
+    });
+  const ask = async (answer: (model: string, init: RequestInit | undefined, call: number) => Promise<Response>, options: { budgetMs?: number } = {}) => {
+    const calls: string[] = [];
+    const attempts: string[] = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+      const model = String(url).match(/models\/([^:]+):/)![1]!;
+      calls.push(model);
+      return answer(model, init, calls.filter((other) => other === model).length);
+    });
+    const started = Date.now();
+    const result = await generateGeminiJson({
+      ...request(["a".repeat(30)], fetchImpl),
+      model: "pro",
+      fallbackModels: ["lite"],
+      timeoutMs: 15_000,
+      lastResortAfterMs: 1_500,
+      onAttempt: (attempt) => void attempts.push(`${attempt.model} ${attempt.outcome}`),
+      ...options,
+    });
+    return { model: result.model, ms: Date.now() - started, calls, attempts };
+  };
+
+  it("has its answer ready when the preferred models' time is up", async () => {
+    const { model, ms, calls, attempts } = await ask((name, init) => (name === "pro" ? hangs(init) : later(400, ok)));
+    expect(model).toBe("lite");
+    // Asked after 0.5 s, answered at 0.9 s: nothing is left to wait for at 1.5 s.
+    expect(ms).toBeLessThan(1_800);
+    expect(calls).toEqual(["pro", "lite"]);
+    expect(attempts).toEqual(["pro timeout", "lite ok"]);
+  });
+
+  it("is dropped, and not reported, when a preferred model answers in its time", async () => {
+    const { model, attempts } = await ask((name) => (name === "pro" ? later(1_250, ok) : later(50, ok)));
+    expect(model).toBe("pro");
+    expect(attempts).toEqual(["pro ok"]);
+  });
+
+  it("isn't needed when the preferred model fails or answers quickly", async () => {
+    expect((await ask(async (name) => (name === "pro" ? fail(503) : later(1_200, ok)))).calls).toEqual(["pro", "lite"]);
+    resetModelHealth();
+    expect((await ask(async () => ok())).calls).toEqual(["pro"]);
+  });
+
+  it("asks the last model again when its early call failed", async () => {
+    const { model, calls, attempts } = await ask(async (name, init, call) => (name === "pro" ? hangs(init) : call === 1 ? fail(503) : ok()));
+    expect(model).toBe("lite");
+    expect(calls).toEqual(["pro", "lite", "lite"]);
+    expect(attempts).toEqual(["pro timeout", "lite 503", "lite ok"]);
+  });
+
+  it("still answers when the whole budget is shorter than the preferred models' time", async () => {
+    const { model, ms } = await ask((name, init) => (name === "pro" ? hangs(init) : later(200, ok)), { budgetMs: 1_400 });
+    expect(model).toBe("lite");
+    expect(ms).toBeLessThan(1_700);
   });
 });
 
@@ -255,6 +338,19 @@ describe("quota edge cases", () => {
     const result = await generateGeminiJson(request(["a".repeat(30), "b".repeat(30), "c".repeat(30)], fetchImpl));
     expect(result.json).toEqual({ ok: true });
     expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it("benches a preferred model that hung until the shared limit, so the next message doesn't wait for it again", async () => {
+    const calls: string[] = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (url) => {
+      calls.push(String(url).match(/models\/([^:]+):/)![1]!);
+      if (String(url).includes("/lite:")) return ok();
+      throw Object.assign(new Error("timed out"), { name: "TimeoutError" });
+    });
+    const go = () => generateGeminiJson({ ...request(["a".repeat(30)], fetchImpl), model: "pro", fallbackModels: ["lite"], timeoutMs: 15_000, lastResortAfterMs: 12_000 });
+    await go();
+    await go();
+    expect(calls).toEqual(["pro", "lite", "lite"]);
   });
 
   it("doesn't bench a healthy preferred model that the time cap cut short", async () => {

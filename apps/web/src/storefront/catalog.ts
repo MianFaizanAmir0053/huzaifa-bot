@@ -1,11 +1,13 @@
 import "server-only";
 import { cache } from "react";
-import { compareSizes } from "@/catalog/admin/validation";
 import { isMissingSchema } from "@/catalog/repository";
+import { hasUnknownSizes, isInStock } from "@/catalog/search";
 import { createSupabaseServiceClient, productImagePublicUrl } from "@/lib/supabase/service";
 import { DEFAULT_SHOP_SETTINGS, type ShopSettings } from "@/shop/settings";
 import { loadShopSettings } from "@/shop/settings-store";
-import { isInStock, isOnSale, type StoreItem } from "./filter";
+import { isOnSale, type StoreItem } from "./filter";
+import { drawingOf, type Drawing } from "./garments";
+import { recordedSizes, sizePicker } from "./sizes";
 import { productHref, type StoreProduct } from "./types";
 
 // The live catalog for the store. Customers are anonymous and the tables are closed to them (RLS), so it is read with
@@ -14,10 +16,8 @@ import { productHref, type StoreProduct } from "./types";
 // PostgREST answers at most 1,000 rows per request.
 const PAGE = 1_000;
 const MAX_PRODUCTS = 10_000;
-// Every instance keeps a copy this long; checkout always reads fresh stock and prices.
+// Every instance keeps a copy this long.
 const CACHE_MS = 20_000;
-// Sizes with this many pieces or fewer are shown as nearly gone.
-const LOW_STOCK = 2;
 
 type Row = {
   id: string;
@@ -35,11 +35,11 @@ type Row = {
   style_group?: string | null;
   created_at: string;
   product_variants: { size_label: string; normalized_size: string; stock_qty: number }[];
-  product_images: { id: string; storage_path: string; sort_order: number; ai_description: string | null }[];
+  product_images: { id: string; storage_path: string; sort_order: number; ai_description: string | null; sample?: unknown }[];
 };
 
 const BASE_COLUMNS =
-  "id, sku, name, description, category, color, material, style_tags, aliases, price_pkr, created_at, product_variants(size_label, normalized_size, stock_qty), product_images(id, storage_path, sort_order, ai_description)";
+  "id, sku, name, description, category, color, material, style_tags, aliases, price_pkr, created_at, product_variants(size_label, normalized_size, stock_qty), product_images(id, storage_path, sort_order, ai_description, sample:ai_attributes->sample)";
 const STORE_COLUMNS = `${BASE_COLUMNS}, compare_at_price_pkr, featured, style_group`;
 
 let cached: { items: StoreItem[]; at: number } | undefined;
@@ -51,7 +51,8 @@ export function forgetStoreCatalog(): void {
 }
 
 function toItem(row: Row): StoreItem {
-  const images = [...row.product_images].sort((a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id));
+  // A "photo coming soon" picture (photos/store.ts) is for the WhatsApp bot. The site draws the garment instead.
+  const images = row.product_images.filter((image) => image.sample !== true).sort((a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id));
   return {
     id: row.id,
     sku: row.sku,
@@ -96,8 +97,13 @@ async function fetchItems(columns: string): Promise<StoreItem[]> {
   return items;
 }
 
+// Every published product.
 export async function loadStoreItems(options: { fresh?: boolean } = {}): Promise<StoreItem[]> {
-  if (options.fresh) {
+  return loadAllItems(options.fresh ?? false);
+}
+
+async function loadAllItems(fresh: boolean): Promise<StoreItem[]> {
+  if (fresh) {
     const items = await fetchItems(STORE_COLUMNS);
     cached = { items, at: Date.now() };
     return items;
@@ -137,14 +143,15 @@ export function toStoreProduct(item: StoreItem): StoreProduct {
     styleGroup: item.styleGroup,
     createdAt: item.createdAt,
     images: item.imagePaths.map(productImagePublicUrl),
-    sizes: [...item.variants]
-      .sort((a, b) => compareSizes(a.normalizedSize, b.normalizedSize))
-      .map((variant) => ({ size: variant.size, normalized: variant.normalizedSize, inStock: variant.stockQty > 0, low: variant.stockQty > 0 && variant.stockQty <= LOW_STOCK })),
+    drawing: drawingOf(item),
+    sizes: recordedSizes(item),
+    sizesUnknown: hasUnknownSizes(item),
+    needsSize: sizePicker(item) !== null,
     inStock: isInStock(item),
   };
 }
 
-export type Colorway = { href: string; color: string; image: string | null; current: boolean; inStock: boolean };
+export type Colorway = { href: string; color: string; image: string | null; drawing: Drawing; current: boolean; inStock: boolean };
 
 // The same design in its other colours (including this one), or nothing when there is only one.
 export function colorwaysOf(all: readonly StoreItem[], item: StoreItem): Colorway[] {
@@ -157,6 +164,7 @@ export function colorwaysOf(all: readonly StoreItem[], item: StoreItem): Colorwa
       href: productHref(other.sku),
       color: other.color ?? other.name,
       image: other.imagePaths[0] ? productImagePublicUrl(other.imagePaths[0]) : null,
+      drawing: drawingOf(other),
       current: other.id === item.id,
       inStock: isInStock(other),
     }));

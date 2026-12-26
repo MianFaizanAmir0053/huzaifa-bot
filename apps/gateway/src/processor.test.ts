@@ -321,6 +321,46 @@ describe("MessageProcessor reliability", () => {
       },
     ]);
   });
+
+  it("keeps a reply while WhatsApp reconnects, and sends it once it's back", async () => {
+    const { brain, reports } = scriptedBrain([
+      { actionId: actionIds[0], recipientChatId: customer, type: "text", text: "Got your order request" },
+      { actionId: actionIds[1], recipientChatId: "923249469424@c.us", type: "text", text: "New order request" },
+    ]);
+    const transport = new TestTransport();
+    let waited = 0;
+    const calls: string[] = [];
+    transport.sendText = async (_chatId, text) => {
+      calls.push(text);
+      if (waited < 150_000) throw new NotSentError("WhatsApp can't send yet (still connecting)", true);
+      return `sent-${calls.length}`;
+    };
+    const sleep = async (ms: number) => { waited += ms; };
+    await new MessageProcessor(transport, brain, { sleep, mergeWindowMs: 0 }).enqueue(textMessage());
+    expect(calls.filter((text) => text === "New order request")).toHaveLength(1);
+    expect(reports).toEqual([
+      {
+        acknowledgements: [
+          { actionId: actionIds[0], status: "sent", providerMessageId: `sent-${calls.length - 1}` },
+          { actionId: actionIds[1], status: "sent", providerMessageId: `sent-${calls.length}` },
+        ],
+      },
+    ]);
+  });
+
+  it("gives up on a reply when WhatsApp stays away for minutes", async () => {
+    const { brain, reports } = scriptedBrain([{ actionId: actionIds[0], recipientChatId: customer, type: "text", text: "one" }]);
+    const transport = new TestTransport();
+    transport.sendText = async () => {
+      throw new NotSentError("WhatsApp not ready (error)", true);
+    };
+    let waited = 0;
+    const sleep = async (ms: number) => { waited += ms; };
+    await new MessageProcessor(transport, brain, { sleep, mergeWindowMs: 0 }).enqueue(textMessage());
+    expect(waited).toBeGreaterThan(3 * 60_000);
+    expect(waited).toBeLessThan(6 * 60_000);
+    expect(reports).toEqual([{ acknowledgements: [{ actionId: actionIds[0], status: "failed", errorCode: "send_failed" }] }]);
+  });
 });
 
 describe("LID chats", () => {
@@ -358,10 +398,14 @@ const actionIds = [
 // Plain response double: no body stream internals, so it also works under fake timers.
 const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body }) as unknown as Response;
 
-// Brain double that answers every turn with `actions` and records turns and delivery reports.
-function scriptedBrain(actions: unknown[]) {
+const failed = (status: number) => ({ ok: false, status }) as unknown as Response;
+
+// Brain double that answers every turn with `actions` and records turns and delivery reports. It hears a voice note's
+// bytes as its words; nobody can make out "mmm", and "crash" makes it fail.
+function scriptedBrain(actions: unknown[], { uploadsFail = false } = {}) {
   const turns: Array<Record<string, unknown>> = [];
   const reports: unknown[] = [];
+  const heard: string[] = [];
   const brain = new BrainClient({
     baseUrl: "https://brain.example.com",
     hmacSecret: secret,
@@ -369,6 +413,7 @@ function scriptedBrain(actions: unknown[]) {
     fetchImplementation: async (input, init) => {
       const url = input.toString();
       if (url.endsWith("/api/gateway/media-upload")) {
+        if (uploadsFail) return failed(500);
         return json({
           bucket: "inbound-media",
           objectPath: "messages/chat/photo.png",
@@ -378,6 +423,11 @@ function scriptedBrain(actions: unknown[]) {
       }
       if (url.startsWith("https://project.supabase.co/")) return json({});
       const body = JSON.parse(String(init?.body));
+      if (url.endsWith("/api/gateway/voice")) {
+        const words = Buffer.from(body.dataBase64, "base64").toString();
+        heard.push(words);
+        return words === "crash" ? failed(503) : json({ said: words === "mmm" ? null : words });
+      }
       if (url.endsWith("/api/gateway/deliveries")) {
         reports.push(body);
         return json({ updated: body.acknowledgements.length });
@@ -386,8 +436,88 @@ function scriptedBrain(actions: unknown[]) {
       return json({ eventId: body.eventId, duplicate: false, actions });
     },
   });
-  return { brain, turns, reports };
+  return { brain, turns, reports, heard };
 }
+
+describe("voice notes, videos and what can't be opened", () => {
+  const voice = (words: string) => ({ text: undefined, voice: { mimeType: "audio/ogg; codecs=opus", dataBase64: Buffer.from(words).toString("base64") } });
+  const picture = { mimeType: "image/jpeg", dataBase64: Buffer.from([1, 2, 3]).toString("base64") };
+
+  it("answers what was said like what was typed, all in the order it came", async () => {
+    const { brain, turns } = scriptedBrain([]);
+    const processor = new MessageProcessor(new TestTransport(), brain, { sleep: noSleep, mergeWindowMs: 20 });
+    await Promise.all([
+      processor.enqueue(textMessage({ id: "m1", text: "salam" })),
+      processor.enqueue(textMessage({ id: "m2", ...voice("hoodie hai?") })),
+      processor.enqueue(textMessage({ id: "m3", text: "L size" })),
+      processor.enqueue(textMessage({ id: "m4", ...voice("black wali") })),
+    ]);
+    expect(turns).toEqual([expect.objectContaining({ eventId: "m4", type: "text", text: "salam\nhoodie hai?\nL size\nblack wali", spoken: true })]);
+    expect(turns[0]).not.toHaveProperty("unopened");
+  });
+
+  it("writes a voice note down from the moment it comes in, while the customer may still be adding to it", async () => {
+    const { brain, turns, heard } = scriptedBrain([]);
+    const processor = new MessageProcessor(new TestTransport(), brain, { sleep: noSleep, mergeWindowMs: 60_000, maxMergeWaitMs: 60_000 });
+    void processor.enqueue(textMessage({ id: "m1", ...voice("hoodie hai?") }));
+    await vi.waitFor(() => expect(heard).toEqual(["hoodie hai?"]));
+    expect(turns).toEqual([]);
+    await processor.enqueue(textMessage({ id: "m2", text: "ye wali", media: picture }));
+    expect(turns).toEqual([expect.objectContaining({ eventId: "m2", type: "image", text: "hoodie hai?\nye wali", spoken: true })]);
+    expect(heard).toHaveLength(1);
+  });
+
+  it("tells the brain about a note nobody could make out, along with the words around it", async () => {
+    const warnings: unknown[] = [];
+    const logger = { warn: (...line: unknown[]) => void warnings.push(line), error() {} };
+    const ask = async (...messages: Parameters<typeof textMessage>[0][]) => {
+      const { brain, turns, heard } = scriptedBrain([]);
+      const transport = new TestTransport();
+      const processor = new MessageProcessor(transport, brain, { sleep: noSleep, mergeWindowMs: 20, logger });
+      await Promise.all(messages.map((message, index) => processor.enqueue(textMessage({ id: `m${index}`, ...message }))));
+      expect(turns).toHaveLength(1);
+      expect(transport.sent).toEqual([]);
+      return { turn: turns[0], heard };
+    };
+    const alone = await ask(voice("mmm"));
+    expect(alone.turn).toMatchObject({ type: "text", unopened: "voice" });
+    for (const missing of ["text", "spoken"]) expect(alone.turn).not.toHaveProperty(missing);
+    expect((await ask(voice("mmm"), { text: "price?" })).turn).toMatchObject({ text: "price?", unopened: "voice" });
+    expect((await ask(voice("hoodie hai?"), voice("mmm"))).turn).toMatchObject({ text: "hoodie hai?", spoken: true, unopened: "voice" });
+    expect(warnings).toEqual([]);
+    // The brain's side fails for it: asked again twice, like any other call. The sound never gets into the log.
+    const failing = await ask(voice("crash"));
+    expect(failing.turn).toMatchObject({ unopened: "voice" });
+    expect(failing.heard).toHaveLength(3);
+    expect(warnings).toEqual([[{ messageId: "m0", error: expect.stringContaining("503") }, "Voice note not written down"]]);
+  });
+
+  it("says that a picture is of a video, and what never opened", async () => {
+    const { brain, turns } = scriptedBrain([]);
+    const processor = new MessageProcessor(new TestTransport(), brain, { sleep: noSleep, mergeWindowMs: 0 });
+    await processor.enqueue(textMessage({ id: "m1", text: "ye hai?", media: picture, fromVideo: true }));
+    await processor.enqueue(textMessage({ id: "m2", text: undefined, media: picture }));
+    await processor.enqueue(textMessage({ id: "m3", text: undefined, unopened: "video" }));
+    await processor.enqueue(textMessage({ id: "m4", text: "ye hai?", unopened: "photo" }));
+    expect(turns.map(({ eventId, type, text, fromVideo, unopened }) => ({ eventId, type, text, fromVideo, unopened }))).toEqual([
+      { eventId: "m1", type: "image", text: "ye hai?", fromVideo: true, unopened: undefined },
+      { eventId: "m2", type: "image", text: undefined, fromVideo: undefined, unopened: undefined },
+      { eventId: "m3", type: "text", text: undefined, fromVideo: undefined, unopened: "video" },
+      { eventId: "m4", type: "text", text: "ye hai?", fromVideo: undefined, unopened: "photo" },
+    ]);
+  });
+
+  it("leaves it to the brain to answer for a picture that couldn't be uploaded", async () => {
+    const { brain, turns } = scriptedBrain([], { uploadsFail: true });
+    const transport = new TestTransport();
+    const processor = new MessageProcessor(transport, brain, { sleep: noSleep, mergeWindowMs: 0 });
+    await processor.enqueue(textMessage({ id: "m1", text: undefined, media: picture }));
+    await processor.enqueue(textMessage({ id: "m2", text: "ye hai?", media: picture, fromVideo: true }));
+    expect(turns).toEqual([expect.objectContaining({ eventId: "m1", type: "text", unopened: "photo" }), expect.objectContaining({ eventId: "m2", type: "text", text: "ye hai?", unopened: "video" })]);
+    for (const turn of turns) expect(turn).not.toHaveProperty("fromVideo");
+    expect(transport.sent).toEqual([]);
+  });
+});
 
 describe("bursts", () => {
   afterEach(() => {
@@ -411,6 +541,18 @@ describe("bursts", () => {
       displayName: "Ayesha",
       occurredAt: "2026-09-28T12:00:04.000Z",
     });
+  });
+
+  it("passes on every message a burst replied to, once", async () => {
+    const { brain, turns } = scriptedBrain([]);
+    const processor = new MessageProcessor(new TestTransport(), brain, { sleep: noSleep, mergeWindowMs: 20 });
+    await Promise.all([
+      processor.enqueue(textMessage({ id: "m1", text: "ye wali", quotedText: "*BDG Hoodie*" })),
+      processor.enqueue(textMessage({ id: "m2", text: "aur ye", quotedText: "*Zara Hoodie*" })),
+      processor.enqueue(textMessage({ id: "m3", text: "L size", quotedText: "*Zara Hoodie*" })),
+    ]);
+    expect(turns).toHaveLength(1);
+    expect(turns[0]).toMatchObject({ text: "ye wali\naur ye\nL size", quoted: ["*BDG Hoodie*", "*Zara Hoodie*"] });
   });
 
   it("answers at once when a photo arrives, with the texts before it", async () => {
@@ -632,6 +774,37 @@ describe("image actions", () => {
     ]);
   });
 
+  it("sends photos from the local database over plain http in development, still only from its configured origin", async () => {
+    const local = "http://127.0.0.1:15421/storage/v1/object/public/product-images/kurta-green.jpg";
+    const { brain, reports } = scriptedBrain([
+      { actionId: actionIds[0], recipientChatId: customer, type: "image", objectPath: "kurta-green.jpg", url: local, caption: "Green kurta" },
+      { actionId: actionIds[1], recipientChatId: customer, type: "image", objectPath: "x.jpg", url: "http://localhost:15421/storage/v1/object/public/product-images/x.jpg" },
+    ]);
+    const transport = new TestTransport();
+    await new MessageProcessor(transport, brain, { sleep: noSleep, mergeWindowMs: 0, mediaOrigin: "http://127.0.0.1:15421" }).enqueue(textMessage());
+    expect(transport.images).toEqual([{ chatId: customer, url: local, caption: "Green kurta" }]);
+    expect(reports).toEqual([
+      {
+        acknowledgements: [
+          { actionId: actionIds[0], status: "sent", providerMessageId: "image-1" },
+          { actionId: actionIds[1], status: "failed", errorCode: "invalid_media_url" },
+        ],
+      },
+    ]);
+  });
+
+  it("never fetches a photo over plain http from another machine, even from its configured origin", async () => {
+    const { brain, reports } = scriptedBrain([
+      { actionId: actionIds[0], recipientChatId: customer, type: "image", objectPath: "x.jpg", url: "http://10.0.0.5:15421/storage/v1/object/public/product-images/x.jpg" },
+    ]);
+    const transport = new TestTransport();
+    await new MessageProcessor(transport, brain, { sleep: noSleep, mergeWindowMs: 0, mediaOrigin: "http://10.0.0.5:15421" }).enqueue(textMessage());
+    // The shared contract already refuses such a reply, so the customer gets the fallback and no photo is fetched.
+    expect(transport.images).toEqual([]);
+    expect(transport.sent).toEqual([{ chatId: customer, text: FALLBACK_REPLY }]);
+    expect(reports).toEqual([]);
+  });
+
   it("sends the caption as text when the photo can't be sent", async () => {
     const { brain, reports } = scriptedBrain([
       { actionId: actionIds[0], recipientChatId: customer, type: "image", objectPath: "kurta-green.jpg", url: photo, caption: "*Green kurta*\nRs 3,500" },
@@ -786,107 +959,5 @@ describe("owner messages", () => {
     await expect(brain.reportOwnerMessage(photoMessage)).resolves.toEqual({ recorded: true, paused: false });
     answer = { recorded: "yes" };
     await expect(brain.reportOwnerMessage(photoMessage)).rejects.toThrow();
-  });
-});
-
-describe("scheduled follow-ups", () => {
-  const reminder = (index: number, recipientChatId = customer) => ({
-    actionId: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
-    recipientChatId,
-    type: "text" as const,
-    text: `Reminder ${index}`,
-  });
-
-  it("types, sends and reports each chat's follow-ups, one chat after another", async () => {
-    const { brain, reports } = scriptedBrain([]);
-    const transport = new TestTransport();
-    const sleep = async (ms: number) => {
-      transport.events.push(`sleep:${ms}`);
-    };
-    await new MessageProcessor(transport, brain, { sleep, scheduledGapMs: 4_000 }).sendScheduled([reminder(1), reminder(2, shopOwner)]);
-    expect(transport.events).toEqual([
-      `typing:${customer}:on`,
-      "sleep:900",
-      `text:${customer}:Reminder 1`,
-      `typing:${customer}:off`,
-      "sleep:4000",
-      `typing:${shopOwner}:on`,
-      "sleep:900",
-      `text:${shopOwner}:Reminder 2`,
-      `typing:${shopOwner}:off`,
-    ]);
-    expect(reports).toEqual([
-      {
-        acknowledgements: [
-          { actionId: reminder(1).actionId, status: "sent", providerMessageId: "sent-1" },
-          { actionId: reminder(2).actionId, status: "sent", providerMessageId: "sent-2" },
-        ],
-      },
-    ]);
-  });
-
-  it("drops a follow-up for a chat whose customer is being answered or still typing", async () => {
-    let releaseTurn = () => {};
-    const brain = new BrainClient({
-      baseUrl: "https://brain.example.com",
-      hmacSecret: secret,
-      timeoutMs: 5_000,
-      fetchImplementation: async (input, init) => {
-        if (input.toString().endsWith("/deliveries")) return json({ updated: 1 });
-        const body = JSON.parse(String(init?.body));
-        await new Promise<void>((resolve) => {
-          releaseTurn = resolve;
-        });
-        return json({ eventId: body.eventId, duplicate: false, actions: [{ actionId: actionIds[0], recipientChatId: customer, type: "text", text: "Ji, M available hai" }] });
-      },
-    });
-    const transport = new TestTransport();
-    const processor = new MessageProcessor(transport, brain, { sleep: noSleep, mergeWindowMs: 0 });
-    const turn = processor.enqueue(textMessage({ id: "m1", chatId: customer, text: "confirm" }));
-    await vi.waitFor(() => expect(transport.events).toContain(`typing:${customer}:on`));
-    await processor.sendScheduled([reminder(1)]);
-    releaseTurn();
-    await turn;
-    expect(transport.sent.map((message) => message.text)).toEqual(["Ji, M available hai"]);
-
-    // A burst still inside its merge window counts too.
-    const { brain: idleBrain, reports } = scriptedBrain([]);
-    const typing = new MessageProcessor(new TestTransport(), idleBrain, { sleep: noSleep, mergeWindowMs: 60_000 });
-    void typing.enqueue(textMessage({ id: "m2", chatId: customer, text: "confirm" }));
-    await typing.sendScheduled([reminder(2)]);
-    expect(reports[0]).toEqual({ acknowledgements: [{ actionId: reminder(2).actionId, status: "failed", errorCode: "customer_active" }] });
-    await typing.drain();
-  });
-
-  it("holds follow-ups back from a chat the owner is handling", async () => {
-    const { brain, reports } = scriptedBrain([]);
-    const transport = new TestTransport();
-    const processor = new MessageProcessor(transport, brain, { sleep: noSleep });
-    await processor.reportOwnerMessage({ id: "owner-1", chatId: customer, alternateChatIds: [], occurredAt: "2026-10-06T10:00:00.000Z", type: "text", text: "Ji main dekhta hoon" });
-    await processor.sendScheduled([reminder(1), reminder(2, shopOwner)]);
-    expect(transport.sent).toEqual([{ chatId: shopOwner, text: "Reminder 2" }]);
-    expect(reports.at(-1)).toEqual({
-      acknowledgements: [
-        { actionId: reminder(1).actionId, status: "failed", errorCode: "owner_active" },
-        { actionId: reminder(2).actionId, status: "sent", providerMessageId: "sent-1" },
-      ],
-    });
-  });
-
-  it("keeps the round's valid follow-ups when one action is malformed", async () => {
-    const brain = new BrainClient({
-      baseUrl: "https://brain.example.com",
-      hmacSecret: secret,
-      timeoutMs: 1_000,
-      fetchImplementation: async () => json({ actions: [reminder(1), { ...reminder(2), text: "x".repeat(4_001) }] }),
-    });
-    await expect(brain.fetchFollowUps()).resolves.toEqual({ actions: [reminder(1)], invalid: 1 });
-  });
-
-  it("splits delivery reports into the brain's limit of 8", async () => {
-    const { brain, reports } = scriptedBrain([]);
-    const processor = new MessageProcessor(new TestTransport(), brain, { sleep: noSleep });
-    await processor.sendScheduled(Array.from({ length: 10 }, (_, index) => reminder(index + 1, `92300000000${index}@c.us`)));
-    expect(reports.map((report) => (report as { acknowledgements: unknown[] }).acknowledgements.length)).toEqual([8, 2]);
   });
 });

@@ -25,6 +25,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import extractZip from "extract-zip";
 import { parseGeminiKeys, parseModelList } from "../src/ai/gemini";
+import { compressPhoto } from "../src/photos/compress";
 import { getPublishBlockers, parseProductFields, PRODUCT_IMAGE_MAX_BYTES, type ProductFormValues, type VariantInput } from "../src/catalog/admin/validation";
 import { refreshProductEmbeddings } from "../src/catalog/embeddings";
 import { refreshProductImageEmbeddings } from "../src/catalog/image-embeddings";
@@ -285,15 +286,20 @@ async function main() {
   const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !serviceKey) throw new Error("NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required (apps/web/.env.local).");
   const geminiKeys = parseGeminiKeys(env.GEMINI_API_KEY);
-  const visionModel = env.GEMINI_MODEL_PRO || env.GEMINI_MODEL || "gemini-flash-latest";
-  const visionFallbacks = parseModelList(`${env.GEMINI_MODEL_FALLBACKS ?? ""},${env.GEMINI_MODEL_FAST ?? "gemini-flash-lite-latest"}`);
-  if (suggest && !geminiKeys.length) throw new Error("--suggest needs GEMINI_API_KEY.");
+  // Photos are read through AI_BASE_URL (OpenAI-compatible) when it and AI_API_KEY are set, else through Gemini.
+  const compatible = env.AI_BASE_URL && parseGeminiKeys(env.AI_API_KEY).length ? { baseUrl: env.AI_BASE_URL, keys: parseGeminiKeys(env.AI_API_KEY) } : null;
+  const visionKeys = compatible?.keys ?? geminiKeys;
+  const visionModel = compatible ? env.AI_MODEL_PRO || "gemini-3.6-flash" : env.GEMINI_MODEL_PRO || env.GEMINI_MODEL || "gemini-flash-latest";
+  const visionFallbacks = compatible
+    ? parseModelList(`${env.AI_MODEL_FALLBACKS ?? ""},${env.AI_MODEL_FAST ?? "deepseek-v4.1-flash"}`)
+    : parseModelList(`${env.GEMINI_MODEL_FALLBACKS ?? ""},${env.GEMINI_MODEL_FAST ?? "gemini-flash-lite-latest"}`);
+  if (suggest && !visionKeys.length) throw new Error("--suggest needs AI_API_KEY or GEMINI_API_KEY.");
 
   // Reads one photo with Gemini; a rate limit waits and tries again twice (free-tier keys hit it in bursts).
   const readPhoto = async (image: LoadedImage): Promise<{ suggestion: ImageSuggestion; model: string }> => {
     for (let attempt = 0; ; attempt += 1) {
       try {
-        const result = await suggestFromProductImage({ apiKey: geminiKeys, model: visionModel, fallbackModels: visionFallbacks, imageBase64: image.bytes.toString("base64"), mimeType: image.mimeType });
+        const result = await suggestFromProductImage({ apiKey: visionKeys, baseUrl: compatible?.baseUrl, model: visionModel, fallbackModels: visionFallbacks, imageBase64: image.bytes.toString("base64"), mimeType: image.mimeType });
         await sleep(1_500); // stay well under free-tier request rates
         return result;
       } catch (error) {
@@ -400,8 +406,10 @@ async function main() {
       const { data: currentImages } = existing ? await client.from("product_images").select("storage_path, sort_order").eq("product_id", existing.id) : { data: [] };
       const knownPaths = new Set((currentImages ?? []).map((image) => image.storage_path as string));
       const imported = new Set(record?.photos ?? []);
-      const isNew = (image: LoadedImage) => !imported.has(image.sha256) && !(existing && knownPaths.has(contentAddressedImageName(existing.id, image.sha256, image.mimeType)));
-      for (const image of images) if (!isNew(image) && existing && knownPaths.has(contentAddressedImageName(existing.id, image.sha256, image.mimeType))) inProduct.add(image.sha256);
+      // Named after the file it came from. Stored as a JPEG; ones imported before photos were compressed keep their own type.
+      const isStored = (image: LoadedImage) => existing && [image.mimeType, "image/jpeg" as const].some((type) => knownPaths.has(contentAddressedImageName(existing.id, image.sha256, type)));
+      const isNew = (image: LoadedImage) => !imported.has(image.sha256) && !isStored(image);
+      for (const image of images) if (isStored(image)) inProduct.add(image.sha256);
       const newImages = images.filter(isNew);
 
       // From a chat, a product already in the shop takes the line only if it hasn't had it (or a later one) before.
@@ -499,19 +507,21 @@ async function main() {
       let nextSort = Math.max(-1, ...(currentImages ?? []).map((image) => image.sort_order as number)) + 1;
       report.imagesSkipped = images.length - newImages.length;
       for (const image of newImages) {
-        const storagePath = contentAddressedImageName(productId, image.sha256, image.mimeType);
+        const storagePath = contentAddressedImageName(productId, image.sha256, "image/jpeg");
         if (knownPaths.has(storagePath)) {
           report.imagesSkipped += 1;
           inProduct.add(image.sha256);
           continue;
         }
+        const photo = await compressPhoto(image.bytes);
         const { error: uploadError } = await client.storage
           .from("product-images")
-          .upload(storagePath, image.bytes, { contentType: image.mimeType, upsert: true, cacheControl: "31536000" });
+          .upload(storagePath, photo.bytes, { contentType: photo.mimeType, upsert: true, cacheControl: "31536000" });
         if (uploadError) throw new Error(`upload ${image.path} failed: ${uploadError.message}`);
         const { data: inserted, error: insertError } = await client
           .from("product_images")
-          .insert({ product_id: productId, storage_path: storagePath, sort_order: nextSort })
+          // tools/candela-report/sample-photos.mjs names its stand-in pictures so: a real photo replaces them.
+          .insert({ product_id: productId, storage_path: storagePath, sort_order: nextSort, ...(/-sample\.jpg$/i.test(image.path) ? { ai_attributes: { sample: true } } : {}) })
           .select("id")
           .single<{ id: string }>();
         if (insertError) throw new Error(`photo row ${image.path} failed: ${insertError.message}`);

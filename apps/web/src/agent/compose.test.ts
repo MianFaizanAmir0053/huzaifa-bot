@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { browseCatalog, extractFilters, hasProductIntent, searchCatalog, type CatalogItem } from "../catalog/search";
 import { shopStatus, DEFAULT_SHOP_SETTINGS } from "../shop/settings";
-import { amountsIn, composeReply, createProductRefs, refFor, stripInventedFacts } from "./compose";
-import { clearLanguage, detectLanguage, fallbackDraft } from "./fallback";
+import { amountsIn, composeReply, createProductRefs, refFor, stripInventedFacts, type ComposeInput, type ProductRefs } from "./compose";
+import { clearLanguage, detectLanguage, fallbackDraft, mixesLanguages, type FallbackInput } from "./fallback";
 import { formatHistory, historyFromMessages, shownProductIds, type StoredMessage } from "./memory";
 
 const kurta: CatalogItem = {
@@ -106,6 +106,32 @@ describe("fact checker (review findings)", () => {
     }
   });
 
+  it("lets the number of one of their orders be said, never as money", () => {
+    const refs = createProductRefs();
+    refFor(refs, kurta);
+    const readBackNumbers = amountsIn("1639");
+    const issues = (text: string) =>
+      composeReply({ draft: { language: "roman_ur", messages: [text], showProducts: [] }, chatId: "c", refs, products: new Map([[kurta.id, kurta]]), publicUrl: () => "", readBackNumbers }).issues.join(" | ");
+    expect(issues("Aap ka order #1639 courier ke paas hai 👇")).toBe("");
+    expect(issues("آپ کا آرڈر #1639 راستے میں ہے")).toBe("");
+    for (const text of ["Order #1639 ka total Rs 1639 hai", "Order #1640 courier ke paas hai", "Ye kurta 1639 ka hai"]) {
+      expect(issues(text), text).toContain("amount");
+    }
+  });
+
+  it("takes the number in a product's name for the name, never for a price", () => {
+    const refs = createProductRefs();
+    const jeans = { ...kurta, id: "p511", name: "Levi's 511 Mid Blue Jeans", category: "jeans" };
+    refFor(refs, jeans);
+    const issues = (text: string, item = jeans) =>
+      composeReply({ draft: { language: "roman_ur", messages: [text], showProducts: [] }, chatId: "c", refs, products: new Map([[item.id, item]]), publicUrl: () => "" }).issues.join(" | ");
+    for (const text of ["Levi's 511 pasand aayi?", "Levis 511 ka order team ko bhej diya hai.", "Levi’s 511 ki qeemat card par hai.", "511 wali theek rahegi.", "BDG Hoodie aur Levi's 511 Mid Blue Jeans size 32 team ko bata diya hai."]) {
+      expect(issues(text), text).toBe("");
+    }
+    for (const text of ["Ye 511 ki hai", "Qeemat sirf 511", "Levi's 511 4500 ki hai", "Rs 511 mein mil jayegi", "Levi's 501 dekhein"]) expect(issues(text), text).toContain("amount");
+    expect(issues("Levi's 511 pasand aayi?", { ...jeans, name: "Blue Jeans" })).toContain("amount");
+  });
+
   it("treats '2 pieces wala suit' as a style, not a stock count", () => {
     expect(issuesOf("Ye 2 pieces wala suit hai")).toBe("");
     expect(issuesOf("Bas 2 pieces reh gaye")).toContain("quantity");
@@ -130,8 +156,13 @@ describe("fact checker (review findings)", () => {
     expect(text(["{{size:P1:M}} nahi hai, lekin {{sizes:P1}}."])).toBe("*Ruby Kurta* mein M size abhi khatam hai, lekin S size available hai.");
     // S is in stock: a wrong "nahi hai" from the model doesn't survive either.
     expect(text(["{{product:P1}} ka {{size:P1:S}} nahi hai."])).toBe("*Ruby Kurta* ka S size available hai.");
+    // A name typed out isn't repeated by the fact.
+    expect(text(["Ji, Ruby Kurta mein {{size:P1:S}}."])).toBe("Ji, Ruby Kurta mein S size available hai.");
+    expect(text(["{{size:P1:S}} size available hai."])).toBe("*Ruby Kurta* mein S size available hai.");
     expect(text(["{{size:P1:S}} bhi mil jayega."])).toBe("*Ruby Kurta* mein S size available hai.");
     expect(text(["Yes, {{size:P1:S}} is available."], "en")).toBe("Yes, *Ruby Kurta*: size S is in stock.");
+    // A fact that opens the sentence starts it with a capital letter.
+    expect(text(["{{product:P1}} it is! {{size:P1:S}}. Shall I tell the team?"], "en")).toBe("*Ruby Kurta* it is! Size S is in stock. Shall I tell the team?");
     // Words that start the next clause stay.
     expect(text(["{{size:P1:S}}, lein?"])).toBe("*Ruby Kurta* mein S size available hai, lein?");
     // Facts on separate lines stay on separate lines.
@@ -146,6 +177,29 @@ describe("fact checker (review findings)", () => {
     expect(text(["Ji, {{sizes:P1}}."], "roman_ur")).toBe("Ji, *Ruby Kurta* mein S size available hai.");
     expect(text(["{{product:P1}} {{sizes:P1}}."], "en")).toBe("*Ruby Kurta* in stock in size S.");
     expect(issuesOf("{{sizes:P1}}, lein?")).toBe("");
+  });
+
+  it("never says yes or no to a size the shop hasn't recorded", () => {
+    const plain = { ...kurta, variants: [{ size: "Ask us", normalizedSize: "ASKUS", stockQty: 40 }] };
+    const say = (message: string, language: "en" | "ur" | "roman_ur", show: string[] = []) => {
+      const refs = createProductRefs();
+      refFor(refs, plain);
+      const result = composeReply({ draft: { language, messages: [message], showProducts: show }, chatId: "c", refs, products: new Map([[plain.id, plain]]), publicUrl: () => "" });
+      expect(result.issues).toEqual([]);
+      return result.actions.map((action) => (action.type === "text" ? action.text : (action.caption ?? ""))).join("\n");
+    };
+    expect(say("Ji, {{size:P1:L}} hai.", "roman_ur")).toBe("Ji, *Ruby Kurta* mein L size team se confirm karna hoga.");
+    expect(say("{{sizes:P1}}.", "roman_ur")).toBe("*Ruby Kurta* stock mein hai, size team se confirm karna hoga.");
+    expect(say("{{size:P1:L}}.", "en")).toBe("*Ruby Kurta*: size L needs a quick check with our team.");
+    expect(say("{{product:P1}}: {{sizes:P1}}.", "en")).toBe("*Ruby Kurta*: in stock, but its sizes need a quick check with our team.");
+    // Both tags would say it twice.
+    expect(say("{{size:P1:L}}, aur {{sizes:P1}}. Order karna ho to bata dein.", "roman_ur")).toBe("*Ruby Kurta* mein L size team se confirm karna hoga. Order karna ho to bata dein.");
+    expect(say("{{sizes:P1}}, {{size:P1:L}}.", "roman_ur")).toBe("*Ruby Kurta* mein L size team se confirm karna hoga.");
+    for (const language of ["en", "ur", "roman_ur"] as const) {
+      const card = say("👇", language, ["P1"]);
+      expect(card).toMatch(/size|سائز/i);
+      expect(card).not.toMatch(/ask us|out of stock|stock mein nahi|دستیاب نہیں/i);
+    }
   });
 
   it("rejects long lines copied from the owner's example chats", () => {
@@ -218,27 +272,80 @@ describe("composeReply", () => {
     expect(compose(["100% cotton hai"]).issues).toEqual([]);
   });
 
-  it("puts product cards between the first message and the rest; no-photo items become one text card", () => {
+  // Each message up to the price: the words that point at the pieces, and the first one.
+  const openings = (result: ReturnType<typeof compose>) => result.actions.map((action) => (action.type === "text" ? action.text.split(/\n(?:Price|Qeemat):/)[0] : "image"));
+
+  it("puts what it shows between the first message and the rest; items without a photo go in the message that points at them", () => {
     const result = compose(["Ye dekhein 👇", "Size bata dein?"], ["P1"]);
-    expect(result.actions.map((action) => (action.type === "text" ? action.text.split("\n")[0] : "image"))).toEqual(["Ye dekhein 👇", "*Ruby Kurta*", "Size bata dein?"]);
+    // The card names the colour, so colours of one design never read as the same piece.
+    expect(openings(result)).toEqual(["Ye dekhein 👇\n\n*Ruby Kurta (red)*", "Size bata dein?"]);
     expect(result.shownProductIds).toEqual([kurta.id]);
   });
 
   it("sends cards right after the message that points at them", () => {
-    const firstLines = (messages: string[]) =>
-      compose(messages, ["P1"]).actions.map((action) => (action.type === "text" ? action.text.split("\n")[0] : "image"));
-    expect(firstLines(["Walaikum assalam bhai!", "Abhi ye available hai, dekhein 👇", "Kya pasand hai?"])).toEqual([
+    expect(openings(compose(["Walaikum assalam bhai!", "Abhi ye available hai, dekhein 👇", "Kya pasand hai?"], ["P1"]))).toEqual([
       "Walaikum assalam bhai!",
-      "Abhi ye available hai, dekhein 👇",
-      "*Ruby Kurta*",
+      "Abhi ye available hai, dekhein 👇\n\n*Ruby Kurta (red)*",
       "Kya pasand hai?",
     ]);
-    expect(firstLines(["Walaikum assalam!", "Kya pasand hai?"])).toEqual(["Walaikum assalam!", "*Ruby Kurta*", "Kya pasand hai?"]);
+    expect(openings(compose(["Walaikum assalam!", "Kya pasand hai?"], ["P1"]))).toEqual(["Walaikum assalam!\n\n*Ruby Kurta (red)*", "Kya pasand hai?"]);
   });
 
   it("sanitizes by dropping sentences with invented facts", () => {
     expect(stripInventedFacts("Bohat acha hai. Sirf Rs 999 mein! Le lein?")).toBe("Bohat acha hai. Le lein?");
     expect(compose(["Rs 999 only"], [], "en", true).actions).toEqual([]);
+  });
+});
+
+describe("sold-out products", () => {
+  const inStock: CatalogItem = { ...kurta, id: "44444444-4444-4444-8444-444444444444", sku: "KRT-2", name: "Emerald Lawn Kurta", color: "green", variants: [{ size: "M", normalizedSize: "M", stockQty: 2 }] };
+  const soldOut: CatalogItem = {
+    ...kurta,
+    id: "55555555-5555-4555-8555-555555555555",
+    sku: "KRT-3",
+    name: "Charcoal Kurta",
+    color: "grey",
+    variants: [
+      { size: "M", normalizedSize: "M", stockQty: 0 },
+      { size: "L", normalizedSize: "L", stockQty: 0 },
+    ],
+  };
+  // P1 is in stock, P2 sold out in every size.
+  const reply = (messages: string[], showProducts: string[], extra: Partial<ComposeInput> = {}, sanitize = false) => {
+    const refs = createProductRefs();
+    refFor(refs, inStock);
+    refFor(refs, soldOut);
+    const products = new Map([inStock, soldOut].map((product) => [product.id, product]));
+    return composeReply({ draft: { language: "roman_ur", messages, showProducts }, chatId: "c", refs, products, publicUrl: () => "", ...extra }, { sanitize });
+  };
+  const lines = (result: ReturnType<typeof reply>) => result.actions.map((action) => (action.type === "text" ? action.text.split("\nQeemat:")[0] : "image"));
+
+  it("never sends the card of a sold-out product the customer didn't ask for, with the model or without", () => {
+    for (const sanitize of [false, true]) {
+      const result = reply(["Ye dekhein 👇", "Koi pasand aye to bata dein."], ["P1", "P2"], {}, sanitize);
+      expect(result.shownProductIds).toEqual([inStock.id]);
+      expect(lines(result)).toEqual(["Ye dekhein 👇\n\n*Emerald Lawn Kurta (green)*", "Koi pasand aye to bata dein."]);
+      // The words still fit the card that goes: no rewrite needed.
+      expect(result.issues).toEqual([]);
+    }
+  });
+
+  it("sends it when the customer asked for that piece (by code, name or photo, or while discussing it), saying it's out of stock", () => {
+    for (const extra of [{ askedFor: new Set([soldOut.id]) }, { requested: new Set([soldOut.id]) }]) {
+      const result = reply(["Ye raha 👇", "Milte julte bhi dekh lein."], ["P2"], extra);
+      expect(result.shownProductIds).toEqual([soldOut.id]);
+      expect(result.actions[0]?.type === "text" ? result.actions[0].text : "").toMatch(/^Ye raha 👇\n\n\*Charcoal Kurta \(grey\)\*\n.*\nFilhal stock mein nahi/);
+    }
+  });
+
+  it("drops the words pointing at it when it was the only card, never sends it anyway, and asks the model for new words", () => {
+    const result = reply(["Ye dekhein 👇", "Koi aur rang chahiye?"], ["P2"]);
+    expect(result.shownProductIds).toEqual([]);
+    expect(lines(result)).toEqual(["Koi aur rang chahiye?"]);
+    expect(result.issues).toEqual(["P2 is OUT OF STOCK and they didn't ask for that very piece: don't show its card or offer it; show pieces in stock instead"]);
+    const alone = reply(["Ji, ye raha 👇"], ["P2"]);
+    expect(alone.shownProductIds).toEqual([]);
+    expect(alone.issues).toContain("empty reply");
   });
 });
 
@@ -273,8 +380,14 @@ describe("detectLanguage", () => {
   it("tells Urdu script, Roman Urdu and English apart", () => {
     expect(detectLanguage("سرخ قمیض ہے؟")).toBe("ur");
     expect(detectLanguage("Yr apke paas red shirt available ha?")).toBe("roman_ur");
+    for (const text of ["bdg hoodie L order karna hai", "zara hoodie krna hai order size m", "nike shoes lene hain mujhe", "please krdo order nike hoodie size L"]) expect(detectLanguage(text), text).toBe("roman_ur");
     expect(detectLanguage("Do you have red shirts?")).toBe("en");
     expect(detectLanguage("👍", "roman_ur")).toBe("roman_ur");
+    // English product words in Roman Urdu requests ("website", "link", "then").
+    expect(detectLanguage("website ka link bhej do")).toBe("roman_ur");
+    for (const text of ["Nike hoodie dikhayein", "mera size L"]) expect(detectLanguage(text), text).toBe("roman_ur");
+    for (const text of ["pens please", "penguin polo shirt"]) expect(detectLanguage(text), text).toBe("en");
+    expect(detectLanguage("Yehi dekha do then")).toBe("roman_ur");
   });
 
   it("only names a reply language when the message shows it clearly", () => {
@@ -294,7 +407,25 @@ describe("detectLanguage", () => {
     // Too short to tell: the chat's language decides.
     expect(clearLanguage("ok")).toBeUndefined();
     expect(clearLanguage("Hii brother")).toBeUndefined();
+    // A salaam opens a message in any language.
+    expect(clearLanguage("Assalam o Alaikum, do you have hoodies in large?")).toBe("en");
+    expect(clearLanguage("AoA bhai hoodie hai?")).toBe("roman_ur");
+    expect(clearLanguage("Assalam o alaikum")).toBe("roman_ur");
+    // Roman Urdu spelled with English words, and English with only the smallest ones.
+    expect(clearLanguage("is me L size he?")).toBe("roman_ur");
+    expect(clearLanguage("send me the website link")).toBe("en");
+    expect(mixesLanguages("do you have koi black hoodie")).toBe(true);
+    expect(["do you have a black hoodie", "koi black hoodie hai?", "is me L do"].map(mixesLanguages)).toEqual([false, false, false]);
     expect(clearLanguage("👍")).toBeUndefined();
+  });
+});
+
+describe("a stray @", () => {
+  const written = (text: string) =>
+    composeReply({ draft: { language: "roman_ur", messages: [text], showProducts: [] }, chatId: "c", refs: createProductRefs(), products: new Map(), publicUrl: () => "" }).actions.map((action) => (action.type === "text" ? action.text : ""));
+  it("is dropped from the front of a reply, a handle is kept", () => {
+    expect(written("@Ji, team check karegi.")).toEqual(["Ji, team check karegi."]);
+    expect(written("@huzaifa par dekhein.")).toEqual(["@huzaifa par dekhein."]);
   });
 });
 
@@ -323,6 +454,127 @@ describe("rules fallback", () => {
       "*Ruby Kurta* mein M size abhi khatam hai.",
       "Koi aur size ya design dekhna ho to bata dein.",
     ]);
+  });
+
+  const rules = (text: string, extra: Partial<Parameters<typeof fallbackDraft>[0]> = {}, language: "en" | "roman_ur" = "roman_ur") => {
+    const refs = createProductRefs();
+    const filters = extractFilters(text);
+    return fallbackDraft({
+      text,
+      language,
+      firstContact: false,
+      hasPhoto: false,
+      wantsHuman: false,
+      handoffAlreadyPending: false,
+      status: shopStatus(DEFAULT_SHOP_SETTINGS, new Date("2026-09-28T10:00:00Z")),
+      filters,
+      search: hasProductIntent(filters) ? searchCatalog([kurta], filters, 5) : null,
+      overview: browseCatalog([kurta], undefined, 4),
+      refs,
+      ...extra,
+    });
+  };
+
+  it("shows exactly the product the website's chat button names by its code", () => {
+    const text = "Assalam o Alaikum, I have a question about Ruby Kurta (red), code KRT-1. https://huzaifa.pk/product/krt-1";
+    expect(rules(text, { codedRefs: ["P1"] }, "en")).toEqual({ language: "en", messages: ["Here it is 👇", "Which size do you need?"], showProducts: ["P1"] });
+    // A size in the same message gets its answer from the database.
+    expect(rules("KRT-1 M size mein hai?", { codedRefs: ["P1"] }).messages).toEqual(["Ji, ye raha 👇", "{{product:P1}}: {{size:P1:M}}"]);
+  });
+
+  it("sends the cards again when asked, never pointing up", () => {
+    expect(rules("Yehi dekha do then", { againRefs: ["P2", "P3"] })).toEqual({
+      language: "roman_ur",
+      messages: ["Ji zaroor, ye dobara dekhein 👇", "Koi pasand aye to bata dein."],
+      showProducts: ["P2", "P3"],
+    });
+  });
+
+  it("answers a request for the website with the link, even right after cards", () => {
+    expect(rules("website ka link bhej do", { againRefs: ["P2"], website: true }).messages[0]).toBe("Ye hamara catalog hai: {{catalog}}");
+  });
+
+  it("shows the pieces the last suggestion list named when asked for their photos", () => {
+    expect(rules("inki pics bhejo", { suggestedRefs: ["P2", "P3"] })).toEqual({
+      language: "roman_ur",
+      messages: ["Ji, ye dekhein 👇", "Koi pasand aye to bata dein."],
+      showProducts: ["P2", "P3"],
+    });
+    expect(rules("send their pics", { suggestedRefs: ["P2"] }, "en").messages[0]).toBe("Here they are 👇");
+  });
+
+  it("links the catalog, or the category named, when asked for the website", () => {
+    expect(rules("website ka link bhej do", { website: true }).messages).toEqual([
+      "Ye hamara catalog hai: {{catalog}}",
+      "Jo pasand aaye bata dein, main yahin bhi dikha deta hoon.",
+    ]);
+    expect(rules("kurta ka link bhej do", { website: true }).messages[0]).toBe("Ye hamara catalog hai: {{catalog:kurta}}");
+    // Without the website's address it shows the newest pieces instead, with no link.
+    const plain = rules("website ka link bhej do");
+    expect(plain.showProducts).toEqual(["P1"]);
+    expect(plain.messages.join(" ")).not.toContain("{{catalog");
+  });
+
+  it("offers the whole catalog after the overview once the website is known", () => {
+    expect(rules("Apke paas kya available ha abhi", { website: true }).messages[1]).toBe("Aap ko kya chahiye? Ya poora catalog yahan dekhein: {{catalog}}");
+    expect(rules("Apke paas kya available ha abhi").messages[1]).toBe("Aap ko kya chahiye?");
+  });
+});
+
+describe("rules fallback: sold-out products", () => {
+  const trouser: CatalogItem = { ...kurta, id: "66666666-6666-4666-8666-666666666666", sku: "TR-1", name: "Cambric Trouser", category: "trouser", color: "black", variants: [{ size: "M", normalizedSize: "M", stockQty: 4 }] };
+  const shalwar: CatalogItem = {
+    ...kurta,
+    id: "77777777-7777-4777-8777-777777777777",
+    sku: "SH-1",
+    name: "Cotton Shalwar",
+    category: "shalwar",
+    color: "black",
+    variants: [{ size: "Free Size", normalizedSize: "FREE", stockQty: 0 }],
+  };
+  const plan = (text: string, catalog: CatalogItem[], extra: (refs: ProductRefs) => Partial<FallbackInput> = () => ({})) => {
+    const refs = createProductRefs();
+    const filters = extractFilters(text);
+    const draft = fallbackDraft({
+      text,
+      language: "roman_ur",
+      firstContact: false,
+      hasPhoto: false,
+      wantsHuman: false,
+      handoffAlreadyPending: false,
+      status: shopStatus(DEFAULT_SHOP_SETTINGS, new Date("2026-09-28T10:00:00Z")),
+      filters,
+      search: hasProductIntent(filters) ? searchCatalog(catalog, filters, 5) : null,
+      overview: browseCatalog(catalog, undefined, 4),
+      refs,
+      ...extra(refs),
+    });
+    return { messages: draft.messages, shown: draft.showProducts.map((ref) => refs.byRef.get(ref)?.name), ref: (product: CatalogItem) => refs.refOf.get(product.id) };
+  };
+
+  it("never offers a sold-out match", () => {
+    expect(plan("trouser dikhao", [trouser, shalwar]).shown).toEqual(["Cambric Trouser"]);
+  });
+
+  it("says so when only sold-out pieces match, never showing them", () => {
+    const { messages, shown } = plan("shalwar dikhao", [shalwar, kurta]);
+    expect(shown).not.toContain("Cotton Shalwar");
+    expect(messages[0]).toMatch(/^Sorry, shalwar abhi (?:available )?nahi hai/);
+  });
+
+  it("shows a sold-out piece the customer asked for, and says it's sold out instead of asking for a size", () => {
+    const named = plan("Cotton Shalwar hai?", [trouser, shalwar], () => ({ askedFor: new Set([shalwar.id]) }));
+    expect(named.shown).toContain("Cotton Shalwar");
+    expect(named.messages).toContain(`{{product:${named.ref(shalwar)}}} abhi stock mein nahi hai.`);
+    const coded = plan("SH-1", [trouser, shalwar], (refs) => ({ codedRefs: [refFor(refs, shalwar)], askedFor: new Set([shalwar.id]) }));
+    expect(coded.messages).toEqual(["Ji, ye raha 👇", "{{product:P1}} abhi stock mein nahi hai."]);
+    const photo = plan("ye hai?", [trouser, shalwar], (refs) => ({ hasPhoto: true, photoRef: refFor(refs, shalwar), askedFor: new Set([shalwar.id]) }));
+    expect(photo.messages).toEqual(["Kya ye wala hai? 👇", "{{product:P1}} abhi stock mein nahi hai."]);
+  });
+
+  it("never offers a sold-out piece as the closest by meaning", () => {
+    const guess = plan("chadar hai?", [trouser, shalwar], (refs) => ({ similarRef: refFor(refs, shalwar) }));
+    expect(guess.shown).not.toContain("Cotton Shalwar");
   });
 });
 

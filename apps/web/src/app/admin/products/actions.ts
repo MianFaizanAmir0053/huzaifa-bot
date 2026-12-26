@@ -9,20 +9,18 @@ import { PRODUCT_IMAGES_BUCKET, afterCatalogChange, describeDatabaseError, write
 import { deleteProducts } from "@/catalog/admin/product-removal";
 import { copyProduct } from "@/catalog/admin/product-copy";
 import {
-  PRODUCT_IMAGE_MAX_BYTES,
-  PRODUCT_IMAGE_MIME_TYPES,
   getPublishBlockers,
-  isProductImagePathFor,
   parseProductForm,
   parseVariantRows,
   productImageExtension,
-  type ProductImageMimeType,
 } from "@/catalog/admin/validation";
 import { refreshProductEmbeddings } from "@/catalog/embeddings";
 import { refreshProductImageEmbeddings } from "@/catalog/image-embeddings";
 import { getVisionEnvironment } from "@/config/env";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
+import { compressPhoto } from "@/photos/compress";
+import { PHOTO_MAX_BYTES, PhotoError } from "@/photos/types";
 
 export type ActionState = { error?: string; message?: string };
 
@@ -183,8 +181,8 @@ export async function saveVariants(productId: string, _previous: ActionState, fo
 
   const supabase = await createSupabaseServerClient();
   if (parsed.variants.length > 0) {
-    // Stock is saved as the owner's change on top of the current stock: orders confirmed or cancelled while
-    // this page was open (which take or give back stock) are kept, not overwritten with the old numbers.
+    // Stock is saved as the owner's change on top of the current stock: changes made while this page was open
+    // (in another tab, or by an import) are kept, not overwritten with the old numbers.
     const { data: currentRows } = await supabase.from("product_variants").select("normalized_size, stock_qty").eq("product_id", productId);
     const current = new Map((currentRows ?? []).map((row) => [row.normalized_size as string, row.stock_qty as number]));
     const { error } = await supabase.from("product_variants").upsert(
@@ -266,31 +264,23 @@ export async function deleteProduct(productId: string, _previous: ActionState, f
   redirect("/admin/products");
 }
 
-export type ImageUploadGrant = { ok: true; objectPath: string; signedUrl: string } | { ok: false; error: string };
-
-export async function createProductImageUpload(productId: string, mimeType: string, sizeBytes: number): Promise<ImageUploadGrant> {
+// The browser sends a shrunken photo; it is compressed again here, so nothing reaches storage as it came.
+export async function addProductImage(productId: string, photo: File): Promise<ActionState & { imageId?: string }> {
   await requireAdmin();
-  if (!PRODUCT_IMAGE_MIME_TYPES.includes(mimeType as ProductImageMimeType)) return { ok: false, error: "Use a JPEG, PNG or WebP image." };
-  if (!Number.isInteger(sizeBytes) || sizeBytes <= 0 || sizeBytes > PRODUCT_IMAGE_MAX_BYTES) return { ok: false, error: "Images must be 10 MB or smaller." };
-  if (!(await loadCounts(productId))) return { ok: false, error: "Product not found." };
+  if (!(photo instanceof File) || photo.size === 0 || photo.size > PHOTO_MAX_BYTES) return { error: "That photo is too big." };
+  if (!(await loadCounts(productId))) return { error: "Product not found." };
 
-  const objectPath = `products/${productId}/${randomUUID()}.${productImageExtension(mimeType as ProductImageMimeType)}`;
-  const { data, error } = await createSupabaseServiceClient().storage.from(PRODUCT_IMAGES_BUCKET).createSignedUploadUrl(objectPath);
-  if (error) {
-    console.error("Product image upload grant failed", { productId, message: error.message });
-    return { ok: false, error: "Could not start the upload." };
+  let objectPath: string;
+  try {
+    const { bytes, mimeType } = await compressPhoto(new Uint8Array(await photo.arrayBuffer()));
+    objectPath = `products/${productId}/${randomUUID()}.${productImageExtension(mimeType)}`;
+    const { error } = await createSupabaseServiceClient().storage.from(PRODUCT_IMAGES_BUCKET).upload(objectPath, bytes, { contentType: mimeType, cacheControl: "31536000" });
+    if (error) throw error;
+  } catch (error) {
+    if (error instanceof PhotoError) return { error: error.message };
+    console.error("Product image upload failed", { productId, message: error instanceof Error ? error.message : error });
+    return { error: "Could not store the photo. Try again." };
   }
-  return { ok: true, objectPath, signedUrl: data.signedUrl };
-}
-
-export async function attachProductImage(productId: string, objectPath: string): Promise<ActionState & { imageId?: string }> {
-  await requireAdmin();
-  if (!isProductImagePathFor(productId, objectPath)) return { error: "Invalid image path." };
-
-  const folder = objectPath.slice(0, objectPath.lastIndexOf("/"));
-  const fileName = objectPath.slice(objectPath.lastIndexOf("/") + 1);
-  const { data: objects, error: listError } = await createSupabaseServiceClient().storage.from(PRODUCT_IMAGES_BUCKET).list(folder, { search: fileName, limit: 1 });
-  if (listError || !objects?.some((object) => object.name === fileName)) return { error: "Upload did not reach storage. Try again." };
 
   const supabase = await createSupabaseServerClient();
   const { data: last } = await supabase
@@ -306,7 +296,13 @@ export async function attachProductImage(productId: string, objectPath: string):
     .insert({ product_id: productId, storage_path: objectPath, sort_order: (last?.sort_order ?? -1) + 1 })
     .select("id")
     .single<{ id: string }>();
-  if (error) return { error: describeDatabaseError(error, "Could not save the image.") };
+  if (error) {
+    await createSupabaseServiceClient().storage.from(PRODUCT_IMAGES_BUCKET).remove([objectPath]);
+    return { error: describeDatabaseError(error, "Could not save the image.") };
+  }
+  // A "photo coming soon" picture goes when a real one comes.
+  const { error: sampleError } = await supabase.from("product_images").delete().eq("product_id", productId).contains("ai_attributes", { sample: true });
+  if (sampleError) console.error("Removing a sample picture failed", { productId, message: sampleError.message });
 
   refreshProduct(productId);
   return { message: "Image added.", imageId: inserted.id };

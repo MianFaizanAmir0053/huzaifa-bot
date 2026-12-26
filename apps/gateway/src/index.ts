@@ -1,6 +1,5 @@
 import { BrainClient } from "./brain-client.js";
 import { getGatewayEnvironment } from "./config.js";
-import { startFollowUps } from "./followups.js";
 import { MessageProcessor } from "./processor.js";
 import { buildServer } from "./server.js";
 import { WhatsAppWebTransport } from "./whatsapp-web.js";
@@ -40,15 +39,11 @@ const processor = new MessageProcessor(transport, brainClient, {
 transport.onMessage((message) => processor.enqueue(message));
 // The owner typing in a customer chat makes the brain pause the bot there (handoff).
 transport.onOwnerMessage((message) => processor.reportOwnerMessage(message));
-// Order reminders and notes to the owner, asked for every few minutes.
-const followUps =
-  environment.FOLLOWUP_INTERVAL_MS > 0 ? startFollowUps({ intervalMs: environment.FOLLOWUP_INTERVAL_MS, transport, brainClient, processor, logger: log }) : undefined;
 
 let stopping = false;
 const shutdown = async (signal: string) => {
   if (stopping) return;
   stopping = true;
-  followUps?.stop();
   server.log.info({ signal }, "Shutting down");
   // Stop accepting HTTP, let queued chats finish (bounded), then close the browser so the session files are flushed.
   await server.close().catch(() => undefined);

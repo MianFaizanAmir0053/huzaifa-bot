@@ -1,17 +1,19 @@
+import { PageBody } from "@/components/admin/page-header";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
+
 // Shown instantly while any admin page loads its data (Suspense fallback for the admin segment).
 export default function AdminLoading() {
   return (
-    <main className="admin-main" aria-busy="true">
-      <div role="status" className="loading-status">
-        <span className="spinner" aria-hidden="true" />
+    <PageBody>
+      <div role="status" aria-busy="true" className="flex items-center gap-2 text-sm text-muted-foreground">
+        <Spinner />
         <span>Loading…</span>
       </div>
-      <div className="skeleton skeleton-title" aria-hidden="true" />
-      <ul className="skeleton-list" aria-hidden="true">
-        {Array.from({ length: 5 }, (_, index) => (
-          <li key={index} className="skeleton skeleton-row" />
-        ))}
-      </ul>
-    </main>
+      <Skeleton className="h-10 w-56" aria-hidden />
+      <div className="flex flex-col gap-px" aria-hidden>
+        {Array.from({ length: 6 }, (_, index) => <Skeleton key={index} className="h-16 bg-card" />)}
+      </div>
+    </PageBody>
   );
 }

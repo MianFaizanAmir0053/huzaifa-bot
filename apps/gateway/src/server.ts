@@ -55,8 +55,8 @@ export function buildServer(transport: WhatsAppTransport, adminToken: string, op
     return { status: "logging_out" };
   });
 
-  // The admin messages a customer, e.g. when an order is confirmed or shipped. Sent exactly once: retrying
-  // after WhatsApp accepted the message would reach the customer twice. sendText also keeps the echo of this
+  // The web app sends a text itself, e.g. an owner alert that never went out the first time. Sent exactly once:
+  // retrying after WhatsApp accepted the message would deliver it twice. sendText also keeps the echo of this
   // message from being taken for the owner typing, which would pause the bot in that chat.
   const recentSends: number[] = [];
   // onRequest: the token is checked before the body is even read, so strangers learn nothing about the format.

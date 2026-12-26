@@ -1,20 +1,20 @@
 import {
   BrainResponseSchema,
   DeliveryReportSchema,
-  FollowUpResponseSchema,
+  isLocalHttpUrl,
   MediaUploadGrantSchema,
-  OutboundActionSchema,
   OwnerMessageResultSchema,
   OwnerMessageSchema,
+  VoiceNoteResultSchema,
+  VoiceNoteSchema,
   type DeliveryAcknowledgement,
-  type FollowUpResponse,
   type InboundMessage,
   type MediaUploadGrant,
   type MediaUploadRequest,
   type OwnerMessage,
   type OwnerMessageResult,
+  type VoiceNote,
 } from "@huzaifa/contracts";
-import { z } from "zod";
 import { BrainRequestError } from "./retry.js";
 import { createGatewaySignature } from "./signature.js";
 
@@ -37,6 +37,12 @@ export class BrainClient {
     return BrainResponseSchema.parse(await response.json());
   }
 
+  // What was said in a voice note; null when nobody could make it out. The brain keeps nothing of it.
+  async writeDown(note: VoiceNote): Promise<string | null> {
+    const response = await this.signedRequest("/api/gateway/voice", VoiceNoteSchema.parse(note));
+    return VoiceNoteResultSchema.parse(await response.json()).said;
+  }
+
   async createMediaUpload(request: MediaUploadRequest): Promise<MediaUploadGrant> {
     const response = await this.signedRequest("/api/gateway/media-upload", request);
     return MediaUploadGrantSchema.parse(await response.json());
@@ -47,18 +53,6 @@ export class BrainClient {
     await this.signedRequest("/api/gateway/deliveries", report);
   }
 
-  // Follow-ups that are due now (order reminders, notes to the owner), already claimed by the brain. Checked one
-  // by one: a single malformed action must not cost the round's other claimed follow-ups.
-  async fetchFollowUps(): Promise<FollowUpResponse & { invalid: number }> {
-    const response = await this.signedRequest("/api/gateway/followups", { requestedAt: new Date().toISOString() });
-    const { actions } = FollowUpResponseSchema.extend({ actions: z.array(z.unknown()).max(20) }).parse(await response.json());
-    const valid = actions.flatMap((action) => {
-      const parsed = OutboundActionSchema.safeParse(action);
-      return parsed.success ? [parsed.data] : [];
-    });
-    return { actions: valid, invalid: actions.length - valid.length };
-  }
-
   // The owner typed in a customer chat; the brain records it and pauses the bot there.
   async reportOwnerMessage(message: OwnerMessage): Promise<OwnerMessageResult> {
     const response = await this.signedRequest("/api/gateway/owner-messages", OwnerMessageSchema.parse(message));
@@ -67,7 +61,7 @@ export class BrainClient {
 
   async uploadMedia(grant: MediaUploadGrant, bytes: Uint8Array, mimeType: MediaUploadRequest["mimeType"]): Promise<void> {
     const uploadUrl = new URL(grant.signedUrl);
-    if (uploadUrl.protocol !== "https:" || !uploadUrl.pathname.includes("/storage/v1/object/upload/sign/inbound-media/")) {
+    if ((uploadUrl.protocol !== "https:" && !isLocalHttpUrl(grant.signedUrl)) || !uploadUrl.pathname.includes("/storage/v1/object/upload/sign/inbound-media/")) {
       throw new Error("Brain returned an invalid media upload URL");
     }
 

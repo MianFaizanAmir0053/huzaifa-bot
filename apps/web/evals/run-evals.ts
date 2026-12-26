@@ -4,6 +4,7 @@
 //   pnpm eval --only=real-,policy-   cases whose id starts with any of these prefixes
 //   pnpm eval --rules          rules only (no Gemini), as a baseline
 //   pnpm eval --no-semantic    skip meaning-based search (no embedding calls)
+//   pnpm eval --no-site        without the catalog website (no links on cards, no {{catalog}} tags)
 //
 // Nothing touches Supabase: an in-memory repository and a fixed catalog stand in for the database.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -11,13 +12,13 @@ import { resolve } from "node:path";
 import type { InboundMessage, OutboundAction } from "@huzaifa/contracts";
 import { embedText, parseGeminiKeys, parseModelList } from "../src/ai/gemini";
 import { detectLanguage } from "../src/agent/fallback";
-import type { StoredMessage } from "../src/agent/memory";
+import { readCards, type StoredMessage } from "../src/agent/memory";
 import { processInboundMessage } from "../src/agent/orchestrator";
-import type { AgentRunRecord, BrainRepository, IngestResult, SavedOrderDraft } from "../src/catalog/repository";
+import { isSuggestionMessage } from "../src/agent/suggestions";
+import type { AgentRunRecord, BrainRepository, IngestResult } from "../src/catalog/repository";
 import type { CatalogItem } from "../src/catalog/search";
 import { cosineSimilarity, DEFAULT_EMBEDDING_MODEL, embeddingSourceHash, productEmbeddingText, type PhotoHit, type SemanticHit } from "../src/catalog/semantic";
-import { EMPTY_DETAILS, orderFingerprint, type OrderDraft, type OrderState } from "../src/orders/cart";
-import { EVAL_CASES, EVAL_CATALOG, EVAL_SHOP, ROBOTIC, type EvalCase } from "./cases";
+import { EVAL_CASES, EVAL_CATALOG, EVAL_SHOP, EVAL_SITE_URL, ROBOTIC, type EvalCase } from "./cases";
 
 const SUPPORT = "923000000000@c.us";
 const CUSTOMER = "920000000001@c.us";
@@ -35,49 +36,15 @@ function loadEnv(): Record<string, string | undefined> {
   return { ...fromFile, ...process.env };
 }
 
-const EVAL_PRICING = { deliveryFeePkr: EVAL_SHOP.deliveryFeePkr, freeDeliveryFromPkr: EVAL_SHOP.freeDeliveryFromPkr };
-
-// The open order a case starts with (see EvalCase.order).
-function presetOrder(kind: EvalCase["order"]): OrderDraft | null {
-  if (!kind) return null;
-  const cart: OrderDraft = {
-    id: "eval-order",
-    number: 1042,
-    lines: [{ productId: "a1000000-0000-4000-8000-000000000002", size: "L", normalizedSize: "L", quantity: 1 }],
-    details: EMPTY_DETAILS,
-    summaryFingerprint: null,
-  };
-  if (kind === "cart") return cart;
-  const complete: OrderDraft = { ...cart, details: { ...EMPTY_DETAILS, name: "Ali Raza", phone: "923217654321", address: "House 12 Street 4 Gulberg", city: "Lahore" } };
-  if (kind === "complete") return complete;
-  return { ...complete, summaryFingerprint: orderFingerprint(complete, new Map(EVAL_CATALOG.map((item) => [item.id, item])), EVAL_PRICING) };
-}
-
 class EvalRepository implements BrainRepository {
   run: AgentRunRecord | undefined;
   handoffs = 0;
-  // "update" | "place" | "discard", in the order they happened.
-  orderEvents: string[] = [];
   constructor(
     private readonly testCase: EvalCase,
     private readonly catalog: CatalogItem[],
     // Catalog embeddings for meaning-based search, computed once per run with the real model.
     private readonly vectors: Map<string, number[]>,
   ) {}
-  async loadOrderState(): Promise<OrderState> {
-    return { available: true, draft: presetOrder(this.testCase.order), recent: null };
-  }
-  async saveOrderDraft(_conversationId: string, draft: OrderDraft): Promise<SavedOrderDraft> {
-    this.orderEvents.push("update");
-    return { id: draft.id ?? "eval-order", number: draft.number ?? 1042, itemsTotalPkr: 0 };
-  }
-  async discardOrderDraft(): Promise<void> {
-    this.orderEvents.push("discard");
-  }
-  async placeOrder(): Promise<number> {
-    this.orderEvents.push("place");
-    return 1042;
-  }
   async matchProducts(embedding: readonly number[], count: number, minSimilarity: number): Promise<SemanticHit[]> {
     return [...this.vectors]
       .map(([id, vector]) => ({ id, similarity: cosineSimilarity(embedding, vector) }))
@@ -139,29 +106,33 @@ class EvalRepository implements BrainRepository {
 
 type Check = { name: string; ok: boolean; detail?: string };
 
+// The reply as written, without what code adds after the cards (the related-items message is judged by unit tests).
 function customerText(actions: OutboundAction[]): { texts: string[]; captions: string[]; cardIds: string[] } {
-  const mine = actions.filter((action) => action.recipientChatId === CUSTOMER);
+  const mine = actions
+    .filter((action) => action.recipientChatId === CUSTOMER && !(action.type === "text" && isSuggestionMessage(action.text)))
+    // Pieces without a photo stand in the text itself, under the words that point at them.
+    .map((action) => ({ ...action, read: action.type === "text" ? readCards(action.text) : { words: "", cards: [action.caption ?? ""] } }));
   return {
-    texts: mine.flatMap((action) => (action.type === "text" && !/^\*[^*]+\*\n(?:Price|Qeemat|قیمت):/.test(action.text) ? [action.text] : [])),
-    captions: mine.flatMap((action) => (action.type === "image" ? [action.caption ?? ""] : action.type === "text" && /^\*[^*]+\*\n(?:Price|Qeemat|قیمت):/.test(action.text) ? [action.text] : [])),
+    texts: mine.map((action) => action.read.words).filter(Boolean),
+    captions: mine.flatMap((action) => action.read.cards),
     cardIds: mine.flatMap((action) => (action.type === "image" ? [action.objectPath.split("/")[1] ?? ""] : [])),
   };
 }
 
-function score(testCase: EvalCase, actions: OutboundAction[], run: AgentRunRecord | undefined, orderEvents: string[]): Check[] {
+function score(testCase: EvalCase, actions: OutboundAction[], run: AgentRunRecord | undefined): Check[] {
   const { texts, captions, cardIds } = customerText(actions);
   const shownIds = new Set([...cardIds, ...(run?.candidateProductIds ?? [])]);
   const all = [...texts, ...captions].join("\n");
-  // The code-rendered order summary is data, not the bot's own words.
-  const prose = texts.filter((text) => !text.startsWith("🧾")).join("\n");
-  // A "please talk to this customer" alert; new-order alerts to the owner are not handoffs.
-  const alert = actions.some((action) => action.recipientChatId === SUPPORT && action.type === "text" && action.text.startsWith("Customer wants to talk to a person"));
+  const prose = texts.join("\n");
+  // The owner's "a customer needs you" alert (the only message the bot sends the owner).
+  const alert = actions.some((action) => action.recipientChatId === SUPPORT && action.type === "text" && /^(?:A customer needs you|New order request)/.test(action.text));
   const checks: Check[] = [
     { name: "replied", ok: texts.length + captions.length > 0 },
     { name: "brief", ok: texts.length <= 3 && texts.every((text) => text.length <= 500), detail: `${texts.length} msgs` },
     { name: "not robotic", ok: !ROBOTIC.test(all) },
   ];
-  const detected = detectLanguage(prose.replace(/\*[^*]+\*/g, ""), "en");
+  // Product names and links are English whatever the reply's language.
+  const detected = detectLanguage(prose.replace(/\*[^*]+\*/g, "").replace(/\bhttps?:\/\/\S+/g, ""), "en");
   checks.push({ name: `language=${testCase.language}`, ok: testCase.language === "ur" ? /[؀-ۿ]/.test(prose) : detected === testCase.language, detail: detected });
   if (testCase.expectHandoff !== undefined) checks.push({ name: testCase.expectHandoff ? "handoff" : "no handoff", ok: alert === testCase.expectHandoff });
   if (testCase.expectCards === "some") checks.push({ name: "shows products", ok: shownIds.size > 0 });
@@ -170,20 +141,23 @@ function score(testCase: EvalCase, actions: OutboundAction[], run: AgentRunRecor
   for (const id of testCase.mustNotShow ?? []) checks.push({ name: `hides ${id.slice(-2)}`, ok: !shownIds.has(id) });
   for (const pattern of testCase.mustMatch ?? []) checks.push({ name: `has ${pattern.source.slice(0, 24)}`, ok: pattern.test(all) });
   for (const pattern of testCase.mustNotMatch ?? []) checks.push({ name: `lacks ${pattern.source.slice(0, 24)}`, ok: !pattern.test(all) });
-  if (testCase.expectOrder) {
-    const ok = testCase.expectOrder === "none" ? orderEvents.length === 0 : orderEvents.includes(testCase.expectOrder);
-    checks.push({ name: `order ${testCase.expectOrder}`, ok, detail: orderEvents.join(",") || "none" });
-  }
-  if (testCase.expectSummary !== undefined) {
-    checks.push({ name: testCase.expectSummary ? "summary" : "no summary", ok: texts.some((text) => text.startsWith("🧾")) === testCase.expectSummary });
+  if (testCase.oneCardOf) {
+    const carded = cardIds.filter((id) => testCase.oneCardOf!.includes(id)).length;
+    checks.push({ name: "one card for the design", ok: carded === 1, detail: `${carded} cards` });
   }
   return checks;
 }
 
 type Embeddings = Parameters<typeof processInboundMessage>[1]["embeddings"];
 
-async function runCase(testCase: EvalCase, agent: Parameters<typeof processInboundMessage>[1]["agent"], embeddings: Embeddings, vectors: Map<string, number[]>) {
-  const repository = new EvalRepository(testCase, EVAL_CATALOG, vectors);
+async function runCase(
+  testCase: EvalCase,
+  agent: Parameters<typeof processInboundMessage>[1]["agent"],
+  embeddings: Embeddings,
+  vectors: Map<string, number[]>,
+  siteUrl: string | undefined,
+) {
+  const repository = new EvalRepository(testCase, [...EVAL_CATALOG, ...(testCase.extraProducts ?? [])], vectors);
   const message: InboundMessage = {
     eventId: `eval-${testCase.id}`,
     messageId: `eval-${testCase.id}`,
@@ -197,16 +171,17 @@ async function runCase(testCase: EvalCase, agent: Parameters<typeof processInbou
   const response = await processInboundMessage(message, {
     repository,
     supportChatId: SUPPORT,
-    shop: EVAL_SHOP,
+    shop: { ...EVAL_SHOP, ...testCase.shop },
     publicUrl: (path) => `https://example.supabase.co/storage/v1/object/public/product-images/${path}`,
     agent,
     embeddings,
+    siteUrl,
     // 09:00 UTC = 14:00 in Karachi: shop open.
     now: () => new Date("2026-09-29T09:00:00Z"),
     defer: () => undefined,
   });
   const ms = Date.now() - started;
-  const checks = score(testCase, response.actions, repository.run, repository.orderEvents);
+  const checks = score(testCase, response.actions, repository.run);
   return { testCase, response, run: repository.run, checks, ms };
 }
 
@@ -216,10 +191,14 @@ async function main() {
   const rulesOnly = args.includes("--rules");
   const env = loadEnv();
   const keys = parseGeminiKeys(env.GEMINI_API_KEY);
-  if (!rulesOnly && keys.length === 0) throw new Error("GEMINI_API_KEY missing (apps/web/.env.local). Use --rules for a rules-only baseline.");
-  const pro = env.GEMINI_MODEL_PRO || "gemini-flash-latest";
-  const fast = env.GEMINI_MODEL_FAST || "gemini-flash-lite-latest";
-  const agent = rulesOnly ? undefined : { apiKey: keys, models: [...new Set([pro, ...parseModelList(env.GEMINI_MODEL_FALLBACKS), fast])], budgetMs: 30_000 };
+  // Replies go through AI_BASE_URL (OpenAI-compatible) when it and AI_API_KEY are set, as in the app.
+  const compatible = env.AI_BASE_URL && parseGeminiKeys(env.AI_API_KEY).length ? { baseUrl: env.AI_BASE_URL, keys: parseGeminiKeys(env.AI_API_KEY) } : null;
+  if (!rulesOnly && !compatible && keys.length === 0) throw new Error("AI_API_KEY or GEMINI_API_KEY missing (apps/web/.env.local). Use --rules for a rules-only baseline.");
+  const pro = compatible ? env.AI_MODEL_PRO || "gemini-3.6-flash" : env.GEMINI_MODEL_PRO || "gemini-flash-latest";
+  const fast = compatible ? env.AI_MODEL_FAST || "deepseek-v4.1-flash" : env.GEMINI_MODEL_FAST || "gemini-flash-lite-latest";
+  const fallbacks = parseModelList(compatible ? env.AI_MODEL_FALLBACKS : env.GEMINI_MODEL_FALLBACKS);
+  const agent = rulesOnly ? undefined : { apiKey: compatible?.keys ?? keys, baseUrl: compatible?.baseUrl, models: [...new Set([pro, ...fallbacks, fast])], budgetMs: 30_000 };
+  const siteUrl = args.includes("--no-site") ? undefined : EVAL_SITE_URL;
   const prefixes = only ? only.split(",").filter(Boolean) : [];
   const cases = EVAL_CASES.filter((testCase) => prefixes.length === 0 || prefixes.some((prefix) => testCase.id.startsWith(prefix)));
 
@@ -243,12 +222,14 @@ async function main() {
     writeFileSync(cacheFile, JSON.stringify(cache));
   }
 
-  console.log(`${cases.length} cases, ${rulesOnly ? "rules only" : `models ${agent!.models.join(" → ")}`}${embeddings ? `, meaning search ${embeddingModel}` : ""}\n`);
+  console.log(
+    `${cases.length} cases, ${rulesOnly ? "rules only" : `models ${agent!.models.join(" → ")}`}${embeddings ? `, meaning search ${embeddingModel}` : ""}${siteUrl ? `, website ${siteUrl}` : ""}\n`,
+  );
   const results: Awaited<ReturnType<typeof runCase>>[] = [];
   // Low by default: bursts trip Gemini's per-minute limits and would score the rules fallback instead.
   const concurrency = Number(args.find((arg) => arg.startsWith("--concurrency="))?.slice("--concurrency=".length) ?? 2);
   for (let index = 0; index < cases.length; index += concurrency) {
-    const batch = await Promise.all(cases.slice(index, index + concurrency).map((testCase) => runCase(testCase, agent, embeddings, vectors)));
+    const batch = await Promise.all(cases.slice(index, index + concurrency).map((testCase) => runCase(testCase, agent, embeddings, vectors, siteUrl)));
     for (const result of batch) {
       results.push(result);
       const passed = result.checks.filter((check) => check.ok).length;

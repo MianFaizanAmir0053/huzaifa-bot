@@ -1,23 +1,54 @@
 "use client";
 
-import { ImageOff, Star } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { NavLink } from "../../_components/nav-link";
+import Link from "next/link";
+import { useState } from "react";
+import { Garment } from "@/app/(store)/_components/garment";
 import type { AdminProductSummary } from "@/catalog/admin/product-list";
+import { ProductStatusBadge } from "@/components/admin/status-badge";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { cn } from "@/lib/utils";
+import { drawingOf } from "@/storefront/garments";
+import { formatRs, titleCase } from "@/storefront/types";
 import { BulkBar } from "./bulk-bar";
+import { LinkPending } from "./link-pending";
 
-const rs = (amount: number) => `Rs ${amount.toLocaleString("en-PK")}`;
+function Price({ product }: { product: AdminProductSummary }) {
+  return (
+    <>
+      <span>{formatRs(product.pricePkr)}</span>
+      {product.compareAtPricePkr ? (
+        <s className="text-xs text-muted-foreground">
+          <span className="sr-only">Was </span>
+          {formatRs(product.compareAtPricePkr)}
+        </s>
+      ) : null}
+    </>
+  );
+}
 
-// The products on this page, with checkboxes for changing many at once. The roles keep it a table for screen readers
-// where CSS lays the rows out as cards on a phone.
+function Stock({ product }: { product: AdminProductSummary }) {
+  return (
+    <>
+      <span className={cn(product.totalStock === 0 && "text-muted-foreground")}>
+        {product.sizeCount === 0 ? "No sizes" : product.totalStock === 0 ? "Sold out" : `${product.totalStock.toLocaleString("en-PK")} in stock`}
+      </span>
+      {product.sizeCount ? (
+        <span className="text-xs text-muted-foreground">
+          {product.sizesInStock}/{product.sizeCount} sizes
+          {product.totalStock > 0 && product.lowStock ? <>, <span className="text-signal light:px-1">some low</span></> : null}
+        </span>
+      ) : null}
+    </>
+  );
+}
+
+// The products on this page, with checkboxes for changing many at once. On a narrow screen price and stock move under
+// the name.
 export function ProductTable({ products }: { products: AdminProductSummary[] }) {
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
   const selected = products.filter((product) => chosen.has(product.id));
   const all = products.length > 0 && selected.length === products.length;
-  const allBox = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (allBox.current) allBox.current.indeterminate = selected.length > 0 && !all;
-  }, [selected.length, all]);
 
   const toggle = (id: string) =>
     setChosen((current) => {
@@ -27,59 +58,85 @@ export function ProductTable({ products }: { products: AdminProductSummary[] }) 
     });
 
   return (
-    <>
+    <div className="flex min-w-0 flex-col gap-3">
       {products.length ? (
-        <label className="check select-all">
-          <input ref={allBox} type="checkbox" checked={all} onChange={() => setChosen(all ? new Set() : new Set(products.map((product) => product.id)))} />
-          Select all {products.length} on this page
-        </label>
+        // contain-inline-size: a wide table scrolls inside its box instead of widening the page.
+        <div className="contain-inline-size">
+          <Table aria-label="Products">
+            <TableHeader>
+              <TableRow>
+                <TableHead className="w-8">
+                  <Checkbox
+                    checked={all}
+                    indeterminate={selected.length > 0 && !all}
+                    onCheckedChange={() => setChosen(all ? new Set() : new Set(products.map((product) => product.id)))}
+                    aria-label={`Select all ${products.length} on this page`}
+                  />
+                </TableHead>
+                <TableHead className="w-12 px-0">
+                  <span className="sr-only">Photo</span>
+                </TableHead>
+                <TableHead>Product</TableHead>
+                <TableHead className="hidden lg:table-cell">Price</TableHead>
+                <TableHead className="hidden lg:table-cell">Stock</TableHead>
+                <TableHead className="hidden lg:table-cell">Status</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {products.map((product) => {
+                const isChosen = chosen.has(product.id);
+                const href = `/admin/products/${product.id}`;
+                return (
+                  <TableRow key={product.id} data-state={isChosen ? "selected" : undefined}>
+                    <TableCell className="py-2">
+                      <Checkbox checked={isChosen} onCheckedChange={() => toggle(product.id)} aria-label={`Select ${product.name} (${product.sku})`} />
+                    </TableCell>
+                    <TableCell className="px-0 py-2">
+                      <Link href={href} prefetch={false} tabIndex={-1} aria-hidden="true" className="block h-15 w-12 overflow-hidden bg-card [--seam-width:1px] [&>svg]:size-full">
+                        {product.thumbnailUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element -- public Supabase URL, no optimizer needed for thumbnails
+                          <img src={product.thumbnailUrl} alt="" width={48} height={60} loading="lazy" className="size-full object-cover" />
+                        ) : (
+                          <Garment drawing={drawingOf(product)} />
+                        )}
+                      </Link>
+                    </TableCell>
+                    <TableCell className="relative py-2 whitespace-normal">
+                      <div className="flex flex-col gap-0.5">
+                        <Link href={href} prefetch={false} className="inline-flex w-fit items-center gap-1.5 font-semibold break-words underline-offset-4 hover:underline pointer-coarse:after:absolute pointer-coarse:after:inset-0">
+                          {product.name}
+                          <LinkPending />
+                        </Link>
+                        <span className="text-xs text-muted-foreground">
+                          {product.sku} · {titleCase(product.category)}
+                          {product.color ? ` · ${product.color}` : ""}
+                          {product.featured ? <span className="text-foreground"> · Featured</span> : null}
+                        </span>
+                        <span className="type-narrow mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 lg:hidden">
+                          <Price product={product} />
+                          <Stock product={product} />
+                          {product.status === "active" ? null : <ProductStatusBadge status={product.status} />}
+                        </span>
+                      </div>
+                    </TableCell>
+                    <TableCell className="type-narrow hidden py-2 lg:table-cell">
+                      <div className="flex flex-col"><Price product={product} /></div>
+                    </TableCell>
+                    <TableCell className="type-narrow hidden py-2 lg:table-cell">
+                      <div className="flex flex-col"><Stock product={product} /></div>
+                    </TableCell>
+                    <TableCell className="hidden py-2 lg:table-cell">
+                      <ProductStatusBadge status={product.status} />
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </div>
       ) : null}
       {/* The selection is kept after a price or status change, so several can be made in a row. */}
       <BulkBar selected={selected} onDone={(action) => (action === "delete" ? setChosen(new Set()) : undefined)} />
-      {products.length ? (
-        <div className="product-table" role="table" aria-label="Products">
-          <div className="product-tr product-th" role="row">
-            <span role="columnheader"><span className="sr-only">Select</span></span>
-            <span role="columnheader"><span className="sr-only">Photo</span></span>
-            <span role="columnheader">Product</span>
-            <span role="columnheader">Price</span>
-            <span role="columnheader">Stock</span>
-            <span role="columnheader">Status</span>
-          </div>
-          {products.map((product) => (
-            <div key={product.id} className={`product-tr${chosen.has(product.id) ? " selected" : ""}`} role="row">
-              <span role="cell" className="cell-check">
-                <input type="checkbox" checked={chosen.has(product.id)} onChange={() => toggle(product.id)} aria-label={`Select ${product.name} (${product.sku})`} />
-              </span>
-              <span role="cell" className="cell-photo">
-                {product.thumbnailUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element -- public Supabase URL, no optimizer needed for thumbnails
-                  <img src={product.thumbnailUrl} alt="" width={48} height={48} loading="lazy" />
-                ) : (
-                  <span className="cell-no-photo" aria-hidden="true"><ImageOff size={16} /></span>
-                )}
-              </span>
-              <span role="cell" className="cell-name">
-                <NavLink href={`/admin/products/${product.id}`} prefetch={false}>{product.name}</NavLink>
-                <span className="muted small">
-                  {product.sku} · {product.category}
-                  {product.color ? ` · ${product.color}` : ""}
-                  {product.featured ? <span className="featured-mark"><Star size={12} aria-hidden="true" /> Featured</span> : null}
-                </span>
-              </span>
-              <span role="cell" className="cell-price">
-                {rs(product.pricePkr)}
-                {product.compareAtPricePkr ? <s className="muted small"><span className="sr-only">Was </span>{rs(product.compareAtPricePkr)}</s> : null}
-              </span>
-              <span role="cell" className={`cell-stock${product.totalStock === 0 ? " out" : product.lowStock ? " low" : ""}`}>
-                {product.sizeCount === 0 ? "No sizes" : product.totalStock === 0 ? "Sold out" : `${product.totalStock.toLocaleString("en-PK")} in stock`}
-                {product.sizeCount ? <span className="muted small">{product.sizesInStock}/{product.sizeCount} sizes{product.totalStock > 0 && product.lowStock ? ", some low" : ""}</span> : null}
-              </span>
-              <span role="cell" className="cell-status"><span className={`status-badge ${product.status}`}>{product.status}</span></span>
-            </div>
-          ))}
-        </div>
-      ) : null}
-    </>
+    </div>
   );
 }

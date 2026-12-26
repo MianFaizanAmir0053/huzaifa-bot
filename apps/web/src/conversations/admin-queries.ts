@@ -1,6 +1,7 @@
 import "server-only";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
+import { describeSentAs, previewOf, readMark } from "./sent-as";
 
 export type ConversationState = "bot_active" | "handoff_requested" | "human_active";
 export type LeadStatus = "new" | "contacted" | "closed";
@@ -95,7 +96,7 @@ export async function listConversations(filter: "needs_human" | "all"): Promise<
       phone: contactPhone(row.contacts),
       openHandoff: openHandoff(row.handoffs),
       leadStatus: lead?.status ?? null,
-      preview: last ? (last.content_type === "image" ? `📷 ${last.text_content ?? "Photo"}` : last.text_content) : null,
+      preview: last ? previewOf(last) : null,
     };
   });
 }
@@ -105,6 +106,9 @@ export type ConversationMessage = {
   direction: MessageRow["direction"];
   source: MessageRow["source"];
   text: string | null;
+  // A voice note or video of the customer's: what the text and picture are, or that the bot couldn't open it.
+  label?: string;
+  unopened?: string;
   imageUrl: string | null;
   deliveryState: MessageRow["delivery_state"];
   occurredAt: string;
@@ -180,15 +184,19 @@ export async function getConversation(conversationId: string): Promise<Conversat
     lead: lead ? { ...lead, interestedProducts: lead.interested_product_ids.map((id) => products.get(id)).filter((product) => product !== undefined) } : null,
     activeProduct: data.active_product_id ? (products.get(data.active_product_id) ?? null) : null,
     handoffs: [...data.handoffs].sort((a, b) => b.requested_at.localeCompare(a.requested_at)),
-    messages: messages.map((message) => ({
-      id: message.id,
-      direction: message.direction,
-      source: message.source,
-      text: message.text_content,
-      imageUrl: message.media_path && message.direction === "inbound" ? (signed.get(message.media_path) ?? null) : null,
-      deliveryState: message.delivery_state,
-      occurredAt: message.occurred_at,
-    })),
+    messages: messages.map((message) => {
+      const { text, sentAs } = message.direction === "inbound" ? readMark(message.text_content) : { text: message.text_content };
+      return {
+        id: message.id,
+        direction: message.direction,
+        source: message.source,
+        text,
+        ...describeSentAs({ type: message.content_type, text, sentAs }),
+        imageUrl: message.media_path && message.direction === "inbound" ? (signed.get(message.media_path) ?? null) : null,
+        deliveryState: message.delivery_state,
+        occurredAt: message.occurred_at,
+      };
+    }),
     failedDeliveries: messages.filter((message) => message.delivery_state === "failed").length,
   };
 }

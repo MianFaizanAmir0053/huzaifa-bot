@@ -18,7 +18,9 @@ export async function signIn(formData: FormData) {
 
   const supabase = await createSupabaseServerClient();
   const { error } = await supabase.auth.signInWithPassword(parsed.data);
-  if (error) redirect("/login?error=invalid");
+  // A wrong email or password comes back as a 400. The sign-in service being down or restarting, or too many tries,
+  // must not read as a wrong password, or the owner keeps retyping a correct one.
+  if (error) redirect(`/login?error=${error.status === 429 ? "busy" : !error.status || error.status >= 500 ? "unavailable" : "invalid"}`);
 
   const admin = await checkAdmin();
   if (!admin.ok) {

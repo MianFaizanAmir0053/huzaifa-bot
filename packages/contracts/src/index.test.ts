@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   BrainResponseSchema,
   InboundMessageSchema,
+  MAX_VOICE_BYTES,
   MediaUploadGrantSchema,
   MediaUploadRequestSchema,
+  VoiceNoteResultSchema,
+  VoiceNoteSchema,
 } from "./index.js";
 
 describe("InboundMessageSchema", () => {
@@ -30,6 +33,36 @@ describe("InboundMessageSchema", () => {
     });
 
     expect(result.success).toBe(false);
+  });
+
+  it("needs words, or the name of what couldn't be opened", () => {
+    const event = { eventId: "evt-3", messageId: "wamid-3", chatId: "923001234567@c.us", occurredAt: "2026-09-28T00:00:00.000Z", type: "text" };
+    expect(InboundMessageSchema.safeParse({ ...event, text: " " }).success).toBe(false);
+    expect(InboundMessageSchema.safeParse({ ...event, unopened: "document" }).success).toBe(false);
+    expect(InboundMessageSchema.parse({ ...event, unopened: "voice" }).unopened).toBe("voice");
+    expect(InboundMessageSchema.parse({ ...event, text: "hoodie hai?", spoken: true }).spoken).toBe(true);
+    // As gateways from before voice notes send it.
+    expect(InboundMessageSchema.safeParse({ ...event, text: "hoodie hai?" }).success).toBe(true);
+  });
+});
+
+describe("VoiceNoteSchema", () => {
+  const note = { messageId: "wamid-4", mimeType: "audio/ogg; codecs=opus", dataBase64: "T2dnUw==" };
+
+  it("takes sounds only, up to a size a serverless function accepts", () => {
+    expect(VoiceNoteSchema.safeParse(note).success).toBe(true);
+    expect(VoiceNoteSchema.safeParse({ ...note, mimeType: "video/mp4" }).success).toBe(false);
+    expect(VoiceNoteSchema.safeParse({ ...note, dataBase64: "" }).success).toBe(false);
+    const largest = Buffer.alloc(MAX_VOICE_BYTES).toString("base64");
+    expect(VoiceNoteSchema.safeParse({ ...note, dataBase64: largest }).success).toBe(true);
+    expect(VoiceNoteSchema.safeParse({ ...note, dataBase64: `${largest}AAAA` }).success).toBe(false);
+    expect(largest.length + 1_024).toBeLessThan(4_500_000);
+  });
+
+  it("comes back as words, or as null when nobody could make them out", () => {
+    expect(VoiceNoteResultSchema.parse({ said: "hoodie hai?" }).said).toBe("hoodie hai?");
+    expect(VoiceNoteResultSchema.parse({ said: null }).said).toBeNull();
+    expect(VoiceNoteResultSchema.safeParse({ said: "" }).success).toBe(false);
   });
 });
 
@@ -101,20 +134,23 @@ describe("agent-era contracts", () => {
     expect(OutboundActionSchema.safeParse({ ...base, url: "http://p.supabase.co/x.jpg" }).success).toBe(false);
   });
 
+  it("accepts plain http only for photos on this machine (the local database in development)", async () => {
+    const { OutboundActionSchema, isLocalHttpUrl } = await import("./index.js");
+    const base = { actionId: "7c3a4f0e-8f7b-4a3e-9f58-7bb1d0a4a111", recipientChatId: "923001234567@c.us", type: "image", objectPath: "products/x/y.jpg" };
+    for (const url of ["http://127.0.0.1:15421/storage/v1/object/public/product-images/x.jpg", "http://localhost:54321/storage/v1/object/public/product-images/x.jpg", "http://[::1]:15421/x.jpg"]) {
+      expect(OutboundActionSchema.safeParse({ ...base, url }).success, url).toBe(true);
+    }
+    for (const url of ["http://192.168.100.9:15421/x.jpg", "http://127.0.0.1.example.com/x.jpg", "http://localhost.example.com/x.jpg", "http://10.0.0.5/x.jpg"]) {
+      expect(OutboundActionSchema.safeParse({ ...base, url }).success, url).toBe(false);
+      expect(isLocalHttpUrl(url), url).toBe(false);
+    }
+    expect(isLocalHttpUrl("https://127.0.0.1/x.jpg")).toBe(false);
+    expect(isLocalHttpUrl("not a url")).toBe(false);
+  });
+
   it("parses owner messages with default alternate ids", async () => {
     const { OwnerMessageSchema } = await import("./index.js");
     const parsed = OwnerMessageSchema.parse({ messageId: "true_x@lid_1", chatId: "98100@lid", occurredAt: "2026-09-29T10:00:00.000Z", type: "text", text: "Ji main call karta hoon" });
     expect(parsed.alternateChatIds).toEqual([]);
-  });
-});
-
-describe("follow-up contracts", () => {
-  it("needs a timestamp in the request and caps the actions in the response", async () => {
-    const { FollowUpRequestSchema, FollowUpResponseSchema } = await import("./index.js");
-    expect(FollowUpRequestSchema.safeParse({ requestedAt: "2026-10-06T10:00:00.000Z" }).success).toBe(true);
-    expect(FollowUpRequestSchema.safeParse({}).success).toBe(false);
-    const action = (index: number) => ({ actionId: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`, recipientChatId: "923001234567@c.us", type: "text", text: "Reminder" });
-    expect(FollowUpResponseSchema.safeParse({ actions: [action(1)] }).success).toBe(true);
-    expect(FollowUpResponseSchema.safeParse({ actions: Array.from({ length: 11 }, (_, index) => action(index)) }).success).toBe(false);
   });
 });

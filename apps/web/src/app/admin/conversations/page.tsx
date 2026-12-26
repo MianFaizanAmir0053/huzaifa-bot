@@ -1,10 +1,18 @@
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, CircleCheck } from "lucide-react";
+import type { Metadata } from "next";
 import { AutoRefresh } from "../_components/auto-refresh";
-import { NavLink } from "../_components/nav-link";
+import { NavLink, NavTab, NavTabs } from "../_components/nav-link";
 import { requireAdmin } from "@/auth/admin";
+import { PageBody, PageHeader } from "@/components/admin/page-header";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { getRecentProblems, listConversations } from "@/conversations/admin-queries";
 
+export const metadata: Metadata = { title: "Conversations" };
+
 const stateLabels = { bot_active: "Bot", handoff_requested: "Waiting", human_active: "Human" } as const;
+const stateVariants = { bot_active: "ghost", handoff_requested: "default", human_active: "secondary" } as const;
 
 function timeAgo(iso: string): string {
   const minutes = Math.round((Date.now() - new Date(iso).getTime()) / 60_000);
@@ -27,62 +35,71 @@ export default async function ConversationsPage({ searchParams }: { searchParams
   ].filter(Boolean);
 
   return (
-    <main className="admin-main">
+    <PageBody>
       <AutoRefresh />
-      <div className="page-head">
-        <h1>Conversations</h1>
-        <span className="muted small">Updates every 15 seconds</span>
-      </div>
-      {params.deleted === "1" ? <p className="form-status ok" role="status">Customer data deleted.</p> : null}
-      {problemParts.length ? (
-        <p className="form-status error problem-strip" role="status">
-          <AlertTriangle size={14} /> Last 24 hours: {problemParts.join(" · ")}. Check the WhatsApp page and your Gemini key.
-        </p>
+      <PageHeader title="Conversations" description="Updates every 15 seconds" />
+      {params.deleted === "1" ? (
+        <Alert role="status">
+          <CircleCheck aria-hidden="true" />
+          <AlertTitle>Customer data deleted.</AlertTitle>
+        </Alert>
       ) : null}
-      <nav className="tab-row" aria-label="Filter conversations">
-        <NavLink href="/admin/conversations" aria-current={filter === "needs_human" ? "page" : undefined}>Needs a human</NavLink>
-        <NavLink href="/admin/conversations?view=all" aria-current={filter === "all" ? "page" : undefined}>All</NavLink>
-      </nav>
+      {problemParts.length ? (
+        <Alert variant="destructive" role="status">
+          <AlertTriangle aria-hidden="true" />
+          <AlertDescription>Last 24 hours: {problemParts.join(" · ")}. Check the WhatsApp page and your Gemini key.</AlertDescription>
+        </Alert>
+      ) : null}
+      <div className="flex flex-col">
+        <NavTabs aria-label="Filter conversations">
+          <NavTab href="/admin/conversations" active={filter === "needs_human"}>Needs a human</NavTab>
+          <NavTab href="/admin/conversations?view=all" active={filter === "all"}>All</NavTab>
+        </NavTabs>
 
-      {conversations.length === 0 ? (
-        <div className="empty-state">
-          {filter === "needs_human" ? (
-            <p>No one is waiting for a person right now. <NavLink href="/admin/conversations?view=all">See all conversations</NavLink></p>
-          ) : (
-            <>
-              <p>No customer has messaged the bot yet.</p>
-              <p className="muted">
-                Chats appear here as soon as someone sends a WhatsApp message to the bot&apos;s number. To test, send &quot;hi&quot; to it
-                from another phone. Messages sent from the bot&apos;s own phone are ignored.
-              </p>
-            </>
-          )}
-        </div>
-      ) : (
-        <ul className="product-list">
-          {conversations.map((conversation) => (
-            <li key={conversation.id}>
-              <NavLink href={`/admin/conversations/${conversation.id}`} className="conversation-row">
-                <span className="product-row-main">
-                  <strong>{conversation.contactLabel}</strong>
-                  <span className="muted conversation-preview">{conversation.preview ?? "No messages"}</span>
-                  {conversation.openHandoff ? (
-                    <span className="handoff-line">
-                      {conversation.openHandoff.alertFailed ? <AlertTriangle size={14} aria-label="Support alert failed" /> : null}
-                      Asked for a person {timeAgo(conversation.openHandoff.requestedAt)}
-                    </span>
-                  ) : null}
-                </span>
-                <span className="product-row-meta">
-                  <span className="muted">{timeAgo(conversation.lastMessageAt)}</span>
-                  {conversation.leadStatus ? <span className="muted">Lead: {conversation.leadStatus}</span> : null}
-                </span>
-                <span className={`status-badge state-${conversation.state}`}>{stateLabels[conversation.state]}</span>
-              </NavLink>
-            </li>
-          ))}
-        </ul>
-      )}
-    </main>
+        {conversations.length === 0 ? (
+          <Empty className="mt-6">
+            {filter === "needs_human" ? (
+              <EmptyHeader>
+                <EmptyDescription>
+                  No one is waiting for a person right now. <NavLink href="/admin/conversations?view=all">See all conversations</NavLink>
+                </EmptyDescription>
+              </EmptyHeader>
+            ) : (
+              <EmptyHeader>
+                <EmptyTitle>No customer has messaged the bot yet.</EmptyTitle>
+                <EmptyDescription>
+                  Chats appear here as soon as someone sends a WhatsApp message to the bot&apos;s number. To test, send &quot;hi&quot; to it
+                  from another phone. Messages sent from the bot&apos;s own phone are ignored.
+                </EmptyDescription>
+              </EmptyHeader>
+            )}
+          </Empty>
+        ) : (
+          <ul>
+            {conversations.map((conversation) => (
+              <li key={conversation.id} className="border-b">
+                <NavLink href={`/admin/conversations/${conversation.id}`} className="group flex items-start gap-4 py-4">
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <strong className="truncate font-semibold underline-offset-4 group-hover:underline">{conversation.contactLabel}</strong>
+                    <span className="truncate text-sm text-muted-foreground">{conversation.preview ?? "No messages"}</span>
+                    {conversation.openHandoff ? (
+                      <span className="mt-1 flex items-center gap-1.5 text-sm">
+                        {conversation.openHandoff.alertFailed ? <AlertTriangle className="size-4 text-destructive" aria-label="Support alert failed" /> : null}
+                        Asked for a person {timeAgo(conversation.openHandoff.requestedAt)}
+                      </span>
+                    ) : null}
+                  </span>
+                  <span className="flex shrink-0 flex-col items-end gap-1 text-xs text-muted-foreground">
+                    <span className="flex h-6 items-center">{timeAgo(conversation.lastMessageAt)}</span>
+                    <Badge variant={stateVariants[conversation.state]}>{stateLabels[conversation.state]}</Badge>
+                    {conversation.leadStatus ? <span>Lead: {conversation.leadStatus}</span> : null}
+                  </span>
+                </NavLink>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </PageBody>
   );
 }

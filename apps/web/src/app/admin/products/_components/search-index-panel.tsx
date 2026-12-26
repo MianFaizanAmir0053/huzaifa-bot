@@ -1,6 +1,6 @@
-import { Sparkles } from "lucide-react";
 import { searchIndexStatus } from "@/catalog/embeddings";
 import { photoIndexStatus } from "@/catalog/image-embeddings";
+import { Disclosure } from "@/components/admin/disclosure";
 import { getVisionEnvironment } from "@/config/env";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { rebuildSearchIndex } from "../actions";
@@ -19,18 +19,22 @@ export async function SearchIndexPanel() {
   const photoCount = photos?.available && photos.total ? `, ${photos.indexed} of ${photos.total} photos` : "";
 
   return (
-    <details className="index-strip">
-      <summary>
-        <Sparkles size={14} aria-hidden="true" /> Meaning search: {!index.available ? "off" : behind ? `${index.indexed} of ${index.total} products${photoCount}` : "up to date"}
-      </summary>
+    <Disclosure
+      summary={
+        <>
+          Meaning search{" "}
+          <span className="font-normal text-muted-foreground">{!index.available ? "off" : behind ? `${index.indexed} of ${index.total} products${photoCount}` : "up to date"}</span>
+        </>
+      }
+    >
       {index.available ? (
         <>
-          <p className="muted">
+          <p className="max-w-[65ch]">
             {index.indexed} of {index.total} live products can be found by meaning, so words like &quot;chadar&quot; or &quot;burqa&quot; find
             the right item even if they aren&apos;t in its name. Products update on their own when you edit them.
           </p>
           {photos ? (
-            <p className="muted">
+            <p className="max-w-[65ch]">
               {!photos.available
                 ? "Photo matching is off until the database migration 202610060002_product_image_embeddings.sql is applied in Supabase."
                 : photos.total
@@ -41,8 +45,8 @@ export async function SearchIndexPanel() {
           {behind ? <ActionButton action={rebuildSearchIndex} label="Update search index" pendingLabel="Updating… (up to a minute)" variant="secondary" /> : null}
         </>
       ) : (
-        <p className="muted">Off until the database migration 202609290004_product_embeddings.sql is applied in Supabase.</p>
+        <p>Off until the database migration 202609290004_product_embeddings.sql is applied in Supabase.</p>
       )}
-    </details>
+    </Disclosure>
   );
 }

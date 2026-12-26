@@ -1,8 +1,11 @@
+import type { ChildProcess } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { MAX_VOICE_BYTES } from "@huzaifa/contracts";
 import QRCode from "qrcode";
 import pkg, { type Chat, type Contact, type Message } from "whatsapp-web.js";
 import { fetchImage } from "./image-fetch.js";
+import { killBrowser } from "./kill-browser.js";
 import { phoneFromWid, serializeMessageId } from "./message-id.js";
 import { RecentIds } from "./recent-ids.js";
 import { SentRegistry } from "./sent-registry.js";
@@ -17,18 +20,26 @@ import {
   type TransportOwnerMessage,
   type WhatsAppTransport,
 } from "./transport.js";
+import { videoMoments } from "./video-moments.js";
 
 const { Client, LocalAuth, MessageMedia } = pkg;
 type WebClient = InstanceType<typeof Client>;
 
-// Only plain text and photos reach the brain. Voice notes, stickers, video, documents etc. are ignored
-// before any download, so large media never enters gateway memory.
-const SUPPORTED_TYPES = new Set(["chat", "image"]);
+// What reaches the brain besides typed messages: photos, voice notes (it writes them down) and videos (as one picture of
+// their moments). Bigger files stay on the phone, for the team to look at. Stickers, GIFs, documents etc. are ignored;
+// neither is ever downloaded, so large media never enters gateway memory.
+type MediaKind = { is: NonNullable<TransportMessage["unopened"]>; maxBytes: number; timeoutMs: number };
+const PHOTO: MediaKind = { is: "photo", maxBytes: 10 * 1024 * 1024, timeoutMs: 30_000 };
+const VOICE: MediaKind = { is: "voice", maxBytes: MAX_VOICE_BYTES, timeoutMs: 30_000 };
+const VIDEO: MediaKind = { is: "video", maxBytes: 16 * 1024 * 1024, timeoutMs: 60_000 };
+// "ptt" is a voice note, "audio" a sound file, "ptv" one of the round videos.
+const MEDIA_KINDS: Record<string, MediaKind | undefined> = { image: PHOTO, ptt: VOICE, audio: VOICE, video: VIDEO, ptv: VIDEO };
 // Anything the owner sends that a customer sees means a person is handling the chat, voice notes included.
 const OWNER_PLACEHOLDERS: Record<string, string> = {
   ptt: "[voice note]",
   audio: "[audio]",
   video: "[video]",
+  ptv: "[video]",
   document: "[document]",
   sticker: "[sticker]",
   location: "[location]",
@@ -36,7 +47,9 @@ const OWNER_PLACEHOLDERS: Record<string, string> = {
   multi_vcard: "[contact]",
 };
 const NON_CUSTOMER_CHAT = /@(g\.us|broadcast|newsletter)$/;
-const MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024;
+// After a reconnect WhatsApp Web can call itself ready some seconds before it can send. A send then fails with this
+// error while the chat is still being marked as read, so before the message itself is handed over.
+const NOT_OPEN_YET = /called before startComms/;
 const RECONNECT_DELAYS_MS = [5_000, 15_000, 30_000, 60_000];
 // Known whatsapp-web.js failure: a restored session reaches "authenticated" but never "ready"
 // (seen after the process was killed without closing Chromium). A fresh browser on the same session fixes it.
@@ -121,6 +134,8 @@ export class WhatsAppWebTransport implements WhatsAppTransport {
   private reconnectTimer: NodeJS.Timeout | undefined;
   private shuttingDown = false;
   private restarting = false;
+  // The client whose initialize() is running, and that call: its browser may still be launching.
+  private starting: { client: WebClient; done: Promise<unknown> } | undefined;
   // Bumped for every new client; events from a replaced client are ignored so they can't overwrite the status.
   private generation = 0;
   private readyWatchdog: NodeJS.Timeout | undefined;
@@ -252,10 +267,11 @@ export class WhatsAppWebTransport implements WhatsAppTransport {
   private async handleOwnMessage(message: Message): Promise<void> {
     const chatId = message.to;
     const placeholder = OWNER_PLACEHOLDERS[message.type];
-    if ((!SUPPORTED_TYPES.has(message.type) && !placeholder) || !chatId || NON_CUSTOMER_CHAT.test(chatId)) return;
+    const hasWords = message.type === "chat" || message.type === "image";
+    if ((!hasWords && !placeholder) || !chatId || NON_CUSTOMER_CHAT.test(chatId)) return;
     const id = serializeMessageId(message.id);
     if (!id) return;
-    const body = message.type === "chat" || message.type === "image" ? (message.body ?? "") : "";
+    const body = hasWords ? (typedIn(message) ?? "") : "";
     if (this.sentRegistry.isOwnSend(id, [chatId], body)) return;
     const alternateChatIds = await this.resolveAlternateChatIds(chatId);
     // WhatsApp can file our own send under the contact's other id; checked after the lookup, by which time
@@ -317,14 +333,14 @@ export class WhatsAppWebTransport implements WhatsAppTransport {
   }
 
   private async handleIncoming(message: Message): Promise<Handover> {
-    if (message.fromMe || !SUPPORTED_TYPES.has(message.type) || NON_CUSTOMER_CHAT.test(message.from)) return NOT_HANDED_OVER;
+    if (message.fromMe || !isAnswered(message) || NON_CUSTOMER_CHAT.test(message.from)) return NOT_HANDED_OVER;
     const id = serializeMessageId(message.id);
     if (!id) {
       this.logger.warn({ type: message.type }, "Incoming message without a usable id ignored");
       return NOT_HANDED_OVER;
     }
     const contact = await withTimeout(message.getContact(), PAGE_CALL_TIMEOUT_MS, undefined);
-    // Checked before any photo download: a personal contact's photo never enters gateway memory.
+    // Checked before any download: a personal contact's photos and voice notes never enter gateway memory.
     if (this.options.ignoreSavedContacts) {
       this.rememberSavedContact(message.from, contact);
       // Unknown counts as saved (a failed or hung lookup, usually a stuck page): answering a friend, and storing
@@ -344,8 +360,9 @@ export class WhatsAppWebTransport implements WhatsAppTransport {
       occurredAt: occurredAt(message),
       fromMe: false,
       isGroup: false,
-      text: message.body || undefined,
-      media: message.type === "image" && message.hasMedia ? await downloadPhoto(message) : undefined,
+      text: typedIn(message),
+      ...(await this.openMedia(message)),
+      quotedText: quotedText(message),
     };
     // Hand over without waiting for the answer: the per-chat chain only orders preparation, and waiting here
     // would hold the next message back until this whole turn was answered (no burst merging).
@@ -353,6 +370,22 @@ export class WhatsAppWebTransport implements WhatsAppTransport {
       [...this.handlers].map((handler) => handler(transportMessage).catch((error: unknown) => this.logger.error({ error: errorMessage(error) }, "Message handler failed"))),
     );
     return { handedOver: true, answered };
+  }
+
+  // The photo, sound or video that came with a message, in the form the brain takes it. One that can't be had or opened is
+  // named instead, so the customer hears about it and the team looks at it on the phone.
+  private async openMedia(message: Message): Promise<Pick<TransportMessage, "media" | "fromVideo" | "voice" | "unopened">> {
+    const kind = MEDIA_KINDS[message.type];
+    if (!kind) return {};
+    try {
+      const file = await download(message, kind);
+      if (kind === VOICE) return { voice: file };
+      if (kind === PHOTO) return { media: file };
+      return { media: await videoMoments(file, this.chromiumPath), fromVideo: true };
+    } catch (error) {
+      this.logger.warn({ type: message.type, error: errorMessage(error) }, "Customer's file could not be opened");
+      return { unopened: kind.is };
+    }
   }
 
   // WhatsApp increasingly hides numbers behind "@lid" ids. Look the real number up (cached) so the owner
@@ -634,8 +667,10 @@ export class WhatsAppWebTransport implements WhatsAppTransport {
     this.setSnapshot({ state: "starting" });
     const client = this.client;
     const generation = this.generation;
+    const started = client.initialize();
+    this.starting = { client, done: started.catch(() => undefined) };
     try {
-      await client.initialize();
+      await started;
     } catch (error) {
       // A half-initialized client can still show a QR that will never link (e.g. WhatsApp reloaded the page
       // mid-injection: "detached Frame"). Throw it away and start clean.
@@ -686,9 +721,17 @@ export class WhatsAppWebTransport implements WhatsAppTransport {
     clearTimeout(this.readyWatchdog);
     this.readyWatchdog = undefined;
     this.stopMonitoring();
+    // A browser still launching isn't known to the client yet, so it would survive the teardown and keep the session
+    // folder locked ("The browser is already running"). Wait for the launch to finish (or fail); after a while the
+    // browser exists even if the page itself never loads.
+    if (this.starting?.client === client) {
+      await Promise.race([this.starting.done, new Promise((resolve) => setTimeout(resolve, 20_000))]);
+      this.starting = undefined;
+    }
     await Promise.race([client.destroy().catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 15_000))]);
-    const browserProcess = (client as unknown as { pupBrowser?: { process(): { exitCode: number | null; kill(signal: string): boolean } | null } }).pupBrowser?.process();
-    if (browserProcess && browserProcess.exitCode === null) browserProcess.kill("SIGKILL");
+    // destroy() leaves a browser running that hangs, or that it lost touch with while the computer was asleep.
+    const browser = (client as unknown as { pupBrowser?: { process(): ChildProcess | null } | null }).pupBrowser?.process();
+    if (browser) await killBrowser(browser);
     // Give Chromium a moment to release its profile lock before a new one starts.
     await new Promise((resolve) => setTimeout(resolve, 1_500));
   }
@@ -714,19 +757,23 @@ export class WhatsAppWebTransport implements WhatsAppTransport {
   }
 
   async sendText(chatId: string, text: string): Promise<string> {
-    if (this.snapshot.state !== "ready") throw new NotSentError(`WhatsApp not ready (${this.snapshot.state})`);
+    this.requireReady();
     this.sentRegistry.expect(chatId, text);
-    return this.sentId(await this.client.sendMessage(chatId, text));
+    return this.sentId(await this.client.sendMessage(chatId, text).catch(rethrowUnsent));
   }
 
   async sendImage(chatId: string, url: string, caption?: string): Promise<string> {
-    if (this.snapshot.state !== "ready") throw new NotSentError(`WhatsApp not ready (${this.snapshot.state})`);
+    this.requireReady();
     const image = await fetchImage(url).catch((error: unknown) => {
       throw new NotSentError(`Photo download failed: ${errorMessage(error)}`);
     });
     const media = new MessageMedia(image.mimeType, image.dataBase64, image.fileName);
     this.sentRegistry.expect(chatId, caption ?? "");
-    return this.sentId(await this.client.sendMessage(chatId, media, caption ? { caption } : {}));
+    return this.sentId(await this.client.sendMessage(chatId, media, caption ? { caption } : {}).catch(rethrowUnsent));
+  }
+
+  private requireReady(): void {
+    if (this.snapshot.state !== "ready") throw new NotSentError(`WhatsApp not ready (${this.snapshot.state})`, true);
   }
 
   // Never throw after a successful send: the caller would retry and the customer would get the message twice.
@@ -753,10 +800,14 @@ export class WhatsAppWebTransport implements WhatsAppTransport {
   }
 }
 
-// Page calls (contact lookup, photo download) that hang would otherwise hold the chat's later messages until
+function rethrowUnsent(error: unknown): never {
+  if (NOT_OPEN_YET.test(errorMessage(error))) throw new NotSentError("WhatsApp can't send yet (still connecting)", true);
+  throw error;
+}
+
+// Page calls (contact lookup, download) that hang would otherwise hold the chat's later messages until
 // Puppeteer's own 180 s protocol timeout. A failure or timeout resolves to `fallback`.
 const PAGE_CALL_TIMEOUT_MS = 15_000;
-const MEDIA_DOWNLOAD_TIMEOUT_MS = 30_000;
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
@@ -766,11 +817,25 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
   return Promise.race([promise.catch(() => fallback), timeout]).finally(() => clearTimeout(timer));
 }
 
-async function downloadPhoto(message: Message): Promise<GatewayMedia | undefined> {
-  const downloaded = await withTimeout(message.downloadMedia(), MEDIA_DOWNLOAD_TIMEOUT_MS, undefined);
+async function download(message: Message, { maxBytes, timeoutMs }: MediaKind): Promise<GatewayMedia> {
+  if (!message.hasMedia) throw new Error("WhatsApp has no file for it (sent to be seen once, or expired)");
+  if (Number((message.rawData as { size?: unknown } | undefined)?.size) > maxBytes) throw new Error("too big");
+  const downloaded = await withTimeout(message.downloadMedia(), timeoutMs, undefined);
+  if (!downloaded?.data) throw new Error("the download failed");
   // base64 is ~4/3 of the byte size; skip oversized payloads before decoding.
-  if (!downloaded?.data || downloaded.data.length * 0.75 > MAX_DOWNLOAD_BYTES) return undefined;
+  if (downloaded.data.length * 0.75 > maxBytes) throw new Error("too big");
   return { mimeType: downloaded.mimetype, dataBase64: downloaded.data, fileName: downloaded.filename ?? undefined };
+}
+
+// A GIF is a joke or a wave, not a question about a piece.
+function isAnswered(message: Message): boolean {
+  return message.type === "chat" || (MEDIA_KINDS[message.type] !== undefined && !message.isGif);
+}
+
+// The words of a message, or those under its photo or video. Without its file, the body is a thumbnail, not words.
+function typedIn(message: Message): string | undefined {
+  const words = message.type === "chat" || message.hasMedia ? message.body : (message.rawData as { caption?: unknown } | undefined)?.caption;
+  return typeof words === "string" ? words || undefined : undefined;
 }
 
 // Customer chats with unread messages from the last few hours, longest-waiting first.
@@ -789,7 +854,7 @@ function waitingChats(chats: readonly Chat[], since: number, received: RecentIds
 }
 
 // Of a chat's latest messages, the customer's that nobody answered: after the last one this account sent (a reply
-// means what came before was seen), text or photo, recent, and never handed over. Oldest first.
+// means what came before was seen), of a kind that gets an answer, recent, and never handed over. Oldest first.
 function unanswered(messages: readonly Message[], since: number, received: RecentIds): Message[] {
   const ordered = [...messages].sort((a, b) => a.timestamp - b.timestamp);
   let firstUnanswered = 0;
@@ -798,7 +863,7 @@ function unanswered(messages: readonly Message[], since: number, received: Recen
   });
   return ordered.slice(firstUnanswered).filter((message) => {
     const id = serializeMessageId(message.id);
-    return id !== undefined && !received.has(id) && SUPPORTED_TYPES.has(message.type) && message.timestamp * 1_000 >= since;
+    return id !== undefined && !received.has(id) && isAnswered(message) && message.timestamp * 1_000 >= since;
   });
 }
 
@@ -827,6 +892,13 @@ function readLinkedAt(authPath: string): number {
 
 function isCustomerChatMessage(message: Message): boolean {
   return !message.fromMe && !NON_CUSTOMER_CHAT.test(message.from);
+}
+
+// Read from the message's own data, so nothing is asked of the page. A photo's body is its thumbnail, not its words.
+function quotedText(message: Message): string | undefined {
+  const { quotedMsg } = (message.rawData ?? {}) as { quotedMsg?: { type?: unknown; body?: unknown; caption?: unknown } };
+  const words = quotedMsg?.type === "chat" ? quotedMsg.body : quotedMsg?.caption;
+  return typeof words === "string" ? words.trim().slice(0, 1_000) || undefined : undefined;
 }
 
 function occurredAt(message: Message): string {

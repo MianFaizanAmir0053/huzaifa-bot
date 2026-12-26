@@ -1,5 +1,6 @@
 import { after } from "next/server";
 import { InboundMessageSchema } from "@huzaifa/contracts";
+import { publicSiteUrl } from "@/agent/links";
 import { processInboundMessage } from "@/agent/orchestrator";
 import { createProductPhotoLoader } from "@/catalog/image-embeddings";
 import { createInboundImageLoader } from "@/catalog/inbound-media";
@@ -61,19 +62,22 @@ export async function POST(request: Request): Promise<Response> {
     );
     const vision = getVisionEnvironment();
     const service = createSupabaseServiceClient();
-    // Settings unreadable (and nothing cached): answer with defaults, but never take orders the owner may have
-    // switched off.
-    const shop = await loadShopSettings(service).catch(() => ({ ...DEFAULT_SHOP_SETTINGS, ordersEnabled: false }));
+    // Settings unreadable (and nothing cached): answer with the defaults.
+    const shop = await loadShopSettings(service).catch(() => DEFAULT_SHOP_SETTINGS);
     const result = await processInboundMessage(parsedMessage.data, {
       repository,
       supportChatId: environment.SUPPORT_WA_ID,
       shop,
       publicUrl: productImagePublicUrl,
+      // The catalog website (APP_BASE_URL, or Vercel's production URL): cards and suggestions link their products.
+      // A localhost or private address is ignored, so a laptop setup never sends customers dead links.
+      siteUrl: publicSiteUrl(getAppBaseUrl()),
       loadImage: createInboundImageLoader(service),
-      // Without a Gemini key the bot answers with rules (greetings, search, closest items, handoff).
-      agent: vision.geminiKeys.length
+      // Without an AI key the bot answers with rules (greetings, search, closest items, handoff).
+      agent: vision.chatKeys.length
         ? {
-            apiKey: vision.geminiKeys,
+            apiKey: vision.chatKeys,
+            baseUrl: vision.chatBaseUrl,
             // The stronger model writes replies. When it is overloaded (503s are common at peak), the other full
             // models take over before the lite one, which writes plainer replies.
             models: [...new Set([vision.proModel, ...vision.fallbackModels, vision.fastModel])],
@@ -87,7 +91,6 @@ export async function POST(request: Request): Promise<Response> {
       // product photos are indexed (that happens on its own as photos are added).
       photoSearch: vision.geminiKeys.length ? { apiKey: vision.geminiKeys, model: vision.imageEmbeddingModel } : undefined,
       loadProductImage: createProductPhotoLoader(productImagePublicUrl),
-      adminBaseUrl: getAppBaseUrl(),
       defer: (task) => after(() => task().catch((error: unknown) => console.error("Deferred memory update failed", error))),
     });
     // Housekeeping after the reply, at most every 10 minutes per server instance (the daily cron is the backstop):

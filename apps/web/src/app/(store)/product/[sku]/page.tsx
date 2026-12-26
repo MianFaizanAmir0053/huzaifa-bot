@@ -1,20 +1,23 @@
-import { MessageCircle } from "lucide-react";
 import type { Metadata } from "next";
 import Image from "next/image";
-import Link from "next/link";
 import { notFound } from "next/navigation";
 import { cache } from "react";
-import { getAppBaseUrl } from "@/config/env";
+import { siteOrigin } from "@/lib/site-origin";
 import { colorwaysOf, getShop, loadStoreItems, toStoreProduct } from "@/storefront/catalog";
-import { relatedItems } from "@/storefront/filter";
-import { discountPercent, formatRs, productHref, titleCase } from "@/storefront/types";
+import { relatedItems, type StoreItem } from "@/storefront/filter";
+import { sizeKey } from "@/catalog/admin/validation";
+import { chestSizes, choiceFor, guideFor, sizePicker, sizeToOpen } from "@/storefront/sizes";
+import { discountPercent, formatRs, shopCategoryHref, titleCase } from "@/storefront/types";
+import { Garment } from "../../_components/garment";
 import { ProductCard } from "../../_components/product-card";
-import { SaveButton } from "../../_components/save-button";
-import { ProductViewCounter } from "../../_components/visit-counter";
-import { BuyBox } from "./buy-box";
+import { SlidingRow } from "../../_components/shop-controls";
+import { SizeGuide } from "../../_components/size-guide";
+import { StoreLink } from "../../_components/store-link";
 import { Gallery } from "./gallery";
+import { OrderBox } from "./order-box";
+import { ColourLink, ProductLayout, SizeTag } from "./size-choice";
 
-type Props = { params: Promise<{ sku: string }> };
+type Props = { params: Promise<{ sku: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> };
 
 const findItem = cache(async (param: string) => {
   let sku: string;
@@ -24,7 +27,7 @@ const findItem = cache(async (param: string) => {
     return null;
   }
   const items = await loadStoreItems();
-  const item = items.find((candidate) => candidate.sku.toLowerCase() === sku);
+  const item = items.find((candidate: StoreItem) => candidate.sku.toLowerCase() === sku);
   return item ? { item, items } : null;
 });
 
@@ -45,22 +48,25 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 // "</script>" inside a description must not end the script early.
 const safeJson = (value: unknown) => JSON.stringify(value).replace(/</g, "\\u003c");
 
-export default async function ProductPage({ params }: Props) {
+export default async function ProductPage({ params, searchParams }: Props) {
   const found = await findItem((await params).sku);
   if (!found) notFound();
   const { item, items } = found;
-  const shop = await getShop();
+  const [shop, origin, { size: wanted }] = await Promise.all([getShop(), siteOrigin(), searchParams]);
   const product = toStoreProduct(item);
   const colorways = colorwaysOf(items, item);
   const related = relatedItems(items, item);
   const off = discountPercent(product);
   const { whatsappNumber, sizeGuide } = shop.storefront;
-  const base = getAppBaseUrl();
-  const question = `Assalam o Alaikum, I have a question about ${product.name}${product.color ? ` (${product.color})` : ""}, code ${product.sku}.${base ? ` ${base}${product.href}` : ""}`;
+  const picker = sizePicker(item, sizeGuide);
+  const guide = guideFor([item], sizeGuide);
+  // ?size=L: the bot's links carry the customer's own size.
+  const asked = (picker && typeof wanted === "string" && choiceFor(picker, wanted)?.value) || null;
+  // Their size goes along to the other pieces.
+  const size = asked && typeof wanted === "string" ? sizeKey(wanted) : null;
 
   return (
-    <main className="wrap product-page">
-      <ProductViewCounter productId={product.id} />
+    <main className="product-page">
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{
@@ -73,73 +79,96 @@ export default async function ProductPage({ params }: Props) {
             color: product.color ?? undefined,
             material: product.material ?? undefined,
             category: product.category,
-            image: product.images,
+            image: product.images.length ? product.images : undefined,
             brand: { "@type": "Brand", name: shop.shopName },
             offers: {
               "@type": "Offer",
               priceCurrency: "PKR",
               price: product.pricePkr,
               availability: product.inStock ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
-              url: base ? `${base}${product.href}` : undefined,
+              url: `${origin}${product.href}`,
             },
           }),
         }}
       />
-      <nav className="crumbs" aria-label="Breadcrumb">
-        <Link href="/shop">Shop</Link>
-        <span aria-hidden="true">/</span>
-        <Link href={`/shop?category=${encodeURIComponent(product.category.toLowerCase())}`}>{titleCase(product.category)}</Link>
-      </nav>
-
-      <div className="product-layout">
-        <Gallery key={product.id} images={product.images} name={product.name} />
+      <ProductLayout key={product.id} initial={asked}>
+        <Gallery images={product.images} name={product.name} drawing={product.drawing}>
+          {picker ? <SizeTag choices={picker.choices} /> : null}
+        </Gallery>
 
         <div className="product-info">
-          <h1>{product.name}</h1>
-          <p className="product-price">
-            <span className={product.wasPkr ? "now" : undefined}>{formatRs(product.pricePkr)}</span>
-            {product.wasPkr ? <s><span className="sr-only">was </span>{formatRs(product.wasPkr)}</s> : null}
-            {off >= 1 ? <span className="off">{off}% off</span> : null}
-          </p>
+          <div className="product-title">
+            <nav className="crumbs" aria-label="Breadcrumb">
+              <StoreLink href="/">Catalog</StoreLink>
+              <span aria-hidden="true">/</span>
+              <StoreLink href={shopCategoryHref(product.category)}>{titleCase(product.category)}</StoreLink>
+            </nav>
+            <h1>{product.name}</h1>
+            <p className="product-price">
+              <span>{formatRs(product.pricePkr)}</span>
+              {product.wasPkr ? <s><span className="sr-only">was </span>{formatRs(product.wasPkr)}</s> : null}
+              {off >= 1 ? <span className="off">{off}% off</span> : null}
+            </p>
+          </div>
 
           {colorways.length ? (
             <div className="option">
               <p className="option-label">Colour <strong>{product.color}</strong></p>
-              <ul className="colorways">
+              <SlidingRow current={product.sku} className="colorways">
                 {colorways.map((colorway) => (
                   <li key={colorway.href}>
-                    <Link href={colorway.href} scroll={false} replace aria-current={colorway.current ? "true" : undefined} aria-label={`${colorway.color}${colorway.inStock ? "" : ", sold out"}`} title={colorway.color} className={colorway.inStock ? undefined : "gone"}>
-                      {colorway.image ? <Image src={colorway.image} alt="" width={72} height={96} /> : <span className="no-photo">{colorway.color}</span>}
-                    </Link>
+                    <ColourLink href={colorway.href} scroll={false} replace aria-current={colorway.current ? "true" : undefined} aria-label={`${colorway.color}${colorway.inStock ? "" : ", sold out"}`} title={colorway.color} className={colorway.inStock ? undefined : "gone"}>
+                      {colorway.image ? <Image src={colorway.image} alt="" width={64} height={80} /> : <Garment drawing={colorway.drawing} />}
+                    </ColourLink>
                   </li>
                 ))}
-              </ul>
+              </SlidingRow>
             </div>
           ) : product.color ? (
             <p className="option-label">Colour <strong>{product.color}</strong></p>
           ) : null}
 
-          <BuyBox key={product.id} productId={product.id} sizes={product.sizes} hasSizeGuide={Boolean(sizeGuide)} />
-
-          <div className="product-actions">
-            <SaveButton sku={product.sku} name={product.name} labelled />
-            {whatsappNumber ? (
-              <a className="button ghost" href={`https://wa.me/${whatsappNumber}?text=${encodeURIComponent(question)}`} target="_blank" rel="noreferrer">
-                <MessageCircle size={18} aria-hidden="true" /> Ask on WhatsApp
-              </a>
-            ) : null}
-          </div>
+          {whatsappNumber ? (
+            <OrderBox
+              whatsappNumber={whatsappNumber}
+              origin={origin}
+              product={{ name: product.name, color: product.color, sku: product.sku, href: product.href, pricePkr: product.pricePkr }}
+              inStock={product.inStock}
+              picker={picker}
+              chests={picker ? chestSizes(picker, sizeGuide) : []}
+              hasGuide={guide.length > 0}
+            />
+          ) : (
+            <div className="size-picker">
+              {product.sizes.length ? (
+                <>
+                  <div className="size-head">
+                    <h2>Sizes</h2>
+                    {guide.length ? <a href="#size-guide" className="size-guide-link">Size guide</a> : null}
+                  </div>
+                  <ul className="size-tiles" data-count={product.sizes.length}>
+                    {product.sizes.map((size) => (
+                      <li key={size.normalized} className={`size-tile${size.inStock ? "" : " gone"}`}>
+                        <span className="size-label">{size.size}</span>
+                        <span className="sr-only">{size.inStock ? (size.low ? ", only a few left" : ", in stock") : ", sold out"}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              ) : null}
+              <p className="size-note">{product.inStock ? "In stock." : "Sold out for now."}</p>
+            </div>
+          )}
 
           {product.description ? <p className="product-description">{product.description}</p> : null}
           <dl className="spec">
             {product.material ? <div><dt>Fabric</dt><dd>{titleCase(product.material)}</dd></div> : null}
-            <div><dt>Category</dt><dd>{titleCase(product.category)}</dd></div>
             {product.tags.length ? <div><dt>Details</dt><dd>{product.tags.join(", ")}</dd></div> : null}
             <div><dt>Code</dt><dd>{product.sku}</dd></div>
           </dl>
 
           <div className="folds">
-            {sizeGuide ? <details id="size-guide"><summary>Size guide</summary><p className="pre">{sizeGuide}</p></details> : null}
+            {guide.length ? <details id="size-guide"><summary>Size guide</summary><SizeGuide blocks={guide} /></details> : null}
             {shop.delivery || shop.deliveryFeePkr !== null ? (
               <details>
                 <summary>Delivery</summary>
@@ -150,13 +179,13 @@ export default async function ProductPage({ params }: Props) {
             {shop.returns ? <details><summary>Returns and exchange</summary><p className="pre">{shop.returns}</p></details> : null}
           </div>
         </div>
-      </div>
+      </ProductLayout>
 
       {related.length ? (
-        <section className="home-row">
-          <div className="row-head"><h2>You may also like</h2><Link href={`/shop?category=${encodeURIComponent(product.category.toLowerCase())}`}>More {titleCase(product.category)}</Link></div>
+        <section className="related">
+          <div className="row-head wrap"><h2>You may also like</h2><StoreLink href={shopCategoryHref(product.category)}>All {titleCase(product.category)}</StoreLink></div>
           <div className="card-grid">
-            {related.map((other) => <ProductCard key={other.id} product={toStoreProduct(other)} colorways={colorwaysOf(items, other).map((colorway) => ({ ...colorway, current: colorway.href === productHref(other.sku) }))} />)}
+            {related.map((other) => <ProductCard key={other.id} product={toStoreProduct(other)} colorways={colorwaysOf(items, other)} size={sizeToOpen(other, size)} whatsapp={{ number: whatsappNumber, origin }} />)}
           </div>
         </section>
       ) : null}

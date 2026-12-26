@@ -52,8 +52,10 @@ export async function setLeadStatus(conversationId: string, leadId: string, stat
   return { message: `Lead marked ${status}.` };
 }
 
-// Privacy request: remove everything we hold about one customer. Deleting the contact cascades to
-// conversations, messages, leads, handoffs and agent runs; their private photos are removed from storage first.
+// Privacy request: remove everything we hold about one customer. Deleting the contact cascades to conversations,
+// messages, leads, handoffs and agent runs, and to any orders left from when the bot took them, with their items and
+// history (website orders have no contact, so they stay). Open orders no longer block it, as there's no Orders page
+// to finish them on; stock they took isn't given back. The customer's private photos are removed first.
 export async function deleteCustomerData(conversationId: string): Promise<ActionState> {
   await requireAdmin();
   const supabase = await createSupabaseServerClient();
@@ -62,15 +64,6 @@ export async function deleteCustomerData(conversationId: string): Promise<Action
 
   // Admin RLS allows reading but not deleting contacts, so the delete itself uses the service role after requireAdmin.
   const service = createSupabaseServiceClient();
-  // Deleting the customer deletes their orders too: open ones would vanish with their stock still taken.
-  const { data: openOrders, error: ordersError } = await service
-    .from("orders")
-    .select("order_number")
-    .eq("contact_id", conversation.contact_id)
-    .in("status", ["placed", "confirmed", "shipped"]);
-  if (!ordersError && openOrders?.length) {
-    return { error: `This customer has open orders (${openOrders.map((order) => `#${order.order_number}`).join(", ")}). Deliver or cancel them first.` };
-  }
   const { data: conversations } = await service.from("conversations").select("id").eq("contact_id", conversation.contact_id);
   const conversationIds = (conversations ?? []).map((row) => row.id as string);
   const { data: media } = await service

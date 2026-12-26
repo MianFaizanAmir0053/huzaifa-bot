@@ -9,9 +9,8 @@ const webAddress = z
   .refine((value) => value === "" || /^https:\/\/[^\s]+$/.test(value), "Use a full https:// address.")
   .default("");
 
+// The catalog website. Customers browse it and ask about a product on WhatsApp, where the bot answers.
 export const StorefrontSettingsSchema = z.object({
-  // Off: the store can be browsed, but checkout sends customers to WhatsApp instead.
-  checkoutEnabled: z.boolean().default(true),
   announcement: text(160),
   heroTitle: text(80),
   heroText: text(240),
@@ -25,9 +24,6 @@ export const StorefrontSettingsSchema = z.object({
   instagramUrl: webAddress,
   facebookUrl: webAddress,
   tiktokUrl: webAddress,
-  codEnabled: z.boolean().default(true),
-  // Shown after ordering to customers who chose bank transfer; empty hides that option.
-  bankDetails: text(800),
   sizeGuide: text(2000),
 });
 export type StorefrontSettings = z.infer<typeof StorefrontSettingsSchema>;
@@ -50,19 +46,12 @@ export const ShopSettingsSchema = z.object({
   toneNotes: text(1200),
   // Pasted real chats between the owner and customers; the strongest signal for sounding like the shop.
   exampleChats: text(12_000),
-  // The bot takes orders in the chat (items, name, phone, address), shows a priced summary and hands the
-  // confirmed order to the owner. Off: it hands buyers to the team instead.
-  ordersEnabled: z.boolean().default(true),
-  // Flat delivery charge added to order summaries; null = "the team confirms delivery charges".
+  // Flat delivery charge (0 = free), shown on the website and quoted by the bot; null = not set.
   deliveryFeePkr: z.number().int().min(0).max(100_000).nullable().default(null),
-  // Orders with items worth at least this much ship free; null = no free-delivery threshold.
+  // Orders with items worth at least this much ship free, shown on the website and quoted by the bot; null = no
+  // free-delivery threshold.
   freeDeliveryFromPkr: z.number().int().min(0).max(10_000_000).nullable().default(null),
-  // One reminder to a customer who saw the priced summary but didn't confirm, this many minutes later
-  // (only during opening hours, within a day of their last message). null = never remind.
-  cartReminderMinutes: z.number().int().min(15).max(24 * 60).nullable().default(60),
-  // WhatsApp notes to the owner about carts that went quiet and placed orders still waiting for confirmation.
-  ownerFollowUps: z.boolean().default(true),
-  // The online store (edited in /admin/storefront). The policies above (delivery, payment, returns) show there too.
+  // The catalog website (edited in /admin/storefront). The policies above (delivery, payment, returns) show there too.
   storefront: StorefrontSettingsSchema.default(() => StorefrontSettingsSchema.parse({})),
 });
 export type ShopSettings = z.infer<typeof ShopSettingsSchema>;
@@ -72,6 +61,9 @@ export const DEFAULT_SHOP_SETTINGS: ShopSettings = ShopSettingsSchema.parse({
   botName: "",
 });
 
+// Files saved by older versions hold keys the schema no longer has (ordersEnabled, cartReminderMinutes and
+// ownerFollowUps, from when the bot took orders). Parsing drops unknown keys, so they still load; the next save
+// leaves them out.
 export function parseShopSettings(value: unknown): ShopSettings {
   const parsed = ShopSettingsSchema.safeParse(value);
   return parsed.success ? parsed.data : DEFAULT_SHOP_SETTINGS;

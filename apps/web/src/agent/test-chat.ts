@@ -1,0 +1,88 @@
+import type { InboundMessage, Language, OutboundAction } from "@huzaifa/contracts";
+import type { BrainRepository } from "../catalog/repository";
+import type { CatalogItem } from "../catalog/search";
+import { DEFAULT_SHOP_SETTINGS } from "../shop/settings";
+import type { StoredMessage } from "./memory";
+import { processInboundMessage } from "./orchestrator";
+
+// A small shop and a chat with it, for tests: what the bot says and what the team hears after one more message.
+
+export const GUIDE = `Shirts, t-shirts, hoodies and jackets (body measurements)
+XS: chest 32-34 in (81-86 cm), waist 26-28 in (66-71 cm), sleeve 31-32 in
+S: chest 35-37 in (89-94 cm), waist 28-31 in (71-79 cm), sleeve 32-33 in
+M: chest 38-40 in (96.5-101.5 cm), waist 32-34 in (81-86 cm), sleeve 33-34 in
+L: chest 41-43 in (104-109 cm), waist 35-37 in (89-94 cm), sleeve 34-35 in
+XL: chest 44-46 in (112-117 cm), waist 38-40 in (96.5-101.5 cm), sleeve 35-36 in
+XXL: chest 47-49 in (119-124.5 cm), waist 41-44 in (104-112 cm), sleeve 36-37 in`;
+
+// Its chart as it goes out below a question for the size, and what L measures by it.
+export const CHART = `Is chart se apna size chun lein (inches mein):
+\`\`\`Size  Chest  Waist  Sleeve
+XS    32-34  26-28  31-32
+S     35-37  28-31  32-33
+M     38-40  32-34  33-34
+L     41-43  35-37  34-35
+XL    44-46  38-40  35-36
+XXL   47-49  41-44  36-37\`\`\`
+Recommended: apna exact chest bhi inches mein likh dein, jaise "L, chest 42".`;
+// For someone who ordered without seeing it.
+export const CHEST_INVITE = "Recommended: apna exact chest bhi inches mein bata dein, team usi hisaab se fitting dekh legi.";
+export const L_MEASURES = "chest 41-43 in, waist 35-37 in, sleeve 34-35 in";
+
+export const item = (id: string, name: string, category: string, sizes: string[]): CatalogItem => ({
+  id, sku: id.slice(0, 5).toUpperCase(), name, category, description: "", color: null, material: null, styleTags: [], aliases: [], pricePkr: 2500,
+  createdAt: "2026-12-01T00:00:00Z", variants: sizes.map((size) => ({ size, normalizedSize: size.toUpperCase(), stockQty: 3 })), imagePaths: [], aiText: "",
+});
+export const hoodie = item("11111111-1111-4111-8111-111111111111", "BDG Hoodie", "hoodie", ["S", "M", "L", "XL"]);
+export const kidsTee = item("22222222-2222-4222-8222-222222222222", "Kids Off White T Shirt", "t-shirt", ["8Y", "10-12Y", "14Y"]);
+export const plainHoodie = item("44444444-4444-4444-8444-444444444444", "Zara Hoodie", "hoodie", ["Ask us"]);
+export const girlSweater = item("55555555-5555-4555-8555-555555555555", "Girl Sweater", "sweater", ["Ask us"]);
+export const jeans = item("33333333-3333-4333-8333-333333333333", "Levi's 511 Black Jeans", "jeans", ["30", "32", "34"]);
+
+let sequence = 0;
+export const said = (text: string): StoredMessage => ({ id: `m${++sequence}`, direction: "inbound", source: "customer", contentType: "text", text, mediaPath: null, occurredAt: "" });
+export const bot = (text: string): StoredMessage => ({ ...said(text), direction: "outbound", source: "agent", deliveryState: "sent" });
+export const card = (product: CatalogItem): StoredMessage => ({ ...bot(`*${product.name}*\nQeemat: Rs 2,500\nSizes: S, M, L, XL`), contentType: "image", mediaPath: `products/${product.id}/a.jpg` });
+export const ASK = "Aap kaunsa size pehente hain? Pata na ho to apna chest inches mein bata dein.";
+
+const SUPPORT = "923000000000@c.us";
+const CUSTOMER = "920000000001@c.us";
+const shop = { ...DEFAULT_SHOP_SETTINGS, storefront: { ...DEFAULT_SHOP_SETTINGS.storefront, sizeGuide: GUIDE } };
+export const reply = (payload: Record<string, unknown>) =>
+  new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ language: "roman_ur", tool_calls: [], messages: [], show_products: [], handoff: { requested: false, reason: "" }, customer: { name: "", city: "" }, ...payload }) }] }, finishReason: "STOP" }] }), { status: 200 });
+export const order = (item: string) => reply({ messages: ["Ji zaroor! Team isi chat mein aap se order confirm karegi."], handoff: { requested: true, reason: `Wants to order: ${item}` } });
+
+// `request`: what the team was called for already. `more`: how the message came, when it wasn't just typed, and whose it is.
+type More = { message?: Partial<InboundMessage>; usuallyWrites?: Language; firstContact?: boolean };
+export async function turn(text: string, history: StoredMessage[], answers?: Response[], guide = true, catalog = [hoodie, kidsTee, jeans], siteUrl?: string, quoted?: string[], request?: string, more: More = {}) {
+  const bodies: string[] = [];
+  const repository = {
+    ingestInbound: async () => ({ duplicate: false, conversation: { id: "c", state: request ? "handoff_requested" : "bot_active", activeProductId: null, summary: null }, contact: more.usuallyWrites ? { preferredLanguage: more.usuallyWrites } : null, inboundMessageId: "now", firstContact: more.firstContact ?? false, recentInboundCount: 1 }),
+    loadRecentMessages: async () => history, loadCatalog: async () => catalog, matchProducts: async () => [], matchProductImages: async () => [],
+    saveActions: async () => {}, beginHandoff: async () => {}, markHandoffPending: async () => {}, rememberProduct: async () => {}, saveCustomerDetails: async () => {}, saveSummary: async () => {}, recordAgentRun: async () => {},
+    ownerRepliedSince: async () => false, openHandoff: async () => (request ? { requestedAt: new Date().toISOString(), notificationError: null, reason: request } : null), replayPendingActions: async () => [],
+  } as unknown as BrainRepository;
+  const message: InboundMessage = { eventId: "e", messageId: "m", chatId: CUSTOMER, occurredAt: "2026-09-28T16:00:00.000Z", type: "text", text, quoted, ...more.message };
+  const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
+    bodies.push(String(init?.body));
+    return answers!.shift()!;
+  }) as typeof fetch;
+  const { actions } = await processInboundMessage(message, { repository, supportChatId: SUPPORT, siteUrl, shop: guide ? shop : DEFAULT_SHOP_SETTINGS, now: () => new Date("2026-09-28T16:00:00Z"), loadImage: async () => ({ base64: "AAAA", mimeType: "image/jpeg" }), ...(answers ? { agent: { apiKey: ["k".repeat(30)], models: ["writer"], budgetMs: 20_000, fetchImpl } } : {}) });
+  const text_ = (list: OutboundAction[]) => list.map((action) => (action.type === "text" ? action.text : (action.caption ?? ""))).join("\n");
+  const replies = actions.filter((action) => action.recipientChatId === CUSTOMER);
+  // As the chat keeps them.
+  const sent = replies.map((action): StoredMessage => (action.type === "text" ? bot(action.text) : { ...bot(action.caption ?? ""), contentType: "image", mediaPath: action.objectPath }));
+  return { said: text_(replies), alert: text_(actions.filter((action) => action.recipientChatId === SUPPORT)), bodies, sent };
+}
+
+// A whole chat by the rules: each message comes after our replies to the ones before it.
+export async function chat(messages: readonly string[], catalog: CatalogItem[], siteUrl?: string) {
+  const history: StoredMessage[] = [];
+  const replies = [];
+  for (const text of messages) {
+    const answer = await turn(text, [...history], undefined, true, catalog, siteUrl);
+    history.push(said(text), ...answer.sent);
+    replies.push(answer);
+  }
+  return replies;
+}

@@ -1,12 +1,18 @@
+import { CircleAlert } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { requireAdmin } from "@/auth/admin";
+import { LinkButton } from "@/components/admin/link-button";
+import { PageBody, PageHeader } from "@/components/admin/page-header";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { loadShopSettings } from "@/shop/settings-store";
 import { saveStorefrontSettings } from "./actions";
 import { StorefrontForm } from "./storefront-form";
 
-export const metadata: Metadata = { title: "Online store" };
+export const metadata: Metadata = { title: "Website" };
+
+const linkClass = "font-medium text-foreground underline underline-offset-4 hover:text-signal";
 
 export default async function StorefrontPage() {
   await requireAdmin();
@@ -14,19 +20,24 @@ export default async function StorefrontPage() {
   const settings = await loadShopSettings(createSupabaseServiceClient(), { fresh: true }).catch(() => null);
 
   return (
-    <main className="admin-main">
-      <div className="page-head">
-        <h1>Online store</h1>
-        <Link className="button-link secondary-link" href="/" target="_blank">View store</Link>
-      </div>
-      <p className="muted">
-        What customers see on the website. The shop name, address, opening hours, delivery charge and policies come from <Link href="/admin/shop">Shop info</Link>; products, prices and stock from <Link href="/admin/products">Products</Link>.
-      </p>
+    <PageBody>
+      <PageHeader
+        title="Website"
+        description={
+          <>
+            What customers see on the catalog website. The shop name, address, opening hours, delivery charge and policies come from <Link className={linkClass} href="/admin/shop">Shop info</Link>; products, prices and stock from <Link className={linkClass} href="/admin/products">Products</Link>.
+          </>
+        }
+        actions={<LinkButton variant="secondary" href="/" target="_blank">View website</LinkButton>}
+      />
       {settings ? (
         <StorefrontForm settings={settings.storefront} action={saveStorefrontSettings} />
       ) : (
-        <p className="form-status error" role="alert">Couldn&apos;t load the saved settings right now. Refresh in a moment; nothing was changed.</p>
+        <Alert variant="destructive">
+          <CircleAlert aria-hidden="true" />
+          <AlertDescription className="text-destructive">Couldn&apos;t load the saved settings right now. Refresh in a moment; nothing was changed.</AlertDescription>
+        </Alert>
       )}
-    </main>
+    </PageBody>
   );
 }
