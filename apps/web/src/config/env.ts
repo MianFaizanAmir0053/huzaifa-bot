@@ -55,6 +55,9 @@ export type VisionEnvironment = {
   proModel: string;
   // GEMINI_MODEL_FALLBACKS: extra models tried when the two above are slow or overloaded.
   fallbackModels: string[];
+  // Write down customers' voice notes, with the Gemini keys: Google's own models always, as they listen to sound. The
+  // quickest first.
+  voiceModels: string[];
   // Meaning-based product search. Changing it means rebuilding the search index (Products page).
   embeddingModel: string;
   // Photo search: a multimodal embedding model for customers' photos and the shop's product photos. Changing it
@@ -67,6 +70,10 @@ export function getVisionEnvironment(): VisionEnvironment {
   const geminiKeys = parseGeminiKeys(process.env.GEMINI_API_KEY);
   const chatBaseUrl = process.env.AI_BASE_URL?.trim() || undefined;
   const compatibleKeys = parseGeminiKeys(process.env.AI_API_KEY);
+  const geminiFast = process.env.GEMINI_MODEL_FAST?.trim() || legacy || "gemini-flash-lite-latest";
+  const geminiPro = process.env.GEMINI_MODEL_PRO?.trim() || legacy || "gemini-flash-latest";
+  const geminiFallbacks = parseModelList(process.env.GEMINI_MODEL_FALLBACKS);
+  const voiceModels = [...new Set([geminiFast, ...geminiFallbacks, geminiPro])];
   if (chatBaseUrl && compatibleKeys.length) {
     return {
       geminiKeys,
@@ -75,6 +82,7 @@ export function getVisionEnvironment(): VisionEnvironment {
       fastModel: process.env.AI_MODEL_FAST?.trim() || "deepseek-v4.1-flash",
       proModel: process.env.AI_MODEL_PRO?.trim() || "gemini-3.6-flash",
       fallbackModels: parseModelList(process.env.AI_MODEL_FALLBACKS),
+      voiceModels,
       embeddingModel: process.env.GEMINI_EMBEDDING_MODEL?.trim() || DEFAULT_EMBEDDING_MODEL,
       imageEmbeddingModel: process.env.GEMINI_IMAGE_EMBEDDING_MODEL?.trim() || DEFAULT_IMAGE_EMBEDDING_MODEL,
     };
@@ -83,9 +91,10 @@ export function getVisionEnvironment(): VisionEnvironment {
     geminiKeys,
     chatKeys: geminiKeys,
     chatBaseUrl: undefined,
-    fastModel: process.env.GEMINI_MODEL_FAST?.trim() || legacy || "gemini-flash-lite-latest",
-    proModel: process.env.GEMINI_MODEL_PRO?.trim() || legacy || "gemini-flash-latest",
-    fallbackModels: parseModelList(process.env.GEMINI_MODEL_FALLBACKS),
+    fastModel: geminiFast,
+    proModel: geminiPro,
+    fallbackModels: geminiFallbacks,
+    voiceModels,
     embeddingModel: process.env.GEMINI_EMBEDDING_MODEL?.trim() || DEFAULT_EMBEDDING_MODEL,
     imageEmbeddingModel: process.env.GEMINI_IMAGE_EMBEDDING_MODEL?.trim() || DEFAULT_IMAGE_EMBEDDING_MODEL,
   };

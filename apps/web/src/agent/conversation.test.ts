@@ -25,7 +25,7 @@ describe("a number after a numbered list", () => {
     expect(priced.said).not.toMatch(/BDG|Gap/);
     expect((await rules("2 mein L hai?")).said).toBe(`*Gap Hoodie* mein L size team se confirm karna hoga.\nYahan se order bhej dein, team aap ka size check kar legi: ${page(gap)}?size=L`);
     // "3 order kar dein" may be how many: the team reads it next to the same numbers.
-    expect((await rules("3 L order kar dein")).alert).toMatch(/They were just shown:\n1\. BDG Hoodie .*\n2\. Gap Hoodie .*\n3\. Nike Hoodie .*\nMessage: "3 L order kar dein"/);
+    expect((await rules("3 L order kar dein")).alert).toMatch(/They were just shown:\n1\. BDG Hoodie .*\n2\. Gap Hoodie .*\n3\. Nike Hoodie .*\nSize L: chest 41-43 in, .*\nMessage: "3 L order kar dein"/);
   });
 
   it("is told to the model as that piece", async () => {

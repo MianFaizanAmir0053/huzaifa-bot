@@ -4,12 +4,13 @@ import { traitsOf } from "../catalog/traits";
 import type { ShopStatus } from "../shop/settings";
 import { refFor, type DraftReply, type ProductRefs } from "./compose";
 import type { FollowUp } from "./follow-ups";
+import { CLOSEST_LINE } from "./pictures";
 
 // Rule-based replies for when Gemini is unavailable. Still never dead-ends: greets small talk,
 // shows matches or the closest items, and otherwise lists what the shop has with one question.
 
 const ROMAN_URDU_WORDS =
-  /^(kya|kia|hai|ha|hain|hy|mujhe|muje|mjhe|chahiye|chahye|dikhao|dikha|rang|qeemat|keemat|kitne|kitna|mein|aap|apke|apka|paas|koi|kuch|bhai|yaar|yr|acha|theek|thik|nahi|nhi|haan|kaise|kese|ho|hoga|wala|wali|abhi|kab|kahan|kyun|krni|karni|baat|bata|batao|salam|assalam|shukriya|jazakallah|laal|kala|kaala|neela|hara|safaid|kameez|jora|sahi|bilkul|zaroor|raha|rahi|karo|kro|dein|lena|leni|hoon|ka|ki|ke|ko|se|ji|jee|aur|lekin|magar|bohat|bahut|sirf|yeh|ye|woh|wo|bhi|dekhein|dekh|lein|mil|jayega|jayegi|karein|karen|kijiye|chahta|chahti|wala|wale|kar|kardo|kardein|lunga|lungi|lena|dena|rehne|milega|milegi|chahie|dikhayen|dikhaen|bhejo|kitni|bataen|bataein|batayen|bhej|bhejdo|dekha|dekho|yehi|yahi|mera|meri|mere|dikh\w+|batay\w+|bhej\w*|chah\w+|pehe?n\w*|pehan\w*|samjh\w*|mangwa\w*|liye|liay|saal|mahin\w+|uma?r|bach+(?:a|i|e|ay|y|on|iyon|iyan)|bet(?:a|i|e|ay|on|iyon|iyan)|kap(?:ray|re|de|day))$/i;
+  /^(kya|kia|hai|ha|hain|hy|mujhe|muje|mjhe|chahiye|chahye|dikhao|dikha|rang|qeemat|keemat|kitne|kitna|mein|aap|apke|apka|paas|koi|kuch|bhai|yaar|yr|acha|theek|thik|nahi|nhi|haan|kaise|kese|ho|hoga|wala|wali|abhi|kab|kahan|kyun|kar(?:na|ne|ni|wana|wani|wa)|kr(?:na|ne|ni|do|dein|den)|baat|bata|batao|salam|assalam|shukriya|jazakallah|laal|kala|kaala|neela|hara|safaid|kameez|jora|sahi|bilkul|zaroor|raha|rahi|karo|kro|dein|lena|lene|leni|dene|hoon|kaun|konsa|konsi|kaunsa|kaunsi|jaldi|dono|ka|ki|ke|ko|se|ji|jee|aur|lekin|magar|bohat|bahut|sirf|yeh|ye|woh|wo|bhi|dekhein|dekh|lein|mil|jayega|jayegi|karein|karen|kijiye|chahta|chahti|wala|wale|kar|kardo|kardein|lunga|lungi|lena|dena|rehne|milega|milegi|chahie|dikhayen|dikhaen|bhejo|kitni|bataen|bataein|batayen|bhej|bhejdo|dekha|dekho|yehi|yahi|mera|meri|mere|dikh\w+|batay\w+|bhej\w*|chah\w+|pehe?n\w*|pehan\w*|samjh\w*|mangwa\w*|liye|liay|saal|mahin\w+|uma?r|bach+(?:a|i|e|ay|y|on|iyon|iyan)|bet(?:a|i|e|ay|on|iyon|iyan)|kap(?:ray|re|de|day))$/i;
 
 // "Is me L size he?": spelled with words that are English too.
 const ROMAN_URDU_PHRASES = /\b(?:is|us|in)\s+me\b|(?<!\b(?:is|was|does|did|can|will))\s(?:he|h)(?=\s*(?:[?!.,]|$))/gi;
@@ -18,9 +19,15 @@ export function detectLanguage(text: string, fallback: Language = "en"): Languag
   if (/[؀-ۿ]/.test(text)) return "ur";
   const words = text.toLowerCase().match(/[a-z]+/g) ?? [];
   if (words.length === 0) return fallback;
+  if (isRomanUrdu(text, words)) return "roman_ur";
+  // Product words dilute it ("please krdo order nike hoodie size L"): with no English around, one word is enough.
+  return words.some((word) => ROMAN_URDU_WORDS.test(word)) && !words.some((word) => ENGLISH_WORDS.has(word) && !ALSO_URDU.has(word)) ? "roman_ur" : "en";
+}
+
+// One stray match in a long English sentence isn't Roman Urdu; short messages need just one.
+function isRomanUrdu(text: string, words: readonly string[]): boolean {
   const urduish = words.filter((word) => ROMAN_URDU_WORDS.test(word)).length + (text.match(ROMAN_URDU_PHRASES)?.length ?? 0);
-  // One stray match in a long English sentence isn't Roman Urdu; short messages need just one.
-  return urduish >= 2 || (urduish === 1 && urduish / words.length >= 0.25) ? "roman_ur" : "en";
+  return urduish >= 2 || (urduish === 1 && urduish / words.length >= 0.25);
 }
 
 // "Assalam o alaikum, do you have hoodies?" is English: a salaam before more words shows no language.
@@ -35,9 +42,9 @@ function afterSalam(text: string): string {
 // which should be answered in the language of the chat so far.
 export function clearLanguage(text: string): Language | undefined {
   const said = afterSalam(text);
-  const language = detectLanguage(said);
-  if (language !== "en") return language;
+  if (/[؀-ۿ]/.test(said)) return "ur";
   const words = said.toLowerCase().match(/[a-z]+/g) ?? [];
+  if (isRomanUrdu(said, words)) return "roman_ur";
   // Product words dilute Roman Urdu ("red maroon kurta dikhao"): any Roman Urdu word means it isn't clearly English.
   if (words.some((word) => ROMAN_URDU_WORDS.test(word))) return undefined;
   // Names and addresses ("Ali Raza, House 12 Street 4 Gulberg") aren't English sentences: real English has
@@ -56,8 +63,8 @@ const ENGLISH_WORDS = new Set(
   "a an the is are was were be do does did have has had can could will would should i you we they he she it my your our me us this that these those what which who when where why how please want need like any some there here of in on for with and or but not no yes to from at by about".split(" "),
 );
 
-// English small words that Roman Urdu has as well: "is me", "bhej do", "ye to".
-const ALSO_URDU = new Set("is me he do to no in us".split(" "));
+// English small words that Roman Urdu has or uses as well: "is me", "bhej do", "ye to", "please bata dein".
+const ALSO_URDU = new Set("is me he do to no in us please".split(" "));
 
 // Who a search was for (catalog/words.ts), as the reply names them: "ladies shirt".
 const FOR_WHOM: Record<string, string | undefined> = { women: "ladies", kids: "kids", men: "mens", girl: "girls", girls: "girls", boy: "boys", boys: "boys" };
@@ -89,16 +96,24 @@ export type FallbackInput = {
   language: Language;
   firstContact: boolean;
   hasPhoto: boolean;
+  // The photo is a picture of moments of their video.
+  fromVideo?: boolean;
   // The team is being called in; the reply says so.
   wantsHuman: boolean;
   // Why, when they didn't simply ask for a person: they want to buy (only the team takes orders) or ask about an order
   // they placed (the bot can't see orders),
   // or about something the owner hasn't filled in (delivery, returns…).
   // or something about a piece that nobody recorded (its fabric, its colours), or want its picture, which isn't there yet.
-  teamTopic?: "order" | "order_status" | "shop_info" | "piece" | "photo";
+  // Or they sent a picture, and nobody can tell which piece it shows.
+  teamTopic?: "order" | "order_status" | "shop_info" | "piece" | "photo" | "picture";
   // The owner's own words on what they asked about the shop (shop-topics.ts).
   shopAnswers?: string[];
   handoffAlreadyPending: boolean;
+  // They sent something else that didn't open, and the reply says so right after this: with nothing here to answer, it
+  // says only that.
+  unopened?: boolean;
+  // All they wrote is their exact chest, for an order the team has already.
+  chestNoted?: boolean;
   // An order that waits for the size of an upper (fit.ts): ask for it, by the chest, or by age for a kids' piece; and
   // `which` of several they want.
   sizeFirst?: { refs: string[]; kids?: boolean; which?: boolean };
@@ -237,6 +252,25 @@ export function teamTopicLine(topic: NonNullable<FallbackInput["teamTopic"]>, la
           language,
         );
   }
+  if (topic === "picture") {
+    return status.open
+      ? pick(
+          {
+            en: "I've asked our team which piece it is. They'll tell you here in this chat shortly, with its price and sizes.",
+            roman_ur: "Maine team se pooch liya hai ke ye kaunsa piece hai. Wo jald isi chat mein qeemat aur sizes ke saath bata denge.",
+            ur: "میں نے ٹیم سے پوچھ لیا ہے کہ یہ کون سی چیز ہے۔ وہ جلد اسی چیٹ میں قیمت اور سائز کے ساتھ بتا دیں گے۔",
+          },
+          language,
+        )
+      : pick(
+          {
+            en: `I've asked our team which piece it is. The shop is closed right now (${hours}), so they'll tell you here in this chat ${status.nextOpenLabel}, with its price and sizes.`,
+            roman_ur: `Maine team se pooch liya hai ke ye kaunsa piece hai. Shop abhi band hai (timing ${hours}), wo ${romanNextOpen(status)} ke baad isi chat mein qeemat aur sizes ke saath bata denge.`,
+            ur: `میں نے ٹیم سے پوچھ لیا ہے کہ یہ کون سی چیز ہے۔ دکان ابھی بند ہے (اوقات ${hours})، وہ کھلنے کے بعد اسی چیٹ میں قیمت اور سائز کے ساتھ بتا دیں گے۔`,
+          },
+          language,
+        );
+  }
   if (topic === "photo") {
     return status.open
       ? pick(
@@ -275,8 +309,21 @@ export function teamTopicLine(topic: NonNullable<FallbackInput["teamTopic"]>, la
       );
 }
 
+// The team was asked before they sent this picture.
+export function pictureTooLine(language: Language, fromVideo = false): string {
+  return pick(
+    {
+      en: `Our team will look at this ${fromVideo ? "video" : "picture"} too and tell you here in this chat.`,
+      roman_ur: `Hamari team ye ${fromVideo ? "video" : "picture"} bhi dekh legi aur isi chat mein bata degi.`,
+      ur: `ہماری ٹیم یہ ${fromVideo ? "ویڈیو" : "تصویر"} بھی دیکھ لے گی اور اسی چیٹ میں بتا دے گی۔`,
+    },
+    language,
+  );
+}
+
 function handoffLine(input: FallbackInput): string {
   const { language, status } = input;
+  if (input.handoffAlreadyPending && input.teamTopic === "picture") return pictureTooLine(language, input.fromVideo);
   if (input.handoffAlreadyPending) {
     return pick(
       {
@@ -335,6 +382,7 @@ function soldOutNote(refs: readonly string[], language: Language): string {
 
 export function fallbackDraft(input: FallbackInput): DraftReply {
   const { language, overview, search } = input;
+  if (input.chestNoted) return { language, messages: [pick({ en: "Thanks, noted 👍", roman_ur: "Shukriya, note kar liya 👍", ur: "شکریہ، نوٹ کر لیا 👍" }, language)], showProducts: [] };
   const messages: string[] = [];
   let showProducts: string[] = [];
   const categories = categoriesLine(overview);
@@ -441,12 +489,14 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
     if (input.lacking) messages.push(...otherSizes(input.lacking.ref, input.lacking.size).slice(0, -1));
     if (input.teamTopic === "shop_info" || input.teamTopic === "piece" || input.teamTopic === "photo") showPrice();
     if (input.shopAnswers?.length) messages.push(input.shopAnswers.join("\n\n"));
-    // "Levi's 511 original hai?": the pieces, and the team for the rest.
-    if (input.teamTopic === "piece" && !input.followUp) {
+    // "Levi's 511 original hai?", "ye maroon hoodie hai?" under a picture: the pieces, and the team for the rest.
+    if ((input.teamTopic === "piece" || input.teamTopic === "picture") && !input.followUp) {
       showProducts = cardsFrom(matches, input.refs);
-      if (showProducts.length) messages.push(pick({ en: "Here's what we have 👇", roman_ur: "Ji, ye dekhein 👇", ur: "جی، یہ دیکھیں 👇" }, language));
+      // Which piece a picture shows is still open: a "ji" would say it's this one.
+      if (showProducts.length) messages.push(input.teamTopic === "picture" ? CLOSEST_LINE[language] : pick({ en: "Here's what we have 👇", roman_ur: "Ji, ye dekhein 👇", ur: "جی، یہ دیکھیں 👇" }, language));
     }
-    messages.push([...iAm, handoffLine(input)].join(" "));
+    const thanks = input.teamTopic === "picture" && !messages.length ? [pick(input.fromVideo ? { en: "Thanks for the video!", roman_ur: "Video ka shukriya!", ur: "ویڈیو کا شکریہ!" } : { en: "Thanks for the photo!", roman_ur: "Photo ka shukriya!", ur: "تصویر کا شکریہ!" }, language)] : [];
+    messages.push([...iAm, ...thanks, handoffLine(input)].join(" "));
   } else if (WHO_ARE_YOU.test(input.text)) {
     messages.push(
       pick(
@@ -760,31 +810,21 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
         ),
       );
     }
-  } else if (BROWSE.test(input.text) || input.hasPhoto || WEBSITE.test(input.text)) {
-    // A photo with a caption like "ye available hai?" gets the photo reply too, not "I didn't get that".
+  } else if (BROWSE.test(input.text) || WEBSITE.test(input.text)) {
     showProducts = cardsFrom(overview.top, input.refs);
     messages.push(
-      input.hasPhoto
-        ? pick(
-            {
-              en: "Thanks for the photo! Here are some of our pieces 👇 Tell me the colour or item you want and I'll find the closest.",
-              roman_ur: "Photo ka shukriya! Ye hamari kuch items hain 👇 Rang ya item bata dein, main milti julti dhoond deta hoon.",
-              ur: "تصویر کا شکریہ! یہ ہماری کچھ چیزیں ہیں 👇 رنگ یا چیز بتا دیں، میں ملتی جلتی ڈھونڈ دیتا ہوں۔",
-            },
-            language,
-          )
-        : pick(
-            {
-              en: `We have ${categories || "a few pieces"}. Take a look 👇`,
-              roman_ur: `Hamare paas ${categories || "kuch items"} hain. Ye dekhein 👇`,
-              ur: `ہمارے پاس ${categories || "کچھ چیزیں"} ہیں۔ یہ دیکھیں 👇`,
-            },
-            language,
-          ),
+      pick(
+        {
+          en: `We have ${categories || "a few pieces"}. Take a look 👇`,
+          roman_ur: `Hamare paas ${categories || "kuch items"} hain. Ye dekhein 👇`,
+          ur: `ہمارے پاس ${categories || "کچھ چیزیں"} ہیں۔ یہ دیکھیں 👇`,
+        },
+        language,
+      ),
     );
     // The whole catalog is a tap away once the website's address is known.
     messages.push(
-      input.website && !input.hasPhoto
+      input.website
         ? pick(
             {
               en: "What are you looking for? Or browse everything here: {{catalog}}",
@@ -795,6 +835,8 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
           )
         : pick({ en: "What are you looking for?", roman_ur: "Aap ko kya chahiye?", ur: "آپ کو کیا چاہیے؟" }, language),
     );
+  } else if (input.unopened) {
+    return { language, messages: [], showProducts };
   } else if (input.handoffAlreadyPending && !BROWSE.test(input.text)) {
     // Waiting for the team: reassure rather than guess at what they meant.
     messages.push(handoffLine(input));

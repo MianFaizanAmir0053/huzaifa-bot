@@ -79,6 +79,9 @@ describe("extractFilters", () => {
     expect(extractFilters("Yr apke paas red shirt available ha?")).toEqual({ color: "red", category: "shirt" });
     expect(extractFilters("laal kameez medium mein 3000 tak")).toEqual({ color: "red", category: "shirt", size: "M", maxPrice: 3000 });
     expect(extractFilters("koi kala kurta hai?")).toEqual({ color: "black", category: "kurta" });
+    // The colour in a brand's name isn't one they ask for; the one beside it is.
+    expect(extractFilters("Green Coast hoodie hai?")).toEqual({ category: "hoodie", text: "green coast" });
+    expect(extractFilters("black hawk shorts in blue")).toEqual({ color: "blue", category: "shorts", text: "black hawk" });
   });
 
   it("reads Urdu script", () => {

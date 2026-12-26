@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   BrainResponseSchema,
   InboundMessageSchema,
+  MAX_VOICE_BYTES,
   MediaUploadGrantSchema,
   MediaUploadRequestSchema,
+  VoiceNoteResultSchema,
+  VoiceNoteSchema,
 } from "./index.js";
 
 describe("InboundMessageSchema", () => {
@@ -30,6 +33,36 @@ describe("InboundMessageSchema", () => {
     });
 
     expect(result.success).toBe(false);
+  });
+
+  it("needs words, or the name of what couldn't be opened", () => {
+    const event = { eventId: "evt-3", messageId: "wamid-3", chatId: "923001234567@c.us", occurredAt: "2026-09-28T00:00:00.000Z", type: "text" };
+    expect(InboundMessageSchema.safeParse({ ...event, text: " " }).success).toBe(false);
+    expect(InboundMessageSchema.safeParse({ ...event, unopened: "document" }).success).toBe(false);
+    expect(InboundMessageSchema.parse({ ...event, unopened: "voice" }).unopened).toBe("voice");
+    expect(InboundMessageSchema.parse({ ...event, text: "hoodie hai?", spoken: true }).spoken).toBe(true);
+    // As gateways from before voice notes send it.
+    expect(InboundMessageSchema.safeParse({ ...event, text: "hoodie hai?" }).success).toBe(true);
+  });
+});
+
+describe("VoiceNoteSchema", () => {
+  const note = { messageId: "wamid-4", mimeType: "audio/ogg; codecs=opus", dataBase64: "T2dnUw==" };
+
+  it("takes sounds only, up to a size a serverless function accepts", () => {
+    expect(VoiceNoteSchema.safeParse(note).success).toBe(true);
+    expect(VoiceNoteSchema.safeParse({ ...note, mimeType: "video/mp4" }).success).toBe(false);
+    expect(VoiceNoteSchema.safeParse({ ...note, dataBase64: "" }).success).toBe(false);
+    const largest = Buffer.alloc(MAX_VOICE_BYTES).toString("base64");
+    expect(VoiceNoteSchema.safeParse({ ...note, dataBase64: largest }).success).toBe(true);
+    expect(VoiceNoteSchema.safeParse({ ...note, dataBase64: `${largest}AAAA` }).success).toBe(false);
+    expect(largest.length + 1_024).toBeLessThan(4_500_000);
+  });
+
+  it("comes back as words, or as null when nobody could make them out", () => {
+    expect(VoiceNoteResultSchema.parse({ said: "hoodie hai?" }).said).toBe("hoodie hai?");
+    expect(VoiceNoteResultSchema.parse({ said: null }).said).toBeNull();
+    expect(VoiceNoteResultSchema.safeParse({ said: "" }).success).toBe(false);
   });
 });
 

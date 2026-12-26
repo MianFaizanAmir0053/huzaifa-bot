@@ -3,9 +3,11 @@
 import { Boxes, CircleUser, ExternalLink, FileUp, Globe, House, LogOut, MessageSquare, Shirt, Store, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import type { ComponentProps, ComponentType } from "react";
+import type { ComponentProps, ComponentType, ReactNode } from "react";
 import { WhatsAppIcon } from "@/app/(store)/_components/whatsapp-icon";
+import { ThemeIcon, ThemeLabel } from "@/components/theme-switch";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
+import { switchTheme } from "@/lib/theme";
 import { Wordmark } from "./wordmark";
 
 type NavItem = { href: string; label: string; icon: ComponentType };
@@ -32,10 +34,10 @@ function isActive(pathname: string, href: string): boolean {
   return href === "/admin" ? pathname === href : pathname === href || pathname.startsWith(`${href}/`);
 }
 
-function MenuEntry({ label, icon: Icon, count, ...button }: { label: string; icon: ComponentType; count?: number } & ComponentProps<typeof SidebarMenuButton>) {
+function MenuEntry({ label, icon: Icon, count, ...button }: { label: ReactNode; icon: ComponentType; count?: number } & ComponentProps<typeof SidebarMenuButton>) {
   return (
     <SidebarMenuItem>
-      <SidebarMenuButton tooltip={label} {...button}>
+      <SidebarMenuButton tooltip={{ children: label }} {...button}>
         <Icon />
         <span>{label}</span>
       </SidebarMenuButton>
@@ -79,6 +81,7 @@ export function AppSidebar({ counts, signOut }: { counts: Partial<Record<string,
       <SidebarFooter>
         <SidebarMenu className="text-muted-foreground">
           <MenuEntry label="View website" icon={ExternalLink} render={<a href="/" target="_blank" rel="noopener" />} />
+          <MenuEntry label={<ThemeLabel />} icon={ThemeIcon} onClick={switchTheme} />
           <MenuEntry label="Account" icon={CircleUser} {...page("/admin/account")} />
           <MenuEntry label="Sign out" icon={LogOut} onClick={() => void signOut()} />
         </SidebarMenu>

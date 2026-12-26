@@ -1,9 +1,9 @@
-import { guideBlocks } from "@/storefront/sizes";
+import type { GuideBlock } from "@/storefront/sizes";
 
-export function SizeGuide({ text }: { text: string }) {
+export function SizeGuide({ blocks }: { blocks: GuideBlock[] }) {
   return (
     <div className="size-guide">
-      {guideBlocks(text).map((block, index) =>
+      {blocks.map((block, index) =>
         "text" in block ? (
           <p key={index} className="pre">{block.text}</p>
         ) : (

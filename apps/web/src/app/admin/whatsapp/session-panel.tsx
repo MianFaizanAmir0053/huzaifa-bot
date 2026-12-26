@@ -43,7 +43,7 @@ const stateText: Record<GatewaySession["state"], string> = {
 // something is wrong.
 const dotClass: Record<GatewaySession["state"] | "unresponsive", string> = {
   starting: "bg-muted-foreground animate-pulse",
-  qr_pending: "bg-primary animate-pulse",
+  qr_pending: "bg-primary animate-pulse light:ring-1 light:ring-foreground",
   authenticated: "bg-muted-foreground animate-pulse",
   ready: "bg-foreground",
   disconnected: "bg-destructive",

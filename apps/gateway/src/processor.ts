@@ -8,7 +8,7 @@ import {
 } from "@huzaifa/contracts";
 import type { BrainClient } from "./brain-client.js";
 import { defaultSleep, withRetry, type Sleep } from "./retry.js";
-import { NotSentError, type TransportMessage, type TransportOwnerMessage, type WhatsAppTransport } from "./transport.js";
+import { NotSentError, type GatewayMedia, type TransportMessage, type TransportOwnerMessage, type WhatsAppTransport } from "./transport.js";
 
 const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const MAX_MEDIA_BYTES = 10 * 1024 * 1024;
@@ -37,6 +37,8 @@ export type ProcessorLogger = {
 export type ProcessorOptions = {
   brainRetryDelaysMs?: readonly number[];
   sendRetryDelaysMs?: readonly number[];
+  // Pauses between tries while WhatsApp reconnects; the reply is given up after the last one.
+  reconnectDelaysMs?: readonly number[];
   // Quiet time after a customer's latest message before the burst is answered as one turn.
   mergeWindowMs?: number;
   // Longest the first message of a burst waits for the rest, however long the customer keeps typing.
@@ -49,8 +51,15 @@ export type ProcessorOptions = {
   logger?: ProcessorLogger;
 };
 
+// One message of a burst. A voice note is being written down from the moment it comes in: `said` is null when nobody
+// could make it out.
+type Part = { message: TransportMessage; said?: Promise<string | null> };
+
+// What a burst comes to: its words, and what came with it that couldn't be opened or made out.
+type Words = { text?: string; spoken?: boolean; unopened?: TransportMessage["unopened"]; quoted: string[] };
+
 type Batch = {
-  messages: TransportMessage[];
+  parts: Part[];
   openedAt: number;
   timer?: NodeJS.Timeout;
   // Set while the batch waits for the chat's previous turn to finish.
@@ -64,6 +73,10 @@ type Typing = {
   stop(): Promise<void>;
 };
 
+// About four minutes. A login that gets stuck is only restarted after two (whatsapp-web.ts READY_WATCHDOG_MS), and
+// a customer still wants the answer then.
+const RECONNECT_DELAYS_MS = [2_000, 3_000, 5_000, 10_000, 10_000, 15_000, 15_000, 30_000, 30_000, 30_000, 30_000, 30_000, 30_000];
+
 const silentLogger: ProcessorLogger = { warn() {}, error() {} };
 const noTyping: Typing = { show: async () => undefined, stop: async () => undefined };
 
@@ -73,6 +86,7 @@ export class MessageProcessor {
   private readonly pendingBatches = new Map<string, Batch>();
   private readonly brainRetryDelaysMs: readonly number[];
   private readonly sendRetryDelaysMs: readonly number[];
+  private readonly reconnectDelaysMs: readonly number[];
   private readonly mergeWindowMs: number;
   private readonly maxMergeWaitMs: number;
   private readonly sendPauseMs: number;
@@ -89,6 +103,7 @@ export class MessageProcessor {
   ) {
     this.brainRetryDelaysMs = options.brainRetryDelaysMs ?? [1_000, 3_000];
     this.sendRetryDelaysMs = options.sendRetryDelaysMs ?? [2_000];
+    this.reconnectDelaysMs = options.reconnectDelaysMs ?? RECONNECT_DELAYS_MS;
     this.mergeWindowMs = options.mergeWindowMs ?? 2_500;
     this.maxMergeWaitMs = options.maxMergeWaitMs ?? 6_000;
     this.sendPauseMs = options.sendPauseMs ?? 900;
@@ -100,16 +115,16 @@ export class MessageProcessor {
   // Resolves once the burst this message belongs to has been answered.
   enqueue(message: TransportMessage): Promise<void> {
     if (message.fromMe || message.isGroup || NON_CUSTOMER_CHAT.test(message.chatId)) return Promise.resolve();
-    if (!message.text?.trim() && !message.media) return Promise.resolve();
+    if (!message.text?.trim() && !message.media && !message.voice && !message.unopened) return Promise.resolve();
 
     // Customers split one thought over several quick messages; answering each one separately talks over them.
     const batch = this.pendingBatches.get(message.chatId) ?? this.openBatch(message.chatId);
-    batch.messages.push(message);
+    batch.parts.push({ message, said: message.voice && this.writeDown(message.id, message.voice) });
     clearTimeout(batch.timer);
     if (message.media) {
       // A photo is usually what the burst was leading up to: answer now, with the texts before it as context.
       this.flush(message.chatId);
-    } else if (batch.messages.length >= MAX_BATCH_MESSAGES) {
+    } else if (batch.parts.length >= MAX_BATCH_MESSAGES) {
       this.flush(message.chatId);
     } else if (!batch.waiting) {
       const wait = Math.min(this.mergeWindowMs, batch.openedAt + this.maxMergeWaitMs - Date.now());
@@ -174,7 +189,7 @@ export class MessageProcessor {
     const done = new Promise<void>((resolve) => {
       settle = () => resolve();
     });
-    const batch: Batch = { messages: [], openedAt: Date.now(), done, settle };
+    const batch: Batch = { parts: [], openedAt: Date.now(), done, settle };
     this.pendingBatches.set(chatId, batch);
     return batch;
   }
@@ -185,7 +200,7 @@ export class MessageProcessor {
     this.pendingBatches.delete(chatId);
     clearTimeout(batch.timer);
 
-    void this.inChatQueue(chatId, () => this.process(batch.messages))
+    void this.inChatQueue(chatId, () => this.process(batch.parts))
       .catch((error: unknown) => this.logger.error({ chatId: redact(chatId), error: describe(error) }, "Message processing failed"))
       .then(batch.settle);
   }
@@ -206,18 +221,16 @@ export class MessageProcessor {
     return result;
   }
 
-  private async process(batch: readonly TransportMessage[]): Promise<void> {
+  private async process(parts: readonly Part[]): Promise<void> {
     // The latest message speaks for the burst: its id is the event id, and only it can carry a photo.
-    const latest = batch[batch.length - 1]!;
-    const text = mergeTexts(batch);
-    const quoted = [...new Set(batch.flatMap((message) => message.quotedText ?? []))].slice(-3);
+    const latest = parts[parts.length - 1]!.message;
     let image: Buffer | undefined;
 
     if (latest.media) {
       const bytes = Buffer.from(latest.media.dataBase64, "base64");
       if (ALLOWED_IMAGE_TYPES.has(latest.media.mimeType) && bytes.byteLength > 0 && bytes.byteLength <= MAX_MEDIA_BYTES) {
         image = bytes;
-      } else if (!text) {
+      } else if (!parts.some(({ message }) => message.text?.trim() || message.voice || message.unopened)) {
         this.logger.warn({ messageId: latest.id, mimeType: latest.media.mimeType, bytes: bytes.byteLength }, "Unsupported media ignored");
         return;
       }
@@ -227,7 +240,7 @@ export class MessageProcessor {
     const typing = this.ownerActive(latest.chatId) ? noTyping : this.startTyping(latest.chatId);
     let acknowledgements: DeliveryAcknowledgement[];
     try {
-      const actions = await this.askBrain(latest, text, image, quoted);
+      const actions = await this.askBrain(latest, await wordsOf(parts), image);
       // The brain answers the customer again (the owner pressed "Resume bot"): the gateway stops holding back.
       if (actions?.some((action) => action.recipientChatId === latest.chatId)) this.ownerActiveUntil.delete(latest.chatId);
       acknowledgements = actions ? await this.deliver(actions, typing) : [];
@@ -245,17 +258,16 @@ export class MessageProcessor {
   }
 
   // Returns the brain's actions, or undefined when the customer got the fallback reply instead.
-  private async askBrain(latest: TransportMessage, text: string | undefined, image: Buffer | undefined, quoted: string[]): Promise<OutboundAction[] | undefined> {
+  private async askBrain(latest: TransportMessage, words: Words, image: Buffer | undefined): Promise<OutboundAction[] | undefined> {
     let media: InboundMessage["media"];
+    let { unopened } = words;
     if (image) {
       try {
         media = await this.uploadImage(latest, image);
       } catch (error) {
         this.logger.warn({ messageId: latest.id, error: describe(error) }, "Image upload failed");
-        if (!text) {
-          await this.sendFallback(latest.chatId);
-          return undefined;
-        }
+        // The brain says so and asks the team to look at it on the phone.
+        unopened = latest.fromVideo ? "video" : "photo";
       }
     }
 
@@ -267,9 +279,12 @@ export class MessageProcessor {
       phoneNumber: latest.phoneNumber,
       occurredAt: latest.occurredAt,
       type: media ? "image" : "text",
-      text,
+      text: words.text,
       media,
-      quoted: quoted.length ? quoted : undefined,
+      spoken: words.spoken,
+      fromVideo: media && latest.fromVideo,
+      unopened,
+      quoted: words.quoted.length ? words.quoted : undefined,
     });
 
     let attempts = 0;
@@ -325,8 +340,7 @@ export class MessageProcessor {
       previousRecipient = action.recipientChatId;
 
       try {
-        // Only failures before WhatsApp took the message are retried; retrying anything else risks a duplicate.
-        const providerMessageId = await withRetry(send, this.sendRetryDelaysMs, this.sleep, (error) => error instanceof NotSentError);
+        const providerMessageId = await this.sendSafely(send);
         acknowledgements.push({ actionId: action.actionId, status: "sent", ...(providerMessageId ? { providerMessageId: providerMessageId.slice(0, 180) } : {}) });
       } catch (error) {
         this.logger.error({ actionId: action.actionId, error: describe(error) }, "WhatsApp send failed");
@@ -341,6 +355,18 @@ export class MessageProcessor {
       }
     }
     return acknowledgements;
+  }
+
+  // Only failures before WhatsApp took the message are retried; retrying anything else risks a duplicate. While
+  // WhatsApp reconnects the reply waits for it, so one written in that moment isn't lost.
+  private sendSafely(send: () => Promise<string>): Promise<string> {
+    const offline = (error: unknown) => error instanceof NotSentError && error.offline;
+    return withRetry(
+      () => withRetry(send, this.reconnectDelaysMs, this.sleep, offline),
+      this.sendRetryDelaysMs,
+      this.sleep,
+      (error) => error instanceof NotSentError && !error.offline,
+    );
   }
 
   // Shows "typing…" in the customer's chat from the start of a turn until its last message is out.
@@ -365,6 +391,16 @@ export class MessageProcessor {
     };
   }
 
+  // The words of a voice note. Never throws: without them, the brain asks the customer to type it and the team to listen.
+  private async writeDown(messageId: string, { mimeType, dataBase64 }: GatewayMedia): Promise<string | null> {
+    try {
+      return await withRetry(() => this.brainClient.writeDown({ messageId, mimeType, dataBase64 }), this.brainRetryDelaysMs, this.sleep);
+    } catch (error) {
+      this.logger.warn({ messageId, error: describe(error) }, "Voice note not written down");
+      return null;
+    }
+  }
+
   private async uploadImage(message: TransportMessage, bytes: Buffer): Promise<InboundMessage["media"]> {
     const uploadRequest = MediaUploadRequestSchema.parse({
       messageId: message.id,
@@ -382,17 +418,23 @@ export class MessageProcessor {
     // The owner is handling this chat; an automated "temporary problem" would land in their conversation.
     if (this.ownerActive(chatId)) return;
     try {
-      await this.transport.sendText(chatId, FALLBACK_REPLY);
+      await this.sendSafely(() => this.transport.sendText(chatId, FALLBACK_REPLY));
     } catch (error) {
       this.logger.error({ chatId: redact(chatId), error: describe(error) }, "Fallback send failed");
     }
   }
 }
 
-// A burst's texts in arrival order (a photo caption included), as one message the brain answers in one turn.
-function mergeTexts(batch: readonly TransportMessage[]): string | undefined {
-  const texts = batch.map((message) => message.text?.trim()).filter((text): text is string => Boolean(text));
-  return texts.join("\n").slice(0, MAX_TEXT_LENGTH) || undefined;
+// A burst's words in arrival order, typed (a photo's caption included) or said, as one message the brain answers in one turn.
+async function wordsOf(parts: readonly Part[]): Promise<Words> {
+  const said = await Promise.all(parts.map((part) => part.said));
+  const words = parts.flatMap(({ message }, index) => [said[index]?.trim(), message.text?.trim()]).filter(Boolean);
+  return {
+    text: words.join("\n").slice(0, MAX_TEXT_LENGTH) || undefined,
+    spoken: said.some(Boolean) || undefined,
+    unopened: parts.flatMap(({ message }, index) => (message.voice && !said[index] ? "voice" : (message.unopened ?? []))).at(-1),
+    quoted: [...new Set(parts.flatMap(({ message }) => message.quotedText ?? []))].slice(-3),
+  };
 }
 
 function isProductImageUrl(value: string, origin?: string): boolean {

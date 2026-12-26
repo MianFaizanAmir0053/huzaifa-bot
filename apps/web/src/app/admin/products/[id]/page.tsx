@@ -59,7 +59,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
         }
       >
         {product.status !== "active" && blockers.length ? (
-          <ul className="flex list-disc flex-col gap-1.5 pl-5 marker:text-primary">
+          <ul className="flex list-disc flex-col gap-1.5 pl-5 marker:text-primary light:marker:text-foreground">
             {blockers.map((blocker) => <li key={blocker}>{blocker}</li>)}
           </ul>
         ) : null}

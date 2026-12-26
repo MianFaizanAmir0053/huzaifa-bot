@@ -30,7 +30,7 @@ export function NavTab({ active, className, ...props }: ComponentProps<typeof Li
     <NavLink
       aria-current={active ? "page" : undefined}
       className={cn(
-        "flex h-11 items-center gap-1.5 border-b-2 border-transparent text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground focus-visible:-outline-offset-2 aria-[current=page]:border-primary aria-[current=page]:text-foreground",
+        "flex h-11 items-center gap-1.5 border-b-2 border-transparent text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground focus-visible:-outline-offset-2 aria-[current=page]:border-primary light:aria-[current=page]:border-foreground aria-[current=page]:text-foreground",
         className,
       )}
       {...props}

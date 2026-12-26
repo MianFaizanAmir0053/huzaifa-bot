@@ -1,4 +1,4 @@
-import type { InboundMessage, OutboundAction } from "@huzaifa/contracts";
+import type { InboundMessage, Language, OutboundAction } from "@huzaifa/contracts";
 import type { BrainRepository } from "../catalog/repository";
 import type { CatalogItem } from "../catalog/search";
 import { DEFAULT_SHOP_SETTINGS } from "../shop/settings";
@@ -14,6 +14,20 @@ M: chest 38-40 in (96.5-101.5 cm), waist 32-34 in (81-86 cm), sleeve 33-34 in
 L: chest 41-43 in (104-109 cm), waist 35-37 in (89-94 cm), sleeve 34-35 in
 XL: chest 44-46 in (112-117 cm), waist 38-40 in (96.5-101.5 cm), sleeve 35-36 in
 XXL: chest 47-49 in (119-124.5 cm), waist 41-44 in (104-112 cm), sleeve 36-37 in`;
+
+// Its chart as it goes out below a question for the size, and what L measures by it.
+export const CHART = `Is chart se apna size chun lein (inches mein):
+\`\`\`Size  Chest  Waist  Sleeve
+XS    32-34  26-28  31-32
+S     35-37  28-31  32-33
+M     38-40  32-34  33-34
+L     41-43  35-37  34-35
+XL    44-46  38-40  35-36
+XXL   47-49  41-44  36-37\`\`\`
+Recommended: apna exact chest bhi inches mein likh dein, jaise "L, chest 42".`;
+// For someone who ordered without seeing it.
+export const CHEST_INVITE = "Recommended: apna exact chest bhi inches mein bata dein, team usi hisaab se fitting dekh legi.";
+export const L_MEASURES = "chest 41-43 in, waist 35-37 in, sleeve 34-35 in";
 
 export const item = (id: string, name: string, category: string, sizes: string[]): CatalogItem => ({
   id, sku: id.slice(0, 5).toUpperCase(), name, category, description: "", color: null, material: null, styleTags: [], aliases: [], pricePkr: 2500,
@@ -38,20 +52,22 @@ export const reply = (payload: Record<string, unknown>) =>
   new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ language: "roman_ur", tool_calls: [], messages: [], show_products: [], handoff: { requested: false, reason: "" }, customer: { name: "", city: "" }, ...payload }) }] }, finishReason: "STOP" }] }), { status: 200 });
 export const order = (item: string) => reply({ messages: ["Ji zaroor! Team isi chat mein aap se order confirm karegi."], handoff: { requested: true, reason: `Wants to order: ${item}` } });
 
-export async function turn(text: string, history: StoredMessage[], answers?: Response[], guide = true, catalog = [hoodie, kidsTee, jeans], siteUrl?: string, quoted?: string[]) {
+// `request`: what the team was called for already. `more`: how the message came, when it wasn't just typed, and whose it is.
+type More = { message?: Partial<InboundMessage>; usuallyWrites?: Language; firstContact?: boolean };
+export async function turn(text: string, history: StoredMessage[], answers?: Response[], guide = true, catalog = [hoodie, kidsTee, jeans], siteUrl?: string, quoted?: string[], request?: string, more: More = {}) {
   const bodies: string[] = [];
   const repository = {
-    ingestInbound: async () => ({ duplicate: false, conversation: { id: "c", state: "bot_active", activeProductId: null, summary: null }, contact: null, inboundMessageId: "now", firstContact: false, recentInboundCount: 1 }),
+    ingestInbound: async () => ({ duplicate: false, conversation: { id: "c", state: request ? "handoff_requested" : "bot_active", activeProductId: null, summary: null }, contact: more.usuallyWrites ? { preferredLanguage: more.usuallyWrites } : null, inboundMessageId: "now", firstContact: more.firstContact ?? false, recentInboundCount: 1 }),
     loadRecentMessages: async () => history, loadCatalog: async () => catalog, matchProducts: async () => [], matchProductImages: async () => [],
     saveActions: async () => {}, beginHandoff: async () => {}, markHandoffPending: async () => {}, rememberProduct: async () => {}, saveCustomerDetails: async () => {}, saveSummary: async () => {}, recordAgentRun: async () => {},
-    ownerRepliedSince: async () => false, openHandoff: async () => null, replayPendingActions: async () => [],
+    ownerRepliedSince: async () => false, openHandoff: async () => (request ? { requestedAt: new Date().toISOString(), notificationError: null, reason: request } : null), replayPendingActions: async () => [],
   } as unknown as BrainRepository;
-  const message: InboundMessage = { eventId: "e", messageId: "m", chatId: CUSTOMER, occurredAt: "2026-09-28T16:00:00.000Z", type: "text", text, quoted };
+  const message: InboundMessage = { eventId: "e", messageId: "m", chatId: CUSTOMER, occurredAt: "2026-09-28T16:00:00.000Z", type: "text", text, quoted, ...more.message };
   const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
     bodies.push(String(init?.body));
     return answers!.shift()!;
   }) as typeof fetch;
-  const { actions } = await processInboundMessage(message, { repository, supportChatId: SUPPORT, siteUrl, shop: guide ? shop : DEFAULT_SHOP_SETTINGS, now: () => new Date("2026-09-28T16:00:00Z"), ...(answers ? { agent: { apiKey: ["k".repeat(30)], models: ["writer"], budgetMs: 20_000, fetchImpl } } : {}) });
+  const { actions } = await processInboundMessage(message, { repository, supportChatId: SUPPORT, siteUrl, shop: guide ? shop : DEFAULT_SHOP_SETTINGS, now: () => new Date("2026-09-28T16:00:00Z"), loadImage: async () => ({ base64: "AAAA", mimeType: "image/jpeg" }), ...(answers ? { agent: { apiKey: ["k".repeat(30)], models: ["writer"], budgetMs: 20_000, fetchImpl } } : {}) });
   const text_ = (list: OutboundAction[]) => list.map((action) => (action.type === "text" ? action.text : (action.caption ?? ""))).join("\n");
   const replies = actions.filter((action) => action.recipientChatId === CUSTOMER);
   // As the chat keeps them.

@@ -17,7 +17,7 @@ const buttonVariants = cva(
           "hover:bg-accent aria-expanded:bg-accent",
         destructive:
           "bg-destructive/20 text-destructive hover:bg-destructive/30",
-        link: "text-foreground underline underline-offset-4 hover:text-primary",
+        link: "text-foreground underline underline-offset-4 hover:text-signal",
       },
       size: {
         // On a touch screen every button is at least 44px high.

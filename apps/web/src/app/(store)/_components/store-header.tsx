@@ -4,6 +4,8 @@ import { Menu, Search, X } from "lucide-react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { ThemeIcon, ThemeLabel } from "@/components/theme-switch";
+import { switchTheme } from "@/lib/theme";
 import { SearchBox } from "./search-box";
 import { StoreLink } from "./store-link";
 import { WhatsAppIcon } from "./whatsapp-icon";
@@ -20,6 +22,15 @@ function CloseOnNavigate({ onNavigate }: { onNavigate: () => void }) {
   });
   useEffect(() => ref.current(), [pathname, search]);
   return null;
+}
+
+function ThemeButton({ className }: { className: string }) {
+  return (
+    <button type="button" className={`icon-plain ${className}`} onClick={switchTheme}>
+      <ThemeIcon size={22} strokeWidth={1.75} />
+      <span className="sr-only"><ThemeLabel /></span>
+    </button>
+  );
 }
 
 type Props = { shopName: string; categories: NavItem[]; hasNew: boolean; hasSale: boolean; chatHref: string | null };
@@ -58,6 +69,7 @@ export function StoreHeader({ shopName, categories, hasNew, hasSale, chatHref }:
             {searching ? <X size={23} strokeWidth={1.75} /> : <Search size={23} strokeWidth={1.75} />}
           </button>
           <StoreLink href="/help" className="header-help">Help</StoreLink>
+          <ThemeButton className="header-theme" />
           {chatHref ? (
             <a href={chatHref} className="header-chat" target="_blank" rel="noreferrer" aria-label="Chat on WhatsApp">
               <WhatsAppIcon size={22} />
@@ -71,6 +83,7 @@ export function StoreHeader({ shopName, categories, hasNew, hasSale, chatHref }:
         <div className="sheet-body">
           <div className="sheet-head">
             <p className="wordmark">{shopName}</p>
+            <ThemeButton className="sheet-theme" />
             <button type="button" className="icon-plain" onClick={() => menu.current?.close()} aria-label="Close menu"><X size={24} strokeWidth={1.75} /></button>
           </div>
           <Suspense>

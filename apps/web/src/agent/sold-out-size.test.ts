@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CatalogItem } from "../catalog/search";
-import { ASK, bot, card, hoodie, item, jeans, order, plainHoodie, reply, said, turn } from "./test-chat";
+import { ASK, bot, card, hoodie, item, jeans, L_MEASURES, order, plainHoodie, reply, said, turn } from "./test-chat";
 
 // A size the shop has recorded as sold out: the customer hears which sizes are left, and the team gets no order for it.
 
@@ -35,9 +35,9 @@ describe("a size that is sold out", () => {
   });
 
   it("still sends the team every order it can go on with", async () => {
-    expect((await rules("L order kar dein")).alert).toContain("Product: BDG Hoodie (11111), Rs 2,500\nSize: L\n");
+    expect((await rules("L order kar dein")).alert).toContain(`Product: BDG Hoodie (11111), Rs 2,500\nSize: L (${L_MEASURES})\n`);
     // Not recorded: the team checks the shelf.
-    expect((await rules("doosri wali M order kar dein", two)).alert).toContain("Product: Zara Hoodie (44444), Rs 2,500\nSize: M\nSizes: not recorded for this piece, please check the shelf");
+    expect((await rules("doosri wali M order kar dein", two)).alert).toMatch(/Product: Zara Hoodie \(44444\), Rs 2,500\nSize: M \(chest 38-40 in, [^)]*\)\nSizes: not recorded for this piece, please check the shelf/);
     // Several pieces: the team hears which one is short.
     const both = await rules("hoodie M aur jeans 30 order kar dein", [said("hoodie aur jeans"), card(noM), card(no32)]);
     expect(both.alert).toContain("1. BDG Hoodie (11111), Rs 2,500 (size M is not in stock by our records)\n2. Levi's 511 Black Jeans (33333), Rs 2,500, size 30\n");

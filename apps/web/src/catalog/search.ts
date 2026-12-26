@@ -12,7 +12,7 @@ import {
   tokenize,
 } from "./vocabulary";
 import { traitsOf } from "./traits";
-import { garmentsOf, isAudienceTerm, isGenericTerm, readWords, saidForAll, termScore, wordsOf, type Term } from "./words";
+import { brandPlaces, garmentsOf, isAudienceTerm, isGenericTerm, readWords, saidForAll, termScore, wordsOf, type Term } from "./words";
 
 // One active product with everything the agent may talk about. Loaded fresh per turn, so prices and
 // stock are never older than the message being answered.
@@ -352,8 +352,10 @@ export function extractFilters(message: string): SearchFilters {
   const text = latinSizes(message).replace(/(\d),(?=\d{3}(?!\d))/g, "$1").replace(ASKS_FIT, " ");
   const tokens = tokenize(text);
   const filters: SearchFilters = {};
-  for (const token of tokens) {
-    filters.color ??= colorOf(token);
+  // "Green Coast hoodie" names a brand, not a colour.
+  const ofBrand = brandPlaces(tokens);
+  for (const [at, token] of tokens.entries()) {
+    if (!ofBrand.has(at)) filters.color ??= colorOf(token);
     // The garment is usually the last noun ("dress shirt", "lawn ka jora", "red kurta").
     const garment = categoryOf(token);
     // "Jackets for kids" asks for jackets.
@@ -369,7 +371,7 @@ export function extractFilters(message: string): SearchFilters {
   const byWaist = ["jeans", "shalwar", "shorts"].includes(filters.category ?? "") || (!filters.category && tokens.some(isModel));
   const waist = byWaist ? tokens.find((token) => /^(?:2[6-9]|3\d|4[0-6])$/.test(token)) : undefined;
   if (waist) filters.size ??= normalizeSize(waist);
-  const words = tokens.filter((token) => !isStopWord(token) && !colorOf(token) && !categoryOf(token) && (!/^\d+$/.test(token) || isModel(token)));
+  const words = tokens.filter((token, at) => !isStopWord(token) && (ofBrand.has(at) || !colorOf(token)) && !categoryOf(token) && (!/^\d+$/.test(token) || isModel(token)));
   // "Kids jeans", "jeans jacket": the last word is the garment, the first says which kind.
   if (filters.category !== "kids" && tokens.some((token) => categoryOf(token) === "kids")) words.push("kids");
   if (filters.category !== "jeans" && filters.category !== "kids" && tokens.some((token) => categoryOf(token) === "jeans")) words.push("denim");

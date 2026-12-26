@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CatalogItem } from "../catalog/search";
 import { DEFAULT_SHOP_SETTINGS } from "../shop/settings";
 import { answerPieceTopics, followUpIn, pieceTopicsIn, promisesPhoto, saysOn, withholdsPrice } from "./follow-ups";
-import { ASK, bot, card, hoodie, item, jeans, order, plainHoodie, reply, said, turn } from "./test-chat";
+import { ASK, bot, card, CHART, hoodie, item, jeans, L_MEASURES, order, plainHoodie, reply, said, turn } from "./test-chat";
 
 describe("what a message asks about the pieces just shown", () => {
   it.each([
@@ -93,7 +93,7 @@ describe("follow-ups in the chat", () => {
       // No sizes recorded: they send theirs from the page.
       expect((await rules("konse size hain?", [said("zara hoodie hai?"), card(plainHoodie)])).said).toBe(`*Zara Hoodie* stock mein hai, size team se confirm karna hoga.\nYahan se apna size bhej dein, team check kar legi: ${page(plainHoodie)}`);
       expect((await rules("price?")).said).toMatch(/^Ji, qeemat ye hai 👇\n\n\*BDG Hoodie\*\nQeemat: Rs 2,500/);
-      expect((await rules("ye mujhe fit aayega?")).said).toBe(`${ASK}\nSize chunein aur order karein: ${page(hoodie)}`);
+      expect((await rules("ye mujhe fit aayega?")).said).toBe(`${ASK}\n\n${CHART}\nSize chunein aur order karein: ${page(hoodie)}`);
       expect((await rules("nahi chahiye")).said).toBe("Koi baat nahi 😊 Kuch aur dikhaun?");
       expect((await rules("acha")).said).toBe("Ji 😊 Aur kuch dekhna ho to bata dein.");
     });
@@ -128,7 +128,7 @@ describe("follow-ups in the chat", () => {
 
     it("sends the shop's size chart, with or without a piece", async () => {
       for (const [text, history] of [["size chart bhejo", one], ["hoodie ka size chart?", []]] as const) {
-        expect((await rules(text, [...history])).said, text).toMatch(/^Shirts, t-shirts, hoodies and jackets[^]*XXL: chest 47-49[^]*chest inches mein bata dein\.$/);
+        expect((await rules(text, [...history])).said, text).toBe(`Shirts, t-shirts, hoodies and jackets (body measurements)\n${CHART.slice(CHART.indexOf("`"), CHART.lastIndexOf("`") + 1)}\nSab inches mein.\n${ASK}`);
       }
     });
 
@@ -220,7 +220,7 @@ describe("follow-ups in the chat", () => {
     it("gives the page of a piece they want, but not reply after reply", async () => {
       const ask = () => reply({ messages: ["Kaunsa size chahiye?"] });
       const wanted = await withAi("mujhe ye chahiye", one, [ask()]);
-      expect(wanted.said).toBe(`Kaunsa size chahiye?\nSize chunein aur order karein: ${page(hoodie)}`);
+      expect(wanted.said).toBe(`Kaunsa size chahiye?\n\n${CHART}\nSize chunein aur order karein: ${page(hoodie)}`);
       expect((await withAi("ye lena hai", [...one, said("mujhe ye chahiye"), bot(wanted.said)], [ask()])).said).toBe("Kaunsa size chahiye?");
       expect((await withAi("mujhe ye chahiye", two, [reply({ messages: ["Kaunsi wali?"] })])).said).toBe("Kaunsi wali?");
     });
@@ -254,13 +254,14 @@ describe("follow-ups in the chat", () => {
     it("tells them the team knows of their order, once", async () => {
       const unsaid = reply({ messages: ["{{size:P1:L}}, team se confirm karna hoga."], handoff: { requested: true, reason: "Wants to order: Zara Hoodie, size L" } });
       const { said: out, alert } = await withAi("pehli wali pasand hai, L", two, [unsaid]);
-      expect(out).toMatch(/^\*Zara Hoodie\* mein L size team se confirm karna hoga\.\nJi zaroor — maine team ko bata diya hai, wo jald isi chat mein aap se order confirm kar lenge\.$/);
-      expect(alert).toContain("Product: Zara Hoodie");
+      expect(out).toMatch(/^\*Zara Hoodie\* mein L size team se confirm karna hoga\.\nJi zaroor — maine team ko bata diya hai, wo jald isi chat mein aap se order confirm kar lenge\.\n\nSize L: chest [^\n]*\nRecommended: apna exact chest [^\n]*$/);
+      expect(alert).toContain(`Product: Zara Hoodie (44444), Rs 2,500\nSize: L (${L_MEASURES})\n`);
     });
 
     it("sends the size chart before its answer", async () => {
       const { said: out, bodies } = await withAi("size chart bhejo", one, [reply({ messages: ["Aapka chest kitne inch hai?"] })]);
-      expect(out).toMatch(/^Shirts, t-shirts[^]*\nAapka chest kitne inch hai\?/);
+      expect(out).toMatch(/^Shirts, t-shirts[^]*\nSab inches mein\.\nAapka chest kitne inch hai\?$/);
+      expect(out.match(/```Size/g)).toHaveLength(1);
       expect(bodies[0]).toContain("The shop's size chart goes out right before your message");
     });
 

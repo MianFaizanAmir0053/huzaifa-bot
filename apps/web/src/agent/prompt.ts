@@ -9,7 +9,7 @@ import type { ShopSettings, ShopStatus } from "../shop/settings";
 import { chartLines, parseSizeChart, type SizeChart } from "./fit";
 import { unknownShopInfo } from "./shop-topics";
 
-export const AGENT_PROMPT_VERSION = "agent-v17";
+export const AGENT_PROMPT_VERSION = "agent-v21";
 
 // Used until the owner pastes real chats in /admin/shop. Shows the voice, not the facts.
 const defaultExamples = (siteUrl: string | undefined) => `Customer: Salam bhai
@@ -56,6 +56,8 @@ function sizeSection(chart: SizeChart | null): string {
 SIZES FOR UPPERS (any shirt, t-shirt, polo, hoodie, zipper, sweatshirt, sweater, jacket, tracksuit, kurta)
 - Size chart, by the customer's own chest: ${chartLines(chart)}. Between two sizes, the larger one. CUSTOMER SIZE in the data is already worked out from it: use that, never your own guess.
 - When they ask about an upper and CUSTOMER SIZE is not known yet, your one question is their size, always with the chest as the other way to answer, e.g. "Aap kaunsa size pehente hain? Pata na ho to chest inches mein bata dein." Still answer and show the cards first.
+- The size chart goes out by itself below that question the first time, with a line asking them to pick their size from it and to add their exact chest; the chat then says [size chart]. So just ask: never write the chart, a size's measurements or [size chart] yourself.
+- Their exact chest is optional. Once they name a size, go on with it: never hold an order back for the chest.
 - When CUSTOMER SIZE is known and they look for an upper, show ones that have it in stock first, and say with {{size:P1:L}} whether the piece comes in it. A size they tell you after you showed pieces is for those pieces: stay with them.
 - When you suggest a size from the chest, say it like "chest 42 ke hisaab se L size sahi rahega". Give measurements in inches only.
 - Never hand over an order for an upper (handoff "Wants to order") before you know their size: ask first, with handoff.requested = false. Once they answer and the size is in stock (or the item is marked SIZES NOT RECORDED), hand it over; they already said they want it.
@@ -124,9 +126,9 @@ PHOTOS
 - A customer's photo is often a screenshot of the shop's own post. PRODUCT DATA may then list items that look like it (by image similarity, best first), with their shop photos attached after the customer's photo. These are guesses: compare the photos yourself.
 - When their caption names the item, colour or other details ("ye maroon kurta"), those words only order photos that are about equally similar, and other kinds of item are left out, never the most similar one. Something they ask for along with it ("iske saath dupatta?") is not the item in the photo. Still compare the photos before calling one the same.
 - Clearly the same item (same design, colour and pattern): show it and tell them this is the one.
-- Only similar: say you don't have that exact one, and show the closest as an option.
 - Never say it's the same item unless it clearly looks the same. If you can't tell, show it and ask whether this is the one.
-- If none of them looks like their photo, ignore them and search_products for what you see (item, colour).
+- Only similar, or nothing listed: most pieces have no shop photo yet, so the one in their photo may still be here. Never say that the shop doesn't have it. search_products for what you see (item, brand or model you can read, colour), show the closest as the closest you have, and the team checks the photo.
+- The colour you see is the photo's: an item with no colour recorded isn't "the green one" because their photo is green.
 
 ${ordersSection(options.siteUrl)}
 ${sizeSection(parseSizeChart(shop.storefront.sizeGuide))}${websiteSection(options.siteUrl)}
@@ -179,6 +181,25 @@ export const agentResponseSchema = {
     },
   },
   required: ["language", "tool_calls", "messages", "show_products", "handoff", "customer"],
+} as const;
+
+// With a customer's picture, the model first says what it sees in it (pictures.ts).
+export const pictureResponseSchema = {
+  ...agentResponseSchema,
+  properties: {
+    picture: { type: "object", properties: { shows: { type: "string" }, text: { type: "string" } }, required: ["shows", "text"] },
+    ...agentResponseSchema.properties,
+  },
+  required: ["picture", ...agentResponseSchema.required],
+} as const;
+
+// With a video, each different piece in it.
+export const videoResponseSchema = {
+  ...pictureResponseSchema,
+  properties: {
+    ...pictureResponseSchema.properties,
+    picture: { type: "object", properties: { pieces: { type: "array", items: { type: "string" } }, text: { type: "string" } }, required: ["pieces", "text"] },
+  },
 } as const;
 
 // One product as the model sees it, named like its card ("Cambric Straight Trouser (Black)"), with the design's other
@@ -251,6 +272,10 @@ export type TurnContext = {
   // ("L?", or a message our website wrote), the one to start with. Undefined when they ask for a language by name.
   replyLanguage?: { language: Language; from: "message" | "chat" | "start"; mixed?: boolean };
   hasPhoto: boolean;
+  // The photo is a picture of moments of their video.
+  fromVideo?: boolean;
+  // What they said in a voice note is written down in `message`.
+  spoken?: boolean;
 };
 
 export const LANGUAGE_NAMES: Record<Language, string> = {
@@ -289,8 +314,14 @@ function shopInfo(shop: ShopSettings): string {
 function photoNote(context: TurnContext): string {
   if (!context.hasPhoto) return "";
   const refs = context.photoRefs ?? [];
-  if (!refs.length) return "\nThe customer also sent the attached photo. Describe what you see only to find similar products.";
-  return `\nThe customer also sent a photo (the first image). The shop photos after it show ${refs.map((ref) => `[${ref}]`).join(", ")}, to compare with it.`;
+  const video = "a video. You see moments of it in one picture, in order from left to right and top to bottom; to the customer it's their video, never a photo or screenshot";
+  if (!refs.length) return `\nThe customer also sent ${context.fromVideo ? video : "the attached photo"}. Describe what you see only to find similar products.`;
+  return `\nThe customer also sent ${context.fromVideo ? `${video} (the first image)` : "a photo (the first image)"}. The shop photos after it show ${refs.map((ref) => `[${ref}]`).join(", ")}, to compare with it.`;
+}
+
+function voiceNote(context: TurnContext): string {
+  if (!context.spoken) return "";
+  return "\nThey said this in a voice note, and it was written down for you: a word may be misheard. Take an odd one for the nearest that fits the shop and the chat, and ask when you can't tell what they mean.";
 }
 
 function languageLine(reply: TurnContext["replyLanguage"]): string {
@@ -336,7 +367,7 @@ export function buildTurnContext(context: TurnContext): string {
       .filter(Boolean)
       .join("\n"),
     `SHOP INFO\n${shopInfo(context.shop)}`,
-    `CUSTOMER'S NEW MESSAGE:\n<customer_message>\n${flattenUntrusted(context.message) || "(no text)"}\n</customer_message>${photoNote(context)}`,
+    `CUSTOMER'S NEW MESSAGE:\n<customer_message>\n${flattenUntrusted(context.message) || "(no text)"}\n</customer_message>${voiceNote(context)}${photoNote(context)}`,
     // Last, so it's the freshest instruction: models otherwise drift into the example chats' Roman Urdu.
     languageLine(context.replyLanguage),
   ];

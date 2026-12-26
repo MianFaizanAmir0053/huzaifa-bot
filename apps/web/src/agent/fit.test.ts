@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CatalogItem } from "../catalog/search";
 import { asksForUpper, asksSize, customerFit, fitLine, isUpper, needsSize, parseSizeChart, readAge, readChest, sizeForChest, withoutChest } from "./fit";
 import type { StoredMessage } from "./memory";
-import { ASK, bot, card, girlSweater, GUIDE, hoodie, item, jeans, kidsTee, order, plainHoodie, reply, said, turn } from "./test-chat";
+import { ASK, bot, card, CHART, girlSweater, GUIDE, hoodie, item, jeans, kidsTee, L_MEASURES, order, plainHoodie, reply, said, turn } from "./test-chat";
 
 const chart = parseSizeChart(GUIDE)!;
 
@@ -140,7 +140,7 @@ describe("in the chat", () => {
     const { said: out, alert, bodies } = await turn("ye order karna hai", shown, [order("BDG Hoodie"), reply({ messages: [ASK] })]);
     expect(bodies[0]).toContain("CUSTOMER SIZE (for uppers): not known yet.");
     expect(bodies[1]).toContain("don't hand the order over");
-    expect(out).toBe(ASK);
+    expect(out).toBe(`${ASK}\n\n${CHART}`);
     expect(alert).toBe("");
   });
 
@@ -156,7 +156,8 @@ describe("in the chat", () => {
   it("lets the order through once the size is known, and for jeans", async () => {
     const known = await turn("42", [...shown, said("ye order karna hai"), bot(ASK)], [order("BDG Hoodie, size L")]);
     expect(known.bodies[0]).toContain("CUSTOMER SIZE (for uppers): L (chest 42 in, from the size chart)");
-    expect(known.alert).toContain("Wants to order: BDG Hoodie, size L");
+    expect(known.alert).toContain(`Wants to order: BDG Hoodie, size L\nProduct: BDG Hoodie (11111), Rs 2,500\nSize: L (${L_MEASURES})\nTheir chest: 42 in\n`);
+    expect(known.said).toMatch(new RegExp(`Team isi chat mein.*\\n\\nSize L: ${L_MEASURES}\\nAap ka chest: 42 in$`));
     expect(known.alert).not.toContain("not recorded");
     expect((await turn("32 size order karna hai", [said("jeans?"), card(jeans)], [order("Levi's 511 Black Jeans, size 32")])).alert).toContain("Levi's 511");
   });
@@ -242,7 +243,7 @@ describe("in the chat", () => {
         expect(bodies[0]!.includes("Matches: none"), text).toBe(true);
         expect(alert, text).toContain("Product: Zara Hoodie");
         const rules = await turn(text, sawZara, undefined, true, catalog, site);
-        expect(rules.alert, text).toMatch(/Product: Zara Hoodie.*\nSize: L\nSizes: not recorded/);
+        expect(rules.alert, text).toMatch(/Product: Zara Hoodie.*\nSize: L \(chest [^)]*\)\nSizes: not recorded/);
       }
       expect((await turn("32 order kar dein", [said("levi's jeans hai?"), card(jeans)], undefined, true, catalog, site)).alert).toMatch(/Product: Levi's 511 Black Jeans.*\nSize: 32/);
       const { bodies } = await turn("mera L size wala order kab aayega?", sawZara, [reply({ messages: ["Team check karegi."] })], true, catalog, site);

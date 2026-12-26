@@ -212,7 +212,7 @@ export function PhotoDesk({ photoKey, first }: { photoKey: string; first: PhotoP
         <section aria-labelledby="product-step" className="flex flex-col gap-3 bg-card p-4">
           <h2 id="product-step" className="text-lg font-bold">2. Choose the product</h2>
           {chosen ? (
-            <div className="flex items-center gap-3 border-2 border-primary p-2">
+            <div className="flex items-center gap-3 border-2 border-primary p-2 light:border-foreground">
               <ProductLine product={chosen} />
               <Button type="button" variant="secondary" className="h-11 px-4" disabled={busy !== null} onClick={() => setChosen(null)}>
                 Change

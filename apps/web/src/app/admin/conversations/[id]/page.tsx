@@ -23,12 +23,12 @@ const stateText = {
   handoff_requested: "Waiting for a person.",
   human_active: "Paused. You are handling this chat in WhatsApp.",
 } as const;
-const stateDots = { bot_active: "bg-foreground", handoff_requested: "bg-primary", human_active: "bg-muted-foreground" } as const;
+const stateDots = { bot_active: "bg-foreground", handoff_requested: "bg-primary light:ring-1 light:ring-foreground", human_active: "bg-muted-foreground" } as const;
 const leadVariants = { new: "default", contacted: "secondary", closed: "outline" } as const;
 
 const sourceLabel = { customer: "Customer", agent: "Bot", human: "You", system: "System" } as const;
 const languageLabel: Record<string, string> = { en: "English", ur: "Urdu", roman_ur: "Roman Urdu" };
-const LINK = "font-medium text-foreground underline underline-offset-4 hover:text-primary";
+const LINK = "font-medium text-foreground underline underline-offset-4 hover:text-signal";
 
 function formatTime(iso: string) {
   return new Date(iso).toLocaleString("en-PK", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
@@ -114,14 +114,16 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
                   <li key={message.id} className={cn("flex max-w-[85%] flex-col gap-1 sm:max-w-[75%]", outbound ? "items-end self-end" : "items-start self-start")}>
                     <span className="text-xs text-muted-foreground">
                       <span className={cn(message.source === "human" && "font-semibold text-foreground")}>{sourceLabel[message.source]}</span> · {formatTime(message.occurredAt)}
+                      {message.label ? <span> · {message.label}</span> : null}
                       {message.deliveryState === "failed" ? <strong className="font-medium text-destructive"> · not delivered</strong> : null}
                       {message.deliveryState === "pending" ? <span> · sending</span> : null}
                     </span>
                     {message.imageUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element -- short-lived signed URL for a private customer photo
-                      <img src={message.imageUrl} alt="Photo sent by the customer" loading="lazy" className="max-h-72 w-auto max-w-full object-contain" />
+                      <img src={message.imageUrl} alt={message.label?.startsWith("video") ? "Moments of the customer's video" : "Photo sent by the customer"} loading="lazy" className="max-h-72 w-auto max-w-full object-contain" />
                     ) : null}
                     {message.text ? <span className={cn("max-w-full px-3.5 py-2.5 text-sm break-words whitespace-pre-wrap", outbound ? "bg-card" : "bg-secondary")}>{message.text}</span> : null}
+                    {message.unopened ? <span className="max-w-full border px-3.5 py-2.5 text-sm text-muted-foreground">{message.unopened}</span> : null}
                   </li>
                 );
               })}

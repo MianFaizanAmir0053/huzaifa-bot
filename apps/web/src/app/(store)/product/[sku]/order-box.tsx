@@ -1,9 +1,10 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef, useState, type CSSProperties } from "react";
 import { fitsText, productChatHref, productOrderHref, type OrderSize } from "@/storefront/chat";
-import type { SizeChoice, SizePicker } from "@/storefront/sizes";
+import type { ChestSize, SizeChoice, SizePicker } from "@/storefront/sizes";
 import { WhatsAppIcon } from "../../_components/whatsapp-icon";
+import { ChestBox, useChest } from "./chest-box";
 import { UNSURE, useSizeChoice } from "./size-choice";
 
 type Props = {
@@ -13,6 +14,8 @@ type Props = {
   inStock: boolean;
   // Null for a piece that comes in one size only.
   picker: SizePicker | null;
+  // The size chart by the chest, for a piece that goes by it.
+  chests: ChestSize[];
   hasGuide: boolean;
 };
 
@@ -26,21 +29,30 @@ function openGuide() {
 // "5-6 years": the number large, the word under it.
 const AGE = /^(\S+)\s+(years?)$/;
 
-function noteFor(choice: SizeChoice, measure: SizePicker["measure"]): string {
+function noteFor(choice: SizeChoice): string {
   if (choice.state === "gone") return `${choice.label} is sold out right now. Please pick another size.`;
-  const fits = choice.inches && measure ? `${choice.label} fits a ${choice.inches} inch ${measure}. ` : "";
-  return `${fits}${choice.state === "check" ? "We check it's in stock and confirm on WhatsApp." : choice.state === "low" ? "Only a few left." : "In stock."}`;
+  return choice.state === "check" ? "We check it's in stock and confirm on WhatsApp." : choice.state === "low" ? "Only a few left." : "In stock.";
+}
+
+// How to read the sizes.
+function howToRead({ measure, columns }: SizePicker): string | null {
+  if (!measure) return null;
+  return columns.length ? `Find your ${measure} in inches, then tap that row.` : "The number is the waist in inches.";
 }
 
 // Pick a size, then one tap opens WhatsApp with the order written out (storefront/chat.ts). The bot reads it there.
-export function OrderBox({ whatsappNumber, origin, product, inStock, picker, hasGuide }: Props) {
+export function OrderBox({ whatsappNumber, origin, product, inStock, picker, chests, hasGuide }: Props) {
   const [picked, setPicked] = useSizeChoice();
   const [reminded, setReminded] = useState(false);
   const sizes = useRef<HTMLDivElement>(null);
 
   const choice = picker?.choices.find((entry) => entry.value === picked);
   const ready = !picker || picked === UNSURE || (choice !== undefined && choice.state !== "gone");
-  const size: OrderSize = picked === UNSURE ? "unsure" : choice ? { ...choice, fits: fitsText(picker?.measure ?? null, choice.inches) } : null;
+  const chart = picker?.columns.length ? picker.columns : null;
+  const reading = picker && howToRead(picker);
+  const size: OrderSize = picked === UNSURE ? "unsure" : choice ? { ...choice, fits: fitsText(choice.measures) } : null;
+  const asksChest = inStock && chests.length > 0;
+  const chest = useChest().chest?.inches;
   const askHref = productChatHref(whatsappNumber, product, origin) ?? undefined;
 
   const pick = (value: string) => {
@@ -56,8 +68,12 @@ export function OrderBox({ whatsappNumber, origin, product, inStock, picker, has
     sizes.current?.querySelector<HTMLInputElement>("input:enabled")?.focus({ preventScroll: true });
   };
 
+  const radio = (entry: SizeChoice) => (
+    <input type="radio" name="size" value={entry.value} checked={picked === entry.value && entry.state !== "gone"} disabled={entry.state === "gone"} onChange={() => pick(entry.value)} />
+  );
+
   const note = choice
-    ? noteFor(choice, picker?.measure ?? null)
+    ? noteFor(choice)
     : picked === UNSURE
       ? "No problem. Send the order and we'll help you choose in the chat."
       : reminded
@@ -74,17 +90,25 @@ export function OrderBox({ whatsappNumber, origin, product, inStock, picker, has
             <h2 id="size-title">{inStock ? TITLES[picker.kind] : "Sizes"}</h2>
             {hasGuide ? <a href="#size-guide" className="size-guide-link" onClick={openGuide}>Size guide</a> : null}
           </div>
-          {picker.measure ? <p className="size-measure">Under each size: your {picker.measure} in inches.</p> : null}
-          <div className="size-tiles" data-count={picker.choices.length}>
+          {reading ? <p className="size-measure">{reading}</p> : null}
+          <div className={chart ? "size-chart" : "size-tiles"} data-count={picker.choices.length} style={chart ? ({ "--columns": chart.length } as CSSProperties) : undefined}>
+            {chart ? (
+              // Each row says its measurements by name to a screen reader.
+              <div className="size-columns" aria-hidden="true"><span>Size</span>{chart.map((column) => <span key={column}>{column}</span>)}</div>
+            ) : null}
             {picker.choices.map((entry) => {
               const age = entry.label.match(AGE);
               return (
-                <label key={entry.value} className={`size-tile${entry.state === "gone" ? " gone" : ""}`}>
-                  <input type="radio" name="size" value={entry.value} checked={picked === entry.value && entry.state !== "gone"} disabled={entry.state === "gone"} onChange={() => pick(entry.value)} />
+                <label key={entry.value} className={`${chart ? "size-row" : "size-tile"}${entry.state === "gone" ? " gone" : ""}`}>
+                  {radio(entry)}
                   <span className="size-label">{age ? age[1] : entry.label}</span>
-                  {age ? <span className="size-under">{age[2]}</span> : null}
-                  {entry.inches ? <span className="size-under">{entry.inches}<span className="sr-only"> inch {picker.measure}</span></span> : null}
-                  {entry.state === "gone" ? <span className="sr-only">sold out</span> : entry.state === "low" ? <span className="sr-only">only a few left</span> : null}
+                  {chart
+                    ? entry.state !== "gone" && chart.map((column) => {
+                        const inches = entry.measures.find(({ name }) => name === column)?.inches;
+                        return <span key={column}>{inches ? <><span className="sr-only">{column} </span>{inches}<span className="sr-only"> inches</span></> : <span aria-hidden="true">–</span>}</span>;
+                      })
+                    : age ? <span className="size-under">{age[2]}</span> : null}
+                  {entry.state === "gone" ? <span className={chart ? "size-sold-out" : "sr-only"}>{chart ? "Sold out" : "sold out"}</span> : entry.state === "low" ? <span className="sr-only">only a few left</span> : null}
                 </label>
               );
             })}
@@ -98,6 +122,7 @@ export function OrderBox({ whatsappNumber, origin, product, inStock, picker, has
           <p id="size-note" className={`size-note${(reminded && !ready) || choice?.state === "gone" ? " alert" : ""}`} aria-live="polite">{note}</p>
         </div>
       ) : null}
+      {asksChest ? <ChestBox sizes={chests} choices={picker?.choices ?? []} picked={choice?.value} onPick={pick} /> : null}
 
       <div className="product-actions">
         <div className="order-bar">
@@ -106,7 +131,7 @@ export function OrderBox({ whatsappNumber, origin, product, inStock, picker, has
               <WhatsAppIcon /> Ask when it&apos;s back
             </a>
           ) : ready ? (
-            <a className="button go wide" href={productOrderHref(whatsappNumber, product, size, origin) ?? undefined} target="_blank" rel="noreferrer">
+            <a className="button go wide" href={productOrderHref(whatsappNumber, product, size, origin, asksChest ? chest : undefined) ?? undefined} target="_blank" rel="noreferrer">
               <WhatsAppIcon /> {choice ? `Order size ${choice.label} on WhatsApp` : "Order on WhatsApp"}
             </a>
           ) : (

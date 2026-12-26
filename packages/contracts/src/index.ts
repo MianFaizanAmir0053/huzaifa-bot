@@ -22,10 +22,24 @@ export type MediaUploadRequest = z.infer<typeof MediaUploadRequestSchema>;
 export const MediaUploadGrantSchema = z.object({
   bucket: z.literal("inbound-media"),
   objectPath: z.string().min(1).max(512),
-  signedUrl: z.url().refine((url) => url.startsWith("https://"), "Signed URL must use HTTPS"),
+  signedUrl: z.url().refine((url) => url.startsWith("https://") || isLocalHttpUrl(url), "Signed URL must use HTTPS"),
   expiresAt: z.string().datetime({ offset: true }),
 });
 export type MediaUploadGrant = z.infer<typeof MediaUploadGrantSchema>;
+
+// A voice note goes to the brain inside the signed request; the brain writes it down and keeps nothing of the sound.
+// 3 MB is a quarter of an hour of WhatsApp's voice, and as base64 it stays under the 4.5 MB a Vercel function accepts.
+export const MAX_VOICE_BYTES = 3 * 1024 * 1024;
+export const VoiceNoteSchema = z.object({
+  messageId: z.string().min(1).max(180),
+  mimeType: z.string().max(80).regex(/^audio\/[\w.+-]+/i),
+  dataBase64: z.string().min(1).max(Math.ceil(MAX_VOICE_BYTES / 3) * 4),
+});
+export type VoiceNote = z.infer<typeof VoiceNoteSchema>;
+
+// The customer's words; null when nobody could make them out (noise, silence, no AI to listen).
+export const VoiceNoteResultSchema = z.object({ said: z.string().min(1).max(4_000).nullable() });
+export type VoiceNoteResult = z.infer<typeof VoiceNoteResultSchema>;
 
 export const InboundMessageSchema = z
   .object({
@@ -39,11 +53,17 @@ export const InboundMessageSchema = z
     type: z.enum(["text", "image"]),
     text: z.string().max(4_000).optional(),
     media: MessageMediaSchema.optional(),
+    // The text, or part of it, was said in a voice note and written down by the AI: a word may be misheard.
+    spoken: z.boolean().optional(),
+    // The picture shows moments of a video they sent, in order.
+    fromVideo: z.boolean().optional(),
+    // They sent this too, and it couldn't be opened or made out: only the team can, on the phone.
+    unopened: z.enum(["photo", "voice", "video"]).optional(),
     // The words of the messages they replied to (a product card's caption), oldest first: what "ye wali" is about.
     quoted: z.array(z.string().min(1).max(1_000)).max(3).optional(),
   })
   .superRefine((message, context) => {
-    if (message.type === "text" && !message.text?.trim()) {
+    if (message.type === "text" && !message.text?.trim() && !message.unopened) {
       context.addIssue({ code: "custom", message: "Text messages require text", path: ["text"] });
     }
     if (message.type === "image" && !message.media) {
@@ -52,8 +72,8 @@ export const InboundMessageSchema = z
   });
 export type InboundMessage = z.infer<typeof InboundMessageSchema>;
 
-// Plain http on this machine only: the local database serves photos over http in development, and loopback traffic
-// never leaves the computer. Anywhere else a photo must come over HTTPS.
+// Plain http on this machine only: the local database takes and serves photos over http in development, and loopback
+// traffic never leaves the computer. Anywhere else a photo must come over HTTPS.
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 export function isLocalHttpUrl(value: string): boolean {
   try {

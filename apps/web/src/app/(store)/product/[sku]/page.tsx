@@ -6,7 +6,7 @@ import { siteOrigin } from "@/lib/site-origin";
 import { colorwaysOf, getShop, loadStoreItems, toStoreProduct } from "@/storefront/catalog";
 import { relatedItems, type StoreItem } from "@/storefront/filter";
 import { sizeKey } from "@/catalog/admin/validation";
-import { choiceFor, sizePicker, sizeToOpen } from "@/storefront/sizes";
+import { chestSizes, choiceFor, guideFor, sizePicker, sizeToOpen } from "@/storefront/sizes";
 import { discountPercent, formatRs, shopCategoryHref, titleCase } from "@/storefront/types";
 import { Garment } from "../../_components/garment";
 import { ProductCard } from "../../_components/product-card";
@@ -59,6 +59,7 @@ export default async function ProductPage({ params, searchParams }: Props) {
   const off = discountPercent(product);
   const { whatsappNumber, sizeGuide } = shop.storefront;
   const picker = sizePicker(item, sizeGuide);
+  const guide = guideFor([item], sizeGuide);
   // ?size=L: the bot's links carry the customer's own size.
   const asked = (picker && typeof wanted === "string" && choiceFor(picker, wanted)?.value) || null;
   // Their size goes along to the other pieces.
@@ -134,7 +135,8 @@ export default async function ProductPage({ params, searchParams }: Props) {
               product={{ name: product.name, color: product.color, sku: product.sku, href: product.href, pricePkr: product.pricePkr }}
               inStock={product.inStock}
               picker={picker}
-              hasGuide={Boolean(sizeGuide)}
+              chests={picker ? chestSizes(picker, sizeGuide) : []}
+              hasGuide={guide.length > 0}
             />
           ) : (
             <div className="size-picker">
@@ -142,7 +144,7 @@ export default async function ProductPage({ params, searchParams }: Props) {
                 <>
                   <div className="size-head">
                     <h2>Sizes</h2>
-                    {sizeGuide ? <a href="#size-guide" className="size-guide-link">Size guide</a> : null}
+                    {guide.length ? <a href="#size-guide" className="size-guide-link">Size guide</a> : null}
                   </div>
                   <ul className="size-tiles" data-count={product.sizes.length}>
                     {product.sizes.map((size) => (
@@ -166,7 +168,7 @@ export default async function ProductPage({ params, searchParams }: Props) {
           </dl>
 
           <div className="folds">
-            {sizeGuide ? <details id="size-guide"><summary>Size guide</summary><SizeGuide text={sizeGuide} /></details> : null}
+            {guide.length ? <details id="size-guide"><summary>Size guide</summary><SizeGuide blocks={guide} /></details> : null}
             {shop.delivery || shop.deliveryFeePkr !== null ? (
               <details>
                 <summary>Delivery</summary>

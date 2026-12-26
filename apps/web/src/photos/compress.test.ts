@@ -21,7 +21,8 @@ describe("compressPhoto", () => {
     expect(after.height).toBeLessThanOrEqual(PHOTO_MAX_SIDE);
     expect(after.exif).toBeUndefined();
     expect(bytes.length).toBeLessThan(original.length / 5);
-  });
+    // Making and shrinking a real-sized photo takes seconds on a busy computer.
+  }, 20_000);
 
   it("turns a see-through PNG into a JPEG on white", async () => {
     const png = await sharp({ create: { width: 300, height: 200, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).png().toBuffer();

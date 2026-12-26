@@ -1,15 +1,19 @@
 import {
   BrainResponseSchema,
   DeliveryReportSchema,
+  isLocalHttpUrl,
   MediaUploadGrantSchema,
   OwnerMessageResultSchema,
   OwnerMessageSchema,
+  VoiceNoteResultSchema,
+  VoiceNoteSchema,
   type DeliveryAcknowledgement,
   type InboundMessage,
   type MediaUploadGrant,
   type MediaUploadRequest,
   type OwnerMessage,
   type OwnerMessageResult,
+  type VoiceNote,
 } from "@huzaifa/contracts";
 import { BrainRequestError } from "./retry.js";
 import { createGatewaySignature } from "./signature.js";
@@ -33,6 +37,12 @@ export class BrainClient {
     return BrainResponseSchema.parse(await response.json());
   }
 
+  // What was said in a voice note; null when nobody could make it out. The brain keeps nothing of it.
+  async writeDown(note: VoiceNote): Promise<string | null> {
+    const response = await this.signedRequest("/api/gateway/voice", VoiceNoteSchema.parse(note));
+    return VoiceNoteResultSchema.parse(await response.json()).said;
+  }
+
   async createMediaUpload(request: MediaUploadRequest): Promise<MediaUploadGrant> {
     const response = await this.signedRequest("/api/gateway/media-upload", request);
     return MediaUploadGrantSchema.parse(await response.json());
@@ -51,7 +61,7 @@ export class BrainClient {
 
   async uploadMedia(grant: MediaUploadGrant, bytes: Uint8Array, mimeType: MediaUploadRequest["mimeType"]): Promise<void> {
     const uploadUrl = new URL(grant.signedUrl);
-    if (uploadUrl.protocol !== "https:" || !uploadUrl.pathname.includes("/storage/v1/object/upload/sign/inbound-media/")) {
+    if ((uploadUrl.protocol !== "https:" && !isLocalHttpUrl(grant.signedUrl)) || !uploadUrl.pathname.includes("/storage/v1/object/upload/sign/inbound-media/")) {
       throw new Error("Brain returned an invalid media upload URL");
     }
 

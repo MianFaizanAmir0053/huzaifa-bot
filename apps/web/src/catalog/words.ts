@@ -24,6 +24,10 @@ const BRANDS: Record<string, readonly string[]> = {
   cruyff: ["cruyff", "gruyff", "ruyff"],
   fredperry: ["fred perry", "fread perry"],
   levis: ["levi s", "levis", "levi", "levys", "livis"],
+  // The colour in these names says nothing about the piece.
+  greencoast: ["green coast"],
+  blackhawk: ["black hawk", "black hawks"],
+  mrblue: ["mr blue"],
 };
 const BRAND_PHRASES = new Map(Object.entries(BRANDS).flatMap(([brand, names]) => names.map((name) => [name, brand] as const)));
 const LONGEST_BRAND = 3;
@@ -91,6 +95,16 @@ function brandAt(tokens: readonly string[], at: number): { brand: string; length
   return null;
 }
 
+// The places in a text that a brand's name takes: "green coast" in "green coast hoodie".
+export function brandPlaces(tokens: readonly string[]): Set<number> {
+  const places = new Set<number>();
+  for (let at = 0; at < tokens.length; at += 1) {
+    const { length } = brandAt(tokens, at) ?? { length: 0 };
+    for (let word = 0; word < length; word += 1) places.add(at + word);
+  }
+  return places;
+}
+
 // The garment a category label names: the last one, as in "polo shirt" or "puffer jacket".
 const garmentIn = (label: string) => tokenize(label).map(categoryOf).filter(Boolean).at(-1);
 
@@ -105,6 +119,7 @@ export function wordsOf(item: CatalogItem): Words {
   const cached = cache.get(item);
   if (cached) return cached;
   const name = tokenize(item.name);
+  const ofBrand = brandPlaces(name);
   const category = tokenize(item.category);
   const titleTokens = [...name, ...category, ...item.aliases.flatMap(tokenize)];
   const extraTokens = [item.name, item.description, item.category, item.color ?? "", item.material ?? "", ...item.styleTags, ...item.aliases, item.aiText].flatMap(tokenize).filter((token) => !isStopWord(token));
@@ -117,7 +132,7 @@ export function wordsOf(item: CatalogItem): Words {
     // Jeans are denim too: "denim" finds them, though "jeans" is a kind of garment of its own.
     extra: new Set(extraTokens.flatMap((token) => [canonicalToken(token), fabricOf(token) ?? canonicalToken(token)])),
     brands: brandsIn(name),
-    colours: new Set([item.color ?? "", item.name, ...item.styleTags, ...item.aliases, item.aiText].flatMap(tokenize).map(colorOf).filter((value): value is string => Boolean(value))),
+    colours: new Set([...name.filter((_, at) => !ofBrand.has(at)), ...[item.color ?? "", ...item.styleTags, ...item.aliases, item.aiText].flatMap(tokenize)].map(colorOf).filter((value): value is string => Boolean(value))),
     label: garmentIn(item.category),
     garments: garmentsOf(item),
     sku: squash(item.sku),

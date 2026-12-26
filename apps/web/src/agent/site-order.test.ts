@@ -4,7 +4,7 @@ import { resetModelHealth } from "../ai/gemini";
 import type { BrainRepository, ConversationState, CustomerDetails } from "../catalog/repository";
 import type { CatalogItem } from "../catalog/search";
 import { DEFAULT_SHOP_SETTINGS, shopStatus } from "../shop/settings";
-import { productOrderText, type OrderSize } from "../storefront/chat";
+import { fitsText, productOrderText, type OrderSize } from "../storefront/chat";
 import { choiceFor, sizePicker } from "../storefront/sizes";
 import { productHref } from "../storefront/types";
 import type { StoredMessage } from "./memory";
@@ -36,12 +36,12 @@ const SUPPORT = "923000000000@c.us";
 const CUSTOMER = "920000000001@c.us";
 const shop = { ...DEFAULT_SHOP_SETTINGS, delivery: "Delivery 3 se 4 din mein hoti hai.", storefront: { ...DEFAULT_SHOP_SETTINGS.storefront, sizeGuide: GUIDE } };
 
-// What the page's button sends.
-function tap(product: CatalogItem, size?: string, guide = GUIDE): string {
+// What the page's button sends, with their chest when they entered it.
+function tap(product: CatalogItem, size?: string, chest?: number, guide = GUIDE): string {
   const picker = sizePicker(product, guide);
   const choice = picker && size && size !== "unsure" ? choiceFor(picker, size) : undefined;
-  const picked: OrderSize = size === "unsure" ? "unsure" : choice ? { ...choice, fits: picker?.measure && choice.inches ? `${picker.measure} ${choice.inches} in` : undefined } : null;
-  return productOrderText({ ...product, href: productHref(product.sku) }, picked, site);
+  const picked: OrderSize = size === "unsure" ? "unsure" : choice ? { ...choice, fits: fitsText(choice.measures) } : null;
+  return productOrderText({ ...product, href: productHref(product.sku) }, picked, site, chest);
 }
 
 let sequence = 0;
@@ -51,6 +51,8 @@ const bot = (text: string): StoredMessage => ({ ...said(text), direction: "outbo
 type TurnOptions = {
   history?: StoredMessage[];
   state?: ConversationState;
+  // What the team was called for last.
+  request?: string;
   // The model's replies, in order; without them the AI is off.
   answers?: Record<string, unknown>[];
   language?: Language;
@@ -73,7 +75,7 @@ async function turn(text: string, options: TurnOptions = {}) {
     loadRecentMessages: async () => options.history ?? [], loadCatalog: async () => catalog, matchProducts: async () => [], matchProductImages: async () => [], saveActions: async () => {},
     beginHandoff: async (_id: string, reason: string) => void reasons.push(reason), markHandoffPending: async () => {}, rememberProduct: async (_id: string, product: string) => void remembered.push(product),
     saveCustomerDetails: async (_chat: string, saved: CustomerDetails) => void details.push(saved), saveSummary: async () => {}, recordAgentRun: async () => {},
-    ownerRepliedSince: async () => false, openHandoff: async () => ({ requestedAt: new Date().toISOString(), notificationError: null }), replayPendingActions: async () => [],
+    ownerRepliedSince: async () => false, openHandoff: async () => ({ requestedAt: new Date().toISOString(), notificationError: null, reason: options.request ?? null }), replayPendingActions: async () => [],
   } as unknown as BrainRepository;
   const answers = [...(options.answers ?? [])];
   const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
@@ -97,10 +99,10 @@ describe("an order from the website's button", () => {
   it("is answered and passed to the team at once, without needing the AI", async () => {
     for (const answers of [undefined, []]) {
       const { replies, alerts, reasons, remembered, calls } = await turn(tap(hoodie, "L"), { answers });
-      expect(replies).toEqual(["Got your order request 👍\n\n*BDG Hoodie* (BDG01)\nSize: L (chest 41-43 in)\nPrice: Rs 2,500\n\nOur team will confirm it with you here in this chat shortly."]);
+      expect(replies).toEqual(["Got your order request 👍\n\n*BDG Hoodie* (BDG01)\nSize: L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in)\nPrice: Rs 2,500\n\nOur team will confirm it with you here in this chat shortly."]);
       expect(alerts).toHaveLength(1);
       expect(alerts[0]).toMatch(/^New order request from the website\n/);
-      expect(alerts[0]).toContain("Order: BDG Hoodie (BDG01), size L, Rs 2,500");
+      expect(alerts[0]).toContain("Order: BDG Hoodie (BDG01), size L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in), Rs 2,500");
       expect(alerts[0]).not.toMatch(/Message:|I want to order|Reason:/);
       expect(reasons).toEqual(["Ordered on the website: BDG Hoodie (BDG01), size L"]);
       expect(remembered).toEqual([hoodie.id]);
@@ -117,9 +119,26 @@ describe("an order from the website's button", () => {
 
   it("has the team check a size the shop hasn't recorded, and says so", async () => {
     const { replies, alerts } = await turn(tap(zara, "L"));
-    expect(replies[0]).toContain("*Zara Hoodie (black)* (ZR-7)\nSize: L (chest 41-43 in)\nPrice: Rs 3,000");
+    expect(replies[0]).toContain("*Zara Hoodie (black)* (ZR-7)\nSize: L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in)\nPrice: Rs 3,000");
     expect(replies[0]).toContain("Our team will check size L is in stock and confirm it with you here in this chat shortly.");
-    expect(alerts[0]).toContain("Order: Zara Hoodie (black) (ZR-7), size L, Rs 3,000 (size not recorded, please check the shelf)");
+    expect(alerts[0]).toContain("Order: Zara Hoodie (black) (ZR-7), size L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in), Rs 3,000 (size not recorded, please check the shelf)");
+  });
+
+  it("passes on the exact chest they entered, and tells the team when the chart gives it another size", async () => {
+    const { replies, alerts, reasons } = await turn(tap(hoodie, "L", 42.5));
+    expect(replies[0]).toContain("Size: L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in)\nYour chest: 42.5 in\nPrice: Rs 2,500");
+    expect(alerts[0]).toContain("size L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in), their chest 42.5 in, Rs 2,500");
+    // Not a second time below the order.
+    expect(alerts[0]).not.toContain("Their chest");
+    expect(reasons).toEqual(["Ordered on the website: BDG Hoodie (BDG01), size L, chest 42.5 in"]);
+    const tight = await turn(tap(hoodie, "M", 42));
+    expect(tight.alerts[0]).toContain("size M (chest 38-40 in, waist 32-34 in, sleeve 33-34 in), their chest 42 in (size L by the chart), Rs 2,500");
+    expect(tight.replies[0]).toContain("Size: M (chest 38-40 in, waist 32-34 in, sleeve 33-34 in)\nYour chest: 42 in");
+    const urdu = await turn(tap(zara, "L", 42), { history: [said("بھائی ہوڈی ہے؟")] });
+    expect(urdu.replies[0]).toContain("آپ کا سینہ: 42 in");
+    // Said in the chat before, not in the order.
+    expect((await turn(tap(hoodie, "M"), { history: [said("mera chest 42 hai, hoodie dikhao"), bot("Ye dekhein 👇")] })).alerts[0]).toContain("\nTheir chest: 42 in (size L by the chart)\n");
+    expect((await turn(tap(jeans, "32"), { history: [said("mera chest 42 hai, hoodie dikhao"), bot("Ye dekhein 👇")] })).alerts[0]).not.toMatch(/their chest/i);
   });
 
   it("needs no size for a piece that comes in one", async () => {
@@ -139,7 +158,7 @@ describe("an order from the website's button", () => {
   it("answers in the customer's language and doesn't take the page's English for theirs", async () => {
     const chat = [said("bhai hoodie hai kya?"), bot("Ji, ye dekhein 👇")];
     const roman = await turn(tap(hoodie, "L"), { history: chat });
-    expect(roman.replies[0]).toBe("Aap ki order request mil gayi 👍\n\n*BDG Hoodie* (BDG01)\nSize: L (chest 41-43 in)\nQeemat: Rs 2,500\n\nHamari team jald isi chat mein aap se confirm kar legi.");
+    expect(roman.replies[0]).toBe("Aap ki order request mil gayi 👍\n\n*BDG Hoodie* (BDG01)\nSize: L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in)\nQeemat: Rs 2,500\n\nHamari team jald isi chat mein aap se confirm kar legi.");
     expect(roman.details[0]?.language).toBeUndefined();
     expect((await turn(tap(hoodie, "L"), { language: "ur" })).replies[0]).toMatch(/^آپ کی آرڈر ریکویسٹ مل گئی[\s\S]*سائز: L[\s\S]*قیمت: Rs 2,500/);
   });
@@ -159,6 +178,11 @@ describe("an order from the website's button", () => {
     const again = await turn(first, { state: "handoff_requested", history: chat });
     expect(again.alerts).toEqual([]);
     expect(again.replies[0]).toContain("Size: L");
+    // Sent again with their chest filled in: the team hears that. In one message, it counts once.
+    const measured = tap(hoodie, "L", 42);
+    expect((await turn(measured, { state: "handoff_requested", history: chat })).alerts[0]).toContain("their chest 42 in");
+    expect((await turn(measured, { state: "handoff_requested", history: [said(measured), bot("Got your order request 👍")] })).alerts).toEqual([]);
+    expect((await turn(`${first}\n\n${measured}`)).alerts[0]!.match(/^Order: .*$/gm)).toEqual([expect.stringContaining("their chest 42 in")]);
   });
 
   it("stays silent while the owner is chatting", async () => {
@@ -179,7 +203,7 @@ describe("a size that isn't settled yet", () => {
     const history = [said(tap(hoodie, "unsure")), bot(asked.replies[0]!)];
     for (const [answer, size] of [["42", "L"], ["42 inch hai", "L"], ["chest 39", "M"], ["L", "L"], ["M pehenta hoon", "M"]] as const) {
       const done = await turn(answer, { history, answers: [] });
-      expect(done.alerts[0], answer).toContain(`Order: BDG Hoodie (BDG01), size ${size}, Rs 2,500`);
+      expect(done.alerts[0], answer).toMatch(new RegExp(`Order: BDG Hoodie \\(BDG01\\), size ${size} \\(chest [\\d-]+ in, waist [\\d-]+ in, sleeve [\\d-]+ in\\)${/\d/.test(answer) ? `, their chest ${answer.match(/\d+/)![0]} in` : ""}, Rs 2,500`));
       expect(done.replies[0], answer).toContain(`Size: ${size}`);
       expect(done.calls, answer).toBe(0);
     }
@@ -197,13 +221,25 @@ describe("a size that isn't settled yet", () => {
     for (const answer of ["pata nahi", "chest 56 hai", "not sure"]) {
       const done = await turn(answer, { history });
       expect(done.replies[0], answer).toMatch(/size chunne mein madad karegi|help you pick the size/);
-      expect(done.alerts[0], answer).toContain("not sure of the size, please help them choose");
+      expect(done.alerts[0], answer).toContain(`${answer === "chest 56 hai" ? "(BDG01), their chest 56 in, " : "(BDG01), "}Rs 2,500 (not sure of the size, please help them choose)`);
     }
+  });
+
+  it("goes by the chest entered with the order, and never asks for it again", async () => {
+    const { replies, alerts } = await turn(tap(hoodie, "unsure", 42));
+    expect(replies[0]).toContain("Size: L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in)\nYour chest: 42 in\nPrice: Rs 2,500\n\nOur team will confirm it");
+    expect(alerts[0]).toContain("size L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in), their chest 42 in, Rs 2,500");
+    // Outside the chart, or sold out in that size.
+    const large = await turn(tap(hoodie, "unsure", 56));
+    expect(large.replies[0]).toMatch(/Your chest: 56 in\n[^]*help you pick the size/);
+    expect(large.replies[0]).not.toContain("What's your chest");
+    expect(large.alerts[0]).toContain("their chest 56 in, Rs 2,500 (not sure of the size, please help them choose)");
+    expect((await turn(tap(hoodie, "unsure", 45))).replies[0]).toContain("isn't available in size XL right now. In stock: S, M, L.");
   });
 
   it("uses the size they gave earlier in the chat", async () => {
     const { replies, alerts } = await turn(tap(hoodie, "unsure"), { history: [said("mera chest 42 hai, hoodie dikhao"), bot("Ye dekhein 👇")] });
-    expect(replies[0]).toContain("Size: L (chest 41-43 in)");
+    expect(replies[0]).toContain("Size: L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in)");
     expect(alerts[0]).toContain("size L");
   });
 
@@ -236,6 +272,40 @@ describe("a size that isn't settled yet", () => {
   });
 });
 
+describe("a chest they send after the order", () => {
+  const invited = [said("bdg hoodie L order karna hai"), bot("Team aap se confirm karegi.\n\nSize L: chest 41-43 in\nRecommended: apna exact chest bhi inches mein bata dein, team usi hisaab se fitting dekh legi.")];
+  const inWords = { state: "handoff_requested", history: invited, request: "Wants to order: BDG Hoodie, size L" } as const;
+
+  it("goes to the team too, with what they ordered", async () => {
+    const { replies, alerts, reasons } = await turn("42", inWords);
+    expect(replies).toEqual([`Shukriya, note kar liya 👍\n\nSize L: chest 41-43 in, waist 35-37 in, sleeve 34-35 in\nAap ka chest: 42 in`]);
+    expect(alerts[0]).toContain("Reason: Sent their exact chest, 42 in (Wants to order: BDG Hoodie, size L)\nProduct: BDG Hoodie (BDG01), Rs 2,500\nSize: L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in)\nTheir chest: 42 in\n");
+    // Our question stood below the piece's card.
+    const below = [invited[0]!, bot(invited[1]!.text!.replace("\n\nSize L", "\n\n*BDG Hoodie*\nQeemat: Rs 2,500\nSizes: S, M, L\n\nSize L"))];
+    expect((await turn("42", { ...inWords, history: below })).reasons).toEqual(reasons);
+    // Corrected later: that order's own words once, and the size the chart gives it.
+    const corrected = await turn("sorry, chest 45 hai", { ...inWords, history: [...invited, said("42"), bot(replies[0]!)], request: reasons[0] });
+    expect(corrected.reasons).toEqual(["Sent their exact chest, 45 in (Wants to order: BDG Hoodie, size L)"]);
+    expect(corrected.alerts[0]).toContain("Their chest: 45 in (size XL by the chart)");
+    // The same again is nothing new.
+    expect((await turn("chest 42 hai", { ...inWords, history: [...invited, said("42"), bot(replies[0]!)] })).alerts).toEqual([]);
+  });
+
+  it("goes along with an order from the website as well, and with the AI's reply", async () => {
+    const history = [said(tap(hoodie, "L")), bot("Got your order request 👍")];
+    const request = "Ordered on the website: BDG Hoodie (BDG01), size L";
+    const { replies, alerts, bodies } = await turn("mera chest 42 hai, kal tak mil jayegi?", { state: "handoff_requested", history, request, answers: [{ messages: ["Shukriya! Delivery ka team bata degi."] }] });
+    expect(replies.join("\n")).toMatch(/Shukriya! Delivery ka team bata degi\.\n\nSize L: chest 41-43 in[^\n]*\nAap ka chest: 42 in$/);
+    expect(alerts[0]).toContain(`Reason: Sent their exact chest, 42 in (${request})`);
+    expect(bodies[0]).toContain("They sent their exact chest (42 in) for the order the team already has");
+  });
+
+  it("is of no use for jeans, or for a question the team has", async () => {
+    expect((await turn("mera chest 42 hai", { ...inWords, request: "Wants to order: Levi's 511 Jeans, size 32" })).alerts).toEqual([]);
+    expect((await turn("mera chest 42 hai", { ...inWords, request: "Asks about the fabric of BDG Hoodie" })).reasons.join()).not.toContain("exact chest");
+  });
+});
+
 describe("a piece that has just sold out", () => {
   it("says so and shows what's like it, without calling the team", async () => {
     const { replies, alerts } = await turn(tap(soldOut, "L"));
@@ -253,7 +323,7 @@ describe("what they type along with it", () => {
     expect(replies).toEqual([expect.stringMatching(/^Aap ki order request mil gayi/), "Delivery 3 se 4 din mein ho jati hai."]);
     expect(alerts[0]).toContain('Also wrote: "Lahore delivery kitne din mein hogi?"');
     const context = JSON.parse(bodies[0]!).contents[0].parts[0].text as string;
-    expect(context).toContain("They sent an order with the website's order button (BDG Hoodie (BDG01), size L, Rs 2,500)");
+    expect(context).toContain("They sent an order with the website's order button (BDG Hoodie (BDG01), size L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in), Rs 2,500)");
     expect(context.slice(context.lastIndexOf("Lahore delivery"))).not.toContain("I want to order");
   });
 

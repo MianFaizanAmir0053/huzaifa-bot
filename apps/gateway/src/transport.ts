@@ -15,6 +15,12 @@ export type TransportMessage = {
   isGroup: boolean;
   text?: string;
   media?: GatewayMedia;
+  // The picture in `media` shows moments of a video they sent (video-moments.ts).
+  fromVideo?: boolean;
+  // The sound of a voice note, for the brain to write down.
+  voice?: GatewayMedia;
+  // They sent this too, and it couldn't be downloaded or opened.
+  unopened?: "photo" | "voice" | "video";
   // The words of the message this one replies to, such as a product card's caption.
   quotedText?: string;
 };
@@ -71,7 +77,11 @@ export type OwnerMessageHandler = (message: TransportOwnerMessage) => Promise<vo
 // Thrown when a send failed before WhatsApp accepted it (not connected, photo download failed), so
 // retrying can't produce a duplicate. Any other send error is not retried.
 export class NotSentError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    // WhatsApp isn't connected (yet): the same message can go out once it is, so it's worth waiting for.
+    readonly offline = false,
+  ) {
     super(message);
     this.name = "NotSentError";
   }

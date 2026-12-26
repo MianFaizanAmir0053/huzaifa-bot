@@ -488,7 +488,7 @@ export type ComposeResult = {
 
 // A sentence ends at a line break, an Urdu full stop, or ".", "!" or "?" before a space: a dot inside a word ("4.5",
 // "linktr.ee") ends nothing, so a sentence is never cut inside an address the link check didn't know.
-const SENTENCE_SPLIT = /(?<=[.!?])\s+|(?<=[۔\n])\s*/;
+export const SENTENCE_SPLIT = /(?<=[.!?])\s+|(?<=[۔\n])\s*/;
 
 // Marks where a rendered size fact ends. The fact is a whole clause ("M size abhi khatam hai"); models often
 // add their own predicate after the tag ("{{size:P1:M}} nahi hai", "… available hai", "… is available"),
@@ -656,6 +656,8 @@ function renderMessage(written: string, input: ComposeInput, issues: Set<string>
         issues.add(`size tag for ${ref} without a size`);
         return `*${context.nameOf(fresh)}*`;
       }
+      // "Size L is in stock", where it opens the sentence.
+      if (/(?:^|[.!?\n])[\s*_]*$/.test(raw.slice(0, offset))) fact = fact.replace(/^\p{Ll}/u, (letter) => letter.toUpperCase());
       // Models often run straight on after the fact ("...available hai Team aap se..."): end the sentence for them.
       if (/^\s+\p{Lu}/u.test(raw.slice(offset + match.length))) return `${fact}.`;
       return `${fact}${FACT_END}`;
@@ -832,6 +834,10 @@ export function composeReply(input: ComposeInput, options: { sanitize?: boolean 
 const ASKS_FOR_COLOURS =
   /\b(?:all|saare|sare|saray|sab|tamam|baqi|baki)\s+(?:colou?rs?|rang|shades)\b|\bcolou?rs?\s+(?:dikha\w*|bhej\w*|show|send)\b|\b(?:kaunse|kaun\s+se|konse|kon\s+se|which)\s+(?:colou?rs?|rang)\b|سارے\s*رنگ|تمام\s*رنگ|کون\s*سے\s*رنگ/iu;
 
+// Two pieces of one name, price and sizes, neither with a photo: a second card of it would only look like a mistake.
+const looksLike = (one: CatalogItem, other: CatalogItem) =>
+  !one.imagePaths.length && !other.imagePaths.length && one.pricePkr === other.pricePkr && productLabel(one) === productLabel(other) && inStockSizes(one).join() === inStockSizes(other).join();
+
 // The products to card, at most three, in the order asked. Colours of one design get one card (the first asked for,
 // naming the others), unless the customer named those colours, asked for every colour, or named the piece by its code.
 // `fresh` is the same choice once the cards just sent are taken out first, so a colour whose card went out makes way
@@ -856,8 +862,8 @@ function cardsToSend(
     const fresh = product ? input.products.get(product.id) : undefined;
     if (!fresh) issues.add(`unknown product ref ${ref} in show_products`);
     else if (asked.some((card) => card.id === fresh.id) || soldOut.some((card) => card.id === fresh.id)) continue;
-    else if (offerable(fresh)) asked.push(fresh);
-    else soldOut.push(fresh);
+    else if (!offerable(fresh)) soldOut.push(fresh);
+    else if (!asked.some((card) => looksLike(card, fresh))) asked.push(fresh);
   }
   const choose = (candidates: readonly CatalogItem[]) => {
     const chosen: CatalogItem[] = [];

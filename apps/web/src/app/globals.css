@@ -3,10 +3,11 @@
 @import "shadcn/tailwind.css";
 
 @custom-variant dark (&:is(.dark *));
+@custom-variant light (&:is(:root:not(.dark) *));
 
 /* The whole app is black, white and one yellow. White is what can be picked; yellow is what has been picked, what needs
    the owner, and the one button that matters on a page. Red is only for errors and deleting. The catalog website adds
-   its own layout in (store)/store.css. <html> has .dark, so shadcn components always use their dark styles. */
+   its own layout in (store)/store.css. <html> has .dark unless the page is in light mode (lib/theme.ts). */
 :root {
 	--background: #000;
 	--foreground: #fff;
@@ -27,6 +28,10 @@
 	--border: #333;
 	--input: #666;
 	--ring: #ffd400;
+	--field: #000;
+	/* The drawing in place of a photo that isn't there yet */
+	--cloth: #1f1f1f;
+	--seam: #9c9c9c;
 	--radius: 0px;
 	--sidebar: #000;
 	--sidebar-foreground: #fff;
@@ -39,6 +44,38 @@
 	color-scheme: dark;
 }
 
+/* Light mode: black on the shop's grey. Yellow is only ever a fill here, with black on it, as neither yellow text nor a
+   thin yellow line can be read on the grey (text-signal below). */
+:root:not(.dark) {
+	--background: #dbdbdb;
+	--foreground: #000;
+	--card: #e9e9e9;
+	--card-foreground: #000;
+	--popover: #f5f5f5;
+	--popover-foreground: #000;
+	--primary-hover: #f0c800;
+	--secondary: #fff;
+	--secondary-foreground: #000;
+	--muted: #cecece;
+	--muted-foreground: #4a4a4a;
+	--accent: #c8c8c8;
+	--accent-foreground: #000;
+	--destructive: #8a0c12;
+	--border: #b0b0b0;
+	--input: #767676;
+	--ring: #000;
+	--field: #fff;
+	--cloth: #f7f7f7;
+	--seam: #6e6e6e;
+	--sidebar: #dbdbdb;
+	--sidebar-foreground: #000;
+	--sidebar-accent: #c8c8c8;
+	--sidebar-accent-foreground: #000;
+	--sidebar-border: #b0b0b0;
+	--sidebar-ring: #000;
+	color-scheme: light;
+}
+
 /* Archivo's widths: wide for titles, narrow for figures, sizes and codes, as on the website. */
 @utility type-wide {
 	font-stretch: 116%;
@@ -47,6 +84,14 @@
 @utility type-narrow {
 	font-stretch: 80%;
 	font-variant-numeric: tabular-nums;
+}
+/* Yellow text; in light mode black text on yellow. */
+@utility text-signal {
+	color: var(--primary);
+	:root:not(.dark) & {
+		background: var(--primary);
+		color: var(--primary-foreground);
+	}
 }
 
 @theme {
@@ -67,6 +112,7 @@
 	--color-sidebar-foreground: var(--sidebar-foreground);
 	--color-sidebar: var(--sidebar);
 	--color-ring: var(--ring);
+	--color-field: var(--field);
 	--color-input: var(--input);
 	--color-border: var(--border);
 	--color-destructive: var(--destructive);

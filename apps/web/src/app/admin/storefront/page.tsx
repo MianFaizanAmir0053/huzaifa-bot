@@ -12,7 +12,7 @@ import { StorefrontForm } from "./storefront-form";
 
 export const metadata: Metadata = { title: "Website" };
 
-const linkClass = "font-medium text-foreground underline underline-offset-4 hover:text-primary";
+const linkClass = "font-medium text-foreground underline underline-offset-4 hover:text-signal";
 
 export default async function StorefrontPage() {
   await requireAdmin();

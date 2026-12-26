@@ -1,6 +1,7 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { InboundMessage, OutboundAction, OwnerMessage, OwnerMessageResult } from "@huzaifa/contracts";
 import type { StoredMessage } from "../agent/memory";
+import { readMark, sentAsOf, withMark } from "../conversations/sent-as";
 import type { CatalogItem } from "./search";
 import type { PhotoHit, SemanticHit } from "./semantic";
 
@@ -45,7 +46,7 @@ export type IngestResult = {
   inboundTotal?: number;
 };
 
-export type OpenHandoff = { requestedAt: string; notificationError: string | null };
+export type OpenHandoff = { requestedAt: string; notificationError: string | null; reason?: string | null };
 
 export type ReplayOptions = { customerChatId: string; supportChatId: string; publicUrl: (storagePath: string) => string };
 
@@ -165,7 +166,7 @@ export class SupabaseBrainRepository implements BrainRepository {
         direction: "inbound",
         source: "customer",
         content_type: message.type,
-        text_content: message.text ?? null,
+        text_content: withMark(message.text, sentAsOf(message)),
         media_path: message.media?.objectPath ?? null,
         occurred_at: message.occurredAt,
       })
@@ -215,14 +216,14 @@ export class SupabaseBrainRepository implements BrainRepository {
   async openHandoff(conversationId: string): Promise<OpenHandoff | null> {
     const { data, error } = await this.client
       .from("handoffs")
-      .select("requested_at, notification_error")
+      .select("requested_at, notification_error, reason")
       .eq("conversation_id", conversationId)
       .is("resolved_at", null)
       .order("requested_at", { ascending: false })
       .limit(1)
-      .maybeSingle<{ requested_at: string; notification_error: string | null }>();
+      .maybeSingle<{ requested_at: string; notification_error: string | null; reason: string | null }>();
     if (error) throw error;
-    return data ? { requestedAt: data.requested_at, notificationError: data.notification_error } : null;
+    return data ? { requestedAt: data.requested_at, notificationError: data.notification_error, reason: data.reason } : null;
   }
 
   async replayPendingActions(eventId: string, options: ReplayOptions): Promise<OutboundAction[]> {
@@ -313,7 +314,7 @@ export class SupabaseBrainRepository implements BrainRepository {
       direction: row.direction,
       source: row.source,
       contentType: row.content_type,
-      text: row.text_content,
+      ...(row.direction === "inbound" ? readMark(row.text_content) : { text: row.text_content }),
       mediaPath: row.media_path,
       occurredAt: row.occurred_at,
       deliveryState: row.delivery_state,

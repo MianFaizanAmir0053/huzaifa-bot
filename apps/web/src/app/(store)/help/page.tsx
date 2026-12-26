@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { getShop } from "@/storefront/catalog";
 import { formatRs } from "@/storefront/types";
 import { shopChatHref } from "@/storefront/chat";
+import { guideBlocks } from "@/storefront/sizes";
 import { formatPhone } from "@/lib/phone";
 import { shopStatus } from "@/shop/settings";
 import { SizeGuide } from "../_components/size-guide";
@@ -36,7 +37,7 @@ export default async function HelpPage() {
           {sections.map((section) => (
             <section key={section.id} id={section.id}>
               <h2>{section.title}</h2>
-              {section.id === "sizes" ? <SizeGuide text={section.text} /> : section.text ? <p className="pre">{section.text}</p> : <p>{chat ? <a href={chat} target="_blank" rel="noreferrer">Ask us on WhatsApp</a> : "Message us"} and we&apos;ll tell you.</p>}
+              {section.id === "sizes" ? <SizeGuide blocks={guideBlocks(section.text)} /> : section.text ? <p className="pre">{section.text}</p> : <p>{chat ? <a href={chat} target="_blank" rel="noreferrer">Ask us on WhatsApp</a> : "Message us"} and we&apos;ll tell you.</p>}
             </section>
           ))}
           <section id="contact">

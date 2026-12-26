@@ -4,6 +4,7 @@
 import { productsByCode } from "../catalog/codes";
 import type { CatalogItem } from "../catalog/search";
 import { productLabel } from "../catalog/styles";
+import type { SentAs } from "../conversations/sent-as";
 import { productHref } from "../storefront/types";
 
 export type StoredMessage = {
@@ -12,6 +13,8 @@ export type StoredMessage = {
   source: "customer" | "agent" | "human" | "system";
   contentType: "text" | "image";
   text: string | null;
+  // The customer's, when it wasn't typed: `text` is then what they said or wrote with it, if any.
+  sentAs?: SentAs;
   mediaPath: string | null;
   occurredAt: string;
   // The shop's messages: "pending" until the gateway reports them "sent" or "failed". Empty for the customer's.
@@ -34,6 +37,16 @@ const PRODUCT_PATH = /^products\/([0-9a-f-]{36})\//;
 // address, so it has nothing to copy into a reply.
 const LINK = /\bhttps?:\/\/\S+/gi;
 
+// The size chart in one of our messages (size-chart.ts), with the line above it and the one that asks for the chest too.
+const SIZE_CHART = /(?:[^\n]*:\n)?```Size {2}[^`]*```(?:\n[^\n]*"L, chest 42"[^\n]*)?/g;
+
+// "[sent a photo] ye wali hai?", "[voice note] bhai hoodie hai?".
+function howItCame({ contentType, sentAs, text }: StoredMessage): string {
+  if (contentType === "image") return sentAs === "video" ? "[sent a video]" : "[sent a photo]";
+  if (sentAs === "voice") return text ? "[voice note]" : "[sent a voice note nobody could make out]";
+  return sentAs ? `[sent a ${sentAs} that didn't open]` : "";
+}
+
 export function historyFromMessages(messages: readonly StoredMessage[], excludeId?: string): HistoryLine[] {
   const lines: HistoryLine[] = [];
   for (const message of messages) {
@@ -41,7 +54,7 @@ export function historyFromMessages(messages: readonly StoredMessage[], excludeI
     const text = message.text?.trim() ?? "";
     if (LEGACY_ALERT.test(text)) continue;
     if (message.direction === "inbound") {
-      lines.push({ role: "customer", text: message.contentType === "image" ? `[sent a photo]${text ? ` ${text}` : ""}` : text });
+      lines.push({ role: "customer", text: [howItCame(message), text].filter(Boolean).join(" ") });
     } else if (message.source === "human") {
       lines.push({ role: "owner", text: text || "[sent a photo]" });
     } else if (message.contentType === "image") {
@@ -49,7 +62,7 @@ export function historyFromMessages(messages: readonly StoredMessage[], excludeI
       lines.push({ role: "assistant", text: `[product photo] ${text.replace(LINK, "[link]").replace(/\n+/g, " | ")}` });
     } else if (text) {
       // A list of pieces: their numbers and names; prices and sizes are in the product data.
-      const { words, cards } = readCards(text);
+      const { words, cards } = readCards(text.replace(SIZE_CHART, "[size chart]"));
       const list = cards.length ? `[product list: ${cards.map((card) => card.split("\n")[0]).join("; ")}]` : "";
       lines.push({ role: "assistant", text: [words.replace(LINK, "[link]"), list].filter(Boolean).join(" ") });
     }
@@ -105,6 +118,11 @@ function productOfCard(card: string, index: ReadonlyMap<string, string>): string
 function cardsIn(message: StoredMessage, productIdByName: ReadonlyMap<string, string>): string[] {
   const photoProduct = message.mediaPath?.match(PRODUCT_PATH)?.[1];
   return photoProduct ? [photoProduct] : readCards(message.text ?? "").cards.flatMap((card) => productOfCard(card, productIdByName) ?? []);
+}
+
+// What was said since the last picture they sent, opened or not: that put a piece of its own under discussion.
+export function sinceTheirPicture(messages: readonly StoredMessage[]): StoredMessage[] {
+  return messages.slice(messages.findLastIndex(({ direction, contentType, sentAs }) => direction === "inbound" && (contentType === "image" || sentAs === "photo" || sentAs === "video")) + 1);
 }
 
 // The bot's messages (not the owner's) in its last `turns` replies, newest first.

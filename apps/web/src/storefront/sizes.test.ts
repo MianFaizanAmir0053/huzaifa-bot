@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { CatalogItem } from "../catalog/search";
 import { normalizeSize } from "../catalog/admin/validation";
-import { ageSize, choiceFor, fitsAge, guideBlocks, isSize, sizeName, sizePicker, sizesOffered, sizeToOpen } from "./sizes";
+import { fitsText } from "./chat";
+import { ageSize, chartOf, chestSizes, choiceFor, fitsAge, guideBlocks, guideFor, isSize, sizeName, sizePicker, sizesOffered, sizeToOpen } from "./sizes";
 
 const GUIDE = `Shirts, t-shirts, hoodies and jackets (body measurements)
 S: chest 35-37 in (89-94 cm), waist 28-31 in (71-79 cm), sleeve 32-33 in
@@ -16,34 +17,59 @@ function picker(name: string, category: string, stock: Record<string, number>, g
   return sizePicker(item, guide);
 }
 const labels = (found: ReturnType<typeof picker>) => found?.choices.map((choice) => choice.label);
+const measured = (found: ReturnType<typeof picker>) => found?.choices.map((choice) => `${choice.label}: ${fitsText(choice.measures)}`);
+
+const measures = (chest: string, waist: string, sleeve: string) => [{ name: "Chest", inches: chest }, { name: "Waist", inches: waist }, { name: "Sleeve", inches: sleeve }];
 
 describe("the sizes to pick from", () => {
-  it("are the recorded ones, smallest first, with what's sold out or nearly gone and the guide's chest", () => {
+  it("are the recorded ones, smallest first, with what's sold out or nearly gone and what the guide says they measure", () => {
     expect(picker("BDG Hoodie", "hoodie", { XL: 9, S: 2, M: 0, L: 5, XXXL: 3 })).toEqual({
       kind: "letter",
       measure: "chest",
+      columns: ["Chest", "Waist", "Sleeve"],
       choices: [
-        { label: "S", value: "S", state: "low", inches: "35-37" },
-        { label: "M", value: "M", state: "gone", inches: "38-40" },
-        { label: "L", value: "L", state: "in", inches: "41-43" },
-        { label: "XL", value: "XL", state: "in", inches: "44-46" },
-        { label: "XXXL", value: "XXXL", state: "in", inches: null },
+        { label: "S", value: "S", state: "low", measures: measures("35-37", "28-31", "32-33") },
+        { label: "M", value: "M", state: "gone", measures: measures("38-40", "32-34", "33-34") },
+        { label: "L", value: "L", state: "in", measures: measures("41-43", "35-37", "34-35") },
+        { label: "XL", value: "XL", state: "in", measures: measures("44-46", "38-40", "35-36") },
+        { label: "XXXL", value: "XXXL", state: "in", measures: [] },
       ],
     });
-    expect(picker("Levi's 511 Black Jeans", "jeans", { 32: 5, 30: 0, 40: 1 })).toMatchObject({ kind: "waist", measure: null, choices: [{ label: "30", state: "gone" }, { label: "32", state: "in" }, { label: "40", state: "low" }] });
-    expect(picker("BDG Hoodie", "hoodie", { S: 5 }, "")).toMatchObject({ measure: null, choices: [{ label: "S", inches: null }] });
+    expect(picker("Levi's 511 Black Jeans", "jeans", { 32: 5, 30: 0, 40: 1 })).toMatchObject({ kind: "waist", measure: "waist", columns: [], choices: [{ label: "30", state: "gone" }, { label: "32", state: "in" }, { label: "40", state: "low" }] });
+    expect(picker("BDG Hoodie", "hoodie", { S: 5 }, "")).toMatchObject({ measure: null, columns: [], choices: [{ label: "S", measures: [] }] });
   });
 
   it("are the usual ones for its kind when none are recorded, for the team to check", () => {
     const hoodie = picker("Zara Hoodie", "hoodie", { "Ask us": 6 });
     expect(labels(hoodie)).toEqual(["S", "M", "L", "XL", "XXL", "XXXL"]);
+    // Also the guide's own.
+    expect(labels(picker("Zara Hoodie", "hoodie", { "Ask us": 6 }, `XS: chest 32-34 in\n${GUIDE}`))?.[0]).toBe("XS");
     expect(hoodie?.choices.every((choice) => choice.state === "check")).toBe(true);
-    expect(hoodie?.choices[2]?.inches).toBe("41-43");
+    expect(measured(hoodie)?.[2]).toBe("L: chest 41-43 in, waist 35-37 in, sleeve 34-35 in");
     for (const category of ["jeans", "pants", "cargo trouser", "belt"]) expect(labels(picker("Export Mix", category, { "Ask us": 6 })), category).toEqual(["28", "30", "32", "34", "36", "38", "40", "42"]);
     // Joggers come in letters, with the guide's waist.
-    expect(picker("Adidas Trouser", "trouser", { "Ask us": 6 })).toMatchObject({ kind: "letter", measure: "waist", choices: [{ label: "S", inches: "28-31" }, {}, { label: "L", inches: "35-37" }, {}, {}, { label: "XXXL", inches: null }] });
+    expect(picker("Adidas Trouser", "trouser", { "Ask us": 6 })).toMatchObject({ kind: "letter", measure: "waist", columns: ["Waist"] });
+    expect(measured(picker("Adidas Trouser", "trouser", { "Ask us": 6 }))).toEqual(["S: waist 28-31 in", "M: waist 32-34 in", "L: waist 35-37 in", "XL: waist 38-40 in", "XXL: waist 41-44 in", "XXXL: "]);
     expect(labels(picker("Kids Guess Jeans", "jeans", { "Ask us": 6 }))?.slice(0, 3)).toEqual(["1-2 years", "3-4 years", "5-6 years"]);
     expect(picker("Kids Guess Jeans", "jeans", { "Ask us": 6 })?.kind).toBe("age");
+  });
+
+  it("measure what the shop's own chart for trousers says, once there is one", () => {
+    const own = `${GUIDE}\n\nJeans and trousers\n32: waist 32, hip 40, length 41\n34: waist 34 in, hip 42 in, length 41 in\n44: waist 44, hip 52, length 42\nM: waist 31-33 in, hip 39-41 in, length 40 in`;
+    const jeans = picker("Levi's 511 Jeans", "jeans", { "Ask us": 3 }, own);
+    expect(jeans).toMatchObject({ measure: "waist", columns: ["Waist", "Hip", "Length"] });
+    expect(labels(jeans)).toEqual(["28", "30", "32", "34", "36", "38", "40", "42", "44"]);
+    expect(measured(jeans)?.slice(1, 4)).toEqual(["30: waist 30 in", "32: waist 32 in, hip 40 in, length 41 in", "34: waist 34 in, hip 42 in, length 41 in"]);
+    expect(measured(picker("Adidas Trouser", "trouser", { M: 6, L: 2 }, own))).toEqual(["M: waist 31-33 in, hip 39-41 in, length 40 in", "L: "]);
+    // Uppers keep theirs, and a cap has none.
+    expect(measured(picker("BDG Hoodie", "hoodie", { M: 6 }, own))).toEqual(["M: chest 38-40 in, waist 32-34 in, sleeve 33-34 in"]);
+    expect(measured(picker("NY Cap", "cap", { M: 6 }, own))).toEqual(["M: "]);
+  });
+
+  it("measure what the guide says of a child's age, never an adult's size", () => {
+    const own = `${GUIDE}\nKids\n7-8 years: chest 26-27 in, length 20 in`;
+    expect(measured(picker("Kids Tee", "t-shirt", { "7-8Y": 2, "9-10Y": 2 }, own))).toEqual(["7-8Y: chest 26-27 in, length 20 in", "9-10Y: "]);
+    expect(measured(picker("Kids Tee", "t-shirt", { S: 2 }))).toEqual(["S: "]);
   });
 
   it("are found by a waist in inches for trousers that come in letters", () => {
@@ -74,6 +100,55 @@ describe("the sizes to pick from", () => {
     const kids = picker("Kids Guess Jeans", "jeans", { "Ask us": 6 })!;
     expect(["5-6-years", "5-6Y", "5-6 years"].map((size) => choiceFor(kids, size)?.value)).toEqual(["5-6-years", "5-6-years", "5-6-years"]);
     expect(choiceFor(picker("Kids Guess Jeans", "jeans", { "18 months": 1, "8Y": 2 })!, "18-months")?.label).toBe("18 months");
+  });
+});
+
+describe("the chart a size is picked from", () => {
+  const piece = (name: string, category: string, size: string): CatalogItem => ({
+    id: name, sku: "X1", name, category, description: "", color: null, material: null, styleTags: [], aliases: [], pricePkr: 1, createdAt: "", imagePaths: [], aiText: "",
+    variants: [{ size, normalizedSize: normalizeSize(size), stockQty: 2 }],
+  });
+  const sizesIn = (chart: ReturnType<typeof chartOf>) => chart && `${chart.columns}: ${chart.rows.map(({ size }) => size)}`;
+
+  it("has every size of the guide, for uppers and for trousers in letters", () => {
+    expect(sizesIn(chartOf(piece("BDG Hoodie", "hoodie", "L"), GUIDE))).toBe("Chest,Waist,Sleeve: S,M,L,XL,XXL");
+    expect(sizesIn(chartOf(piece("Adidas Trouser", "trouser", "L"), GUIDE))).toBe("Waist: S,M,L,XL,XXL");
+  });
+
+  // The shop's own guide: shirts go by the chest alone, trousers have a chart of their own.
+  const TWO = `Shirts and hoodies\nS: chest 35-37 in (89-94 cm)\nM: chest 38-40 in (96.5-101.5 cm)\n\nTrousers and shorts\nS: waist 28-31 in\nM: waist 32-34 in`;
+  const hoodie = piece("BDG Hoodie", "hoodie", "M");
+  const trouser = piece("Adidas Trouser", "trouser", "M");
+
+  it("has one measurement when the guide does: the chest of a shirt, the waist of a trouser", () => {
+    expect(sizesIn(chartOf(hoodie, TWO))).toBe("Chest: S,M");
+    expect(sizesIn(chartOf(trouser, TWO))).toBe("Waist: S,M");
+    expect(sizePicker(hoodie, TWO)).toMatchObject({ measure: "chest", columns: ["Chest"], choices: [{ label: "M", measures: [{ name: "Chest", inches: "38-40" }] }] });
+    expect(choiceFor(sizePicker(trouser, TWO)!, "33")?.label).toBe("M");
+  });
+
+  it("is all a piece's page shows of the guide, with its heading and the shop's other words", () => {
+    const shown = (items: CatalogItem[], guide: string) => guideFor(items, guide).map((block) => ("rows" in block ? `[${block.columns}]` : block.text));
+    expect(shown([hoodie], TWO)).toEqual(["Shirts and hoodies", "[Chest]"]);
+    expect(shown([trouser], TWO)).toEqual(["Trousers and shorts", "[Waist]"]);
+    expect(shown([hoodie, trouser], TWO)).toEqual(["Shirts and hoodies", "[Chest]", "Trousers and shorts", "[Waist]"]);
+    expect(shown([hoodie], TWO.replace("\n\nTrousers", "\nMeasure over a t-shirt.\n\nTrousers"))).toEqual(["Shirts and hoodies", "[Chest]", "Measure over a t-shirt."]);
+    // Jeans by number and a cap have no chart in it.
+    expect(shown([piece("Levi's 511 Jeans", "jeans", "32"), piece("NY Cap", "cap", "Free size")], TWO)).toEqual([]);
+    expect(shown([hoodie], "All our kurtas are true to size.")).toEqual(["All our kurtas are true to size."]);
+    expect(shown([hoodie], "")).toEqual([]);
+  });
+
+  it("gives the size for a chest, and whether the piece comes in it", () => {
+    expect(chestSizes(sizePicker(hoodie, TWO)!, TWO)).toEqual([{ size: "S", min: 35, max: 37, value: null }, { size: "M", min: 38, max: 40, value: "M" }]);
+    for (const item of [trouser, piece("Kids Hoodie", "hoodie", "8Y")]) expect(chestSizes(sizePicker(item, TWO)!, TWO), item.name).toEqual([]);
+    expect(chestSizes(sizePicker(hoodie, "")!, "")).toEqual([]);
+  });
+
+  it("is none for jeans by number, a child's piece, a cap, or a shop without a guide", () => {
+    for (const [item, guide] of [[piece("Levi's 511 Jeans", "jeans", "32"), GUIDE], [piece("Kids Hoodie", "hoodie", "8Y"), GUIDE], [piece("NY Cap", "cap", "Free size"), GUIDE], [piece("BDG Hoodie", "hoodie", "L"), "All true to size."]] as const) {
+      expect(chartOf(item, guide), item.name).toBeNull();
+    }
   });
 });
 
@@ -158,6 +233,14 @@ describe("guideBlocks", () => {
   it("starts a new table where the measurements change", () => {
     const blocks = guideBlocks("Tops\nS: chest 35-37 in\nM: chest 38-40 in\n\nTrousers\r\n30: waist 30 inches, length 40 in\n32: waist 32 inches, length 41 in");
     expect(blocks.map((block) => ("rows" in block ? `${block.columns}: ${block.rows.map((row) => row.size)}` : block.text))).toEqual(["Tops", "Chest: S,M", "Trousers", "Waist,Length: 30,32"]);
+  });
+
+  it("takes a size's plain numbers for inches", () => {
+    expect(guideBlocks("32: waist 32, hip 40\nM – chest 40\nL: chest: 41–43, waist 104")).toEqual([
+      { columns: ["Waist", "Hip"], rows: [{ size: "32", cells: [{ inches: "32", cm: null }, { inches: "40", cm: null }] }] },
+      { text: "M – chest 40\nL: chest: 41–43, waist 104" },
+    ]);
+    expect(guideBlocks("Delivery: days 3")).toEqual([{ text: "Delivery: days 3" }]);
   });
 
   it("shows anything else as it was written", () => {

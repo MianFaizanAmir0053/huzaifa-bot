@@ -36,7 +36,7 @@ function Stock({ product }: { product: AdminProductSummary }) {
       {product.sizeCount ? (
         <span className="text-xs text-muted-foreground">
           {product.sizesInStock}/{product.sizeCount} sizes
-          {product.totalStock > 0 && product.lowStock ? <span className="text-primary">, some low</span> : null}
+          {product.totalStock > 0 && product.lowStock ? <>, <span className="text-signal light:px-1">some low</span></> : null}
         </span>
       ) : null}
     </>
@@ -92,7 +92,7 @@ export function ProductTable({ products }: { products: AdminProductSummary[] }) 
                       <Checkbox checked={isChosen} onCheckedChange={() => toggle(product.id)} aria-label={`Select ${product.name} (${product.sku})`} />
                     </TableCell>
                     <TableCell className="px-0 py-2">
-                      <Link href={href} prefetch={false} tabIndex={-1} aria-hidden="true" className="block h-15 w-12 overflow-hidden bg-card [--cloth:#1f1f1f] [--seam-width:1px] [--seam:#9c9c9c] [&>svg]:size-full">
+                      <Link href={href} prefetch={false} tabIndex={-1} aria-hidden="true" className="block h-15 w-12 overflow-hidden bg-card [--seam-width:1px] [&>svg]:size-full">
                         {product.thumbnailUrl ? (
                           // eslint-disable-next-line @next/next/no-img-element -- public Supabase URL, no optimizer needed for thumbnails
                           <img src={product.thumbnailUrl} alt="" width={48} height={60} loading="lazy" className="size-full object-cover" />

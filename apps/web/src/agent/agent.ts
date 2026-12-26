@@ -2,7 +2,7 @@ import type { Language } from "@huzaifa/contracts";
 import { z } from "zod";
 import { GeminiError, generateGeminiJson, type GeminiAttempt, type GeminiPart, type GeminiTurn } from "../ai/gemini";
 import { isUnknownSize } from "../catalog/admin/validation";
-import { browseCatalog, searchCatalog, type CatalogItem, type SearchOptions } from "../catalog/search";
+import { browseCatalog, isInStock, searchCatalog, type CatalogItem, type SearchOptions } from "../catalog/search";
 import { productLabel, type StyleIndex } from "../catalog/styles";
 import { namedAt, nameWords, productsIn } from "../catalog/words";
 import { amountsIn, composeReply, publishedLinks, refFor, withoutOrderLinks, type ComposeInput, type ComposeResult, type ProductRefs } from "./compose";
@@ -10,7 +10,9 @@ import { clearLanguage } from "./fallback";
 import { asksSize } from "./fit";
 import { asksForPhoto, promisesPhoto, saysOn, withholdsPrice } from "./follow-ups";
 import { claimsOrderPlaced } from "./order-claims";
-import { agentResponseSchema, buildSystemInstruction, describeFilters, LANGUAGE_NAMES, productLine } from "./prompt";
+import { ABOUT_PICTURE, differentPieces, namedInPicture, pictureReason, saysHasNot, unsureReply, withoutSizeQuestion, type SeenPicture } from "./pictures";
+import { asksWhich, WHICH } from "./places";
+import { agentResponseSchema, buildSystemInstruction, describeFilters, LANGUAGE_NAMES, pictureResponseSchema, productLine, videoResponseSchema } from "./prompt";
 import type { ShopSettings } from "../shop/settings";
 
 export type InboundImage = { base64: string; mimeType: string };
@@ -33,6 +35,7 @@ const AgentOutputSchema = z.object({
   show_products: z.array(z.string()).catch([]),
   handoff: z.object({ requested: z.boolean().catch(false), reason: z.string().catch("") }).catch({ requested: false, reason: "" }),
   customer: z.object({ name: z.string().catch(""), city: z.string().catch("") }).catch({ name: "", city: "" }),
+  picture: z.object({ shows: z.string().catch(""), pieces: z.array(z.string()).catch([]), text: z.string().catch("") }).catch({ shows: "", pieces: [], text: "" }),
 });
 
 export type AgentInput = {
@@ -83,11 +86,18 @@ export type AgentInput = {
   knownSize?: { ref: string; name: string; size: string };
   // The language they write in, when that's certain: a reply in another one is rewritten once.
   replyIn?: Language;
-  // The handoff's reason names several pieces, though nothing the customer wrote says they want more than one.
-  needsChoiceFirst?: (reason: string) => boolean;
+  // The handoff's reason names several pieces, though nothing the customer wrote says they want more than one; or, in
+  // words, one name that several pieces have.
+  needsChoiceFirst?: (reason: string) => boolean | string;
   // What they ask that nothing in the data answers ("the fabric or quality"): only the team may answer it, a reply that
   // does so itself isn't sent. `promise`: what the reply says instead, when it isn't that the team will tell them.
   askTeam?: { about: string; promise?: string; answered: (said: string) => boolean };
+  // They sent a picture and named no piece. Unless one of `referencePhotos` or the words in it tell which piece it is, the
+  // team is asked (`asked`: it was already), and the reply says so. `wordless`: they wrote nothing with it; `buys`: that
+  // they want to order it. `picked`: no picture this time, but the piece they picked from their video.
+  picture?: { asked: boolean; wordless: boolean; buys: boolean; picked?: string; teamLine: (language: Language) => string };
+  // `image` shows moments of a video they sent.
+  fromVideo?: boolean;
   // The pieces whose price they ask: the price comes with the piece, which goes along even when the model forgets it.
   priceOf?: readonly string[];
   // The pieces they want a picture of, when it's on their card: it goes along too, and the team has none to send.
@@ -114,6 +124,11 @@ export type AgentResult = {
   model: string;
   calls: number;
   toolCalls: string[];
+  // What it saw in the customer's picture.
+  picture?: SeenPicture;
+  // The pieces in their video, when they didn't say which one they want: still to be asked (whichInVideo). `compose` then
+  // has the card of the one that was recognised, or nothing.
+  videoPieces?: string[];
   // Rule breaks still present after the rewrite (then stripped by the sanitizer).
   issues: string[];
   inputTokens: number;
@@ -121,10 +136,10 @@ export type AgentResult = {
 };
 
 const MAX_TOOL_ROUNDS = 2;
-const ASKS_WHICH = /\b(?:kau?n\w*|kon\w*|which|kis)\b|کون|کس/iu;
 // "Wants to order: BDG Hoodie, size L".
 // "L size team se confirm karna hoga" is about the size, not that the team was told.
 const SIZE_TO_CHECK = /\bteam\s+se\s+(?:confirm|check)\s+kar(?:na|ni|wana)\b/giu;
+const WANTS_TO_BUY = /\bwants?\s+to\s+(?:order|buy|purchase|confirm)\b/i;
 const ORDER_WITH_SIZE = /\bwants?\s+to\s+(?:order|buy|purchase|confirm)\b[\s\S]*\bsize\b/i;
 const MAX_CALLS = 4;
 
@@ -199,6 +214,14 @@ export const policyAmountsOf = (shop: ShopSettings) =>
   amountsIn([shop.delivery, shop.payment, shop.returns, shop.otherFaq, String(shop.deliveryFeePkr ?? ""), String(shop.freeDeliveryFromPkr ?? "")].join(" "));
 export const shopLinks = (shop: ShopSettings) => publishedLinks([shop.about, shop.address, shop.delivery, shop.payment, shop.returns, shop.otherFaq].join(" "));
 
+// The tags of a reply, written into a reason: "{{product:P1}}, size {{size:P1:L}}", or a name inside one.
+const withoutTags = (reason: string) =>
+  reason.replace(/\{\{\s*\w+\s*:\s*([^{}]*?)\s*\}\}/g, (_tag, inside: string) => {
+    const [piece = "", size] = inside.split(/\s*:\s*/);
+    if (!size) return piece;
+    return reason.split(piece).length > 2 ? `size ${size}` : `${piece}, size ${size}`;
+  });
+
 // The team reads names, not the labels of the data: "BDG Hoodie (P2), size L" and "P2, size L" are both "BDG Hoodie, size L".
 function withoutRefs(reason: string, refs: ProductRefs): string {
   const said = nameWords(reason);
@@ -231,7 +254,7 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
   if (input.image) {
     const references = input.referencePhotos ?? [];
     // Labelled, so the customer's photo can't be mistaken for one of the shop's.
-    if (references.length) firstParts.push({ text: "Customer's photo:" });
+    if (references.length) firstParts.push({ text: input.fromVideo ? "Moments of the customer's video:" : "Customer's photo:" });
     firstParts.push(photo(input.image));
     for (const reference of references) firstParts.push({ text: `Shop photo of [${reference.ref}]:` }, photo(reference.image));
   }
@@ -243,6 +266,8 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
   let sizeFirst = false;
   // The order that named several pieces: still handed over when the rewrite neither does nor asks which one.
   let unclear: AgentResult["handoff"] | undefined;
+  let picture: SeenPicture | undefined;
+  let videoPieces: string[] | undefined;
   let usedModel = model;
   let inputTokens = 0;
   let outputTokens = 0;
@@ -258,7 +283,7 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
       fallbackModels,
       systemInstruction,
       contents,
-      responseJsonSchema: agentResponseSchema,
+      responseJsonSchema: !input.picture || input.picture.picked ? agentResponseSchema : input.fromVideo ? videoResponseSchema : pictureResponseSchema,
       // Room for long Urdu replies: a cut-off JSON reply is a wasted call.
       maxOutputTokens: 1_400,
       temperature: 0.5,
@@ -277,6 +302,10 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
     inputTokens += result.inputTokens ?? 0;
     outputTokens += result.outputTokens ?? 0;
     const output = AgentOutputSchema.parse(result.json);
+    // Said once, before a search: the reply after it may leave it empty.
+    const pieces = differentPieces(output.picture.pieces);
+    const shows = output.picture.shows.trim() || pieces.join("; ");
+    if (shows || output.picture.text.trim()) picture = { shows, text: output.picture.text, pieces };
     contents.push({ role: "model", parts: [{ text: JSON.stringify(result.json) }] });
 
     const toolCalls = output.tool_calls.map((call) => ToolCallSchema.safeParse(call)).filter((parsed) => parsed.success).map((parsed) => parsed.data);
@@ -306,14 +335,39 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
     // The language it really wrote in, which the cards follow: its own label is wrong now and then.
     const wroteIn = clearLanguage(output.messages.join(" ").replace(/\{\{[^}]*\}\}|\bhttps?:\/\/\S+/g, " "));
     const language = wroteIn ?? input.replyIn ?? output.language;
+    const { requested, reason: calledFor } = output.handoff;
+    const buysIt = requested && WANTS_TO_BUY.test(calledFor);
+    let closest: string[] = [];
+    // A complaint or another request for the team stays what it is.
+    const seen = input.picture?.picked ? { shows: input.picture.picked, text: "", pieces: [] } : picture;
+    if (input.picture && seen?.shows.trim() && (!requested || buysIt || ABOUT_PICTURE.test(calledFor))) {
+      const { text } = seen;
+      const isTheirs = (ref: string) => {
+        const piece = input.refs.byRef.get(ref.trim().toUpperCase());
+        return Boolean(piece && (input.referencePhotos?.some((photo) => refFor(input.refs, piece) === photo.ref) || namedInPicture(text, piece, input.catalog)));
+      };
+      const recognised = output.show_products.some(isTheirs) && !ABOUT_PICTURE.test(calledFor) && !saysHasNot(output.messages);
+      videoPieces = input.picture.wordless && seen.pieces.length > 1 && !(recognised && asksWhich(output.messages.join(" "))) ? seen.pieces : undefined;
+      if (videoPieces) {
+        output.messages = recognised ? withoutSizeQuestion(output.messages) : [];
+        if (!recognised) output.show_products = [];
+      } else if (!recognised) {
+        // Their cards go along with the words that point at them, also when one of them was just sent.
+        closest = output.show_products.flatMap((ref) => input.refs.byRef.get(ref.trim().toUpperCase()) ?? []).filter(isInStock).map(({ id }) => id);
+        output.messages = unsureReply(output.messages, { cards: output.show_products.length > 0, language, teamLine: input.picture.teamLine(language) });
+      }
+      if (!recognised) {
+        output.handoff = input.picture.asked ? { requested: false, reason: "" } : { requested: true, reason: pictureReason(seen, buysIt || input.picture.buys, input.fromVideo || Boolean(input.picture.picked)) };
+      }
+    }
     // An order with its size goes to the team now: sending the customer to the website too would have them order twice.
-    output.handoff.reason = withoutRefs(output.handoff.reason, input.refs);
+    output.handoff.reason = withoutRefs(withoutTags(output.handoff.reason), input.refs).replace(/\bsize\b[\s,]+size\b/gi, "size");
     const handsOver = output.handoff.requested && ORDER_WITH_SIZE.test(output.handoff.reason);
     const words = handsOver ? withoutOrderLinks(output.messages) : output.messages;
     const saysTeam = !handsOver || /\bteam\b|ٹیم/iu.test(words.join(" ").replace(SIZE_TO_CHECK, " "));
     const messages = saysTeam || !input.orderHandoff ? words : [...words.filter((message) => message.length > 25), input.orderHandoff(language)];
-    const shows = output.show_products.map((ref) => ref.trim().toUpperCase());
-    const forgotten = [input.priceOf, input.photoOf].flatMap((refs) => (refs?.some((ref) => shows.includes(ref)) ? [] : (refs ?? [])));
+    const cards = output.show_products.map((ref) => ref.trim().toUpperCase());
+    const forgotten = [input.priceOf, input.photoOf].flatMap((refs) => (refs?.some((ref) => cards.includes(ref)) ? [] : (refs ?? [])));
     const draft = { language, messages, showProducts: [...output.show_products, ...forgotten] };
     // Only the team takes orders: a reply saying one went through would be false.
     const orderProblems = claimsOrderPlaced(output.messages)
@@ -324,9 +378,9 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
     const sizeProblem = tooEarly || (sizeFirst && !asksSize(output.messages));
     sizeFirst ||= tooEarly;
     const lacks = output.handoff.requested ? input.lacksSize?.(output.handoff.reason) : undefined;
-    const whichProblem = !unclear && output.handoff.requested && Boolean(input.needsChoiceFirst?.(output.handoff.reason));
+    const whichProblem = !unclear && output.handoff.requested && (input.needsChoiceFirst?.(output.handoff.reason) || undefined);
     if (whichProblem) unclear = output.handoff;
-    const handoff = unclear && !output.handoff.requested && !ASKS_WHICH.test(output.messages.join(" ")) ? unclear : output.handoff;
+    const handoff = unclear && !output.handoff.requested && !WHICH.test(output.messages.join(" ")) ? unclear : output.handoff;
     const composeInput = {
       draft,
       chatId: input.chatId,
@@ -343,7 +397,7 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
       allowedLinks,
       styles: input.styles,
       resend: input.resend,
-      requested: input.requested,
+      requested: closest.length ? new Set([...(input.requested ?? []), ...closest]) : input.requested,
       askedFor: input.askedFor,
     };
     const composed = composeReply(composeInput);
@@ -356,10 +410,14 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
       model: usedModel,
       calls,
       toolCalls: toolLog,
+      picture,
+      videoPieces,
       issues,
       inputTokens,
       outputTokens,
     });
+    // Nothing of its reply is left before the question which piece of the video they want: that is asked by code.
+    if (videoPieces && !composed.actions.length) return finish(composed, []);
     const issues = [...composed.issues, ...orderProblems.map((problem) => `order: ${problem}`)];
     if (sizeProblem) {
       issues.push("size: you don't know their size for this upper yet, so don't hand the order over (handoff.requested = false) or say the team will confirm it; ask which size they wear, or their chest in inches if they aren't sure (a child's age for kids' pieces)");
@@ -376,7 +434,8 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
       issues.push(`size: ${lacks.ref} has no size ${lacks.size} in stock, so don't hand the order over (handoff.requested = false) or say the team will confirm it; say so and which sizes it has, with {{size:${lacks.ref}:${lacks.size}}} and {{sizes:${lacks.ref}}}, and ask which of those they want`);
     }
     if (whichProblem) {
-      issues.push("order: several pieces were shown or named and the customer hasn't said which one they want: don't hand it over yet (handoff.requested = false); ask which one they want, naming them");
+      const problem = typeof whichProblem === "string" ? whichProblem : "several pieces were shown or named and the customer hasn't said which one they want: ask which one they want, naming them";
+      issues.push(`order: ${problem}. Don't hand it over yet (handoff.requested = false)`);
     }
     // Product names aside: "Zara Cotton Pants" says nothing on the fabric.
     const said = [...input.refs.byRef.values()].reduce((text, { name }) => text.replaceAll(name.trim(), " "), output.messages.join("\n"));
@@ -385,7 +444,7 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
     if (guessed) {
       issues.push(`team: they ask about ${askTeam!.about}, which nothing in the data says: don't describe, guess or deny it; only say ${askTeam!.promise ?? "the team will check and tell them in this chat"}, with handoff.requested = true and reason "Asks about ${askTeam!.about}: <item>"`);
     }
-    const withPhoto = input.photoOf ?? (!askTeam && asksForPhoto(input.customerText ?? "") ? shows.filter((ref) => input.refs.byRef.get(ref)?.imagePaths.length) : []);
+    const withPhoto = input.photoOf ?? (!askTeam && asksForPhoto(input.customerText ?? "") ? cards.filter((ref) => input.refs.byRef.get(ref)?.imagePaths.length) : []);
     const photoToTeam = withPhoto.length > 0 && ((output.handoff.requested && asksForPhoto(output.handoff.reason)) || promisesPhoto(said));
     if (photoToTeam) {
       issues.push(`photo: the card of ${withPhoto.join(", ")} has the picture they ask for: put it in show_products, say "here it is" in their language, and don't say that the team will send one (handoff.requested = false)`);

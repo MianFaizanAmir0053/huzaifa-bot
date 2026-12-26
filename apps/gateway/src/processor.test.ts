@@ -321,6 +321,46 @@ describe("MessageProcessor reliability", () => {
       },
     ]);
   });
+
+  it("keeps a reply while WhatsApp reconnects, and sends it once it's back", async () => {
+    const { brain, reports } = scriptedBrain([
+      { actionId: actionIds[0], recipientChatId: customer, type: "text", text: "Got your order request" },
+      { actionId: actionIds[1], recipientChatId: "923249469424@c.us", type: "text", text: "New order request" },
+    ]);
+    const transport = new TestTransport();
+    let waited = 0;
+    const calls: string[] = [];
+    transport.sendText = async (_chatId, text) => {
+      calls.push(text);
+      if (waited < 150_000) throw new NotSentError("WhatsApp can't send yet (still connecting)", true);
+      return `sent-${calls.length}`;
+    };
+    const sleep = async (ms: number) => { waited += ms; };
+    await new MessageProcessor(transport, brain, { sleep, mergeWindowMs: 0 }).enqueue(textMessage());
+    expect(calls.filter((text) => text === "New order request")).toHaveLength(1);
+    expect(reports).toEqual([
+      {
+        acknowledgements: [
+          { actionId: actionIds[0], status: "sent", providerMessageId: `sent-${calls.length - 1}` },
+          { actionId: actionIds[1], status: "sent", providerMessageId: `sent-${calls.length}` },
+        ],
+      },
+    ]);
+  });
+
+  it("gives up on a reply when WhatsApp stays away for minutes", async () => {
+    const { brain, reports } = scriptedBrain([{ actionId: actionIds[0], recipientChatId: customer, type: "text", text: "one" }]);
+    const transport = new TestTransport();
+    transport.sendText = async () => {
+      throw new NotSentError("WhatsApp not ready (error)", true);
+    };
+    let waited = 0;
+    const sleep = async (ms: number) => { waited += ms; };
+    await new MessageProcessor(transport, brain, { sleep, mergeWindowMs: 0 }).enqueue(textMessage());
+    expect(waited).toBeGreaterThan(3 * 60_000);
+    expect(waited).toBeLessThan(6 * 60_000);
+    expect(reports).toEqual([{ acknowledgements: [{ actionId: actionIds[0], status: "failed", errorCode: "send_failed" }] }]);
+  });
 });
 
 describe("LID chats", () => {
@@ -358,10 +398,14 @@ const actionIds = [
 // Plain response double: no body stream internals, so it also works under fake timers.
 const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body }) as unknown as Response;
 
-// Brain double that answers every turn with `actions` and records turns and delivery reports.
-function scriptedBrain(actions: unknown[]) {
+const failed = (status: number) => ({ ok: false, status }) as unknown as Response;
+
+// Brain double that answers every turn with `actions` and records turns and delivery reports. It hears a voice note's
+// bytes as its words; nobody can make out "mmm", and "crash" makes it fail.
+function scriptedBrain(actions: unknown[], { uploadsFail = false } = {}) {
   const turns: Array<Record<string, unknown>> = [];
   const reports: unknown[] = [];
+  const heard: string[] = [];
   const brain = new BrainClient({
     baseUrl: "https://brain.example.com",
     hmacSecret: secret,
@@ -369,6 +413,7 @@ function scriptedBrain(actions: unknown[]) {
     fetchImplementation: async (input, init) => {
       const url = input.toString();
       if (url.endsWith("/api/gateway/media-upload")) {
+        if (uploadsFail) return failed(500);
         return json({
           bucket: "inbound-media",
           objectPath: "messages/chat/photo.png",
@@ -378,6 +423,11 @@ function scriptedBrain(actions: unknown[]) {
       }
       if (url.startsWith("https://project.supabase.co/")) return json({});
       const body = JSON.parse(String(init?.body));
+      if (url.endsWith("/api/gateway/voice")) {
+        const words = Buffer.from(body.dataBase64, "base64").toString();
+        heard.push(words);
+        return words === "crash" ? failed(503) : json({ said: words === "mmm" ? null : words });
+      }
       if (url.endsWith("/api/gateway/deliveries")) {
         reports.push(body);
         return json({ updated: body.acknowledgements.length });
@@ -386,8 +436,88 @@ function scriptedBrain(actions: unknown[]) {
       return json({ eventId: body.eventId, duplicate: false, actions });
     },
   });
-  return { brain, turns, reports };
+  return { brain, turns, reports, heard };
 }
+
+describe("voice notes, videos and what can't be opened", () => {
+  const voice = (words: string) => ({ text: undefined, voice: { mimeType: "audio/ogg; codecs=opus", dataBase64: Buffer.from(words).toString("base64") } });
+  const picture = { mimeType: "image/jpeg", dataBase64: Buffer.from([1, 2, 3]).toString("base64") };
+
+  it("answers what was said like what was typed, all in the order it came", async () => {
+    const { brain, turns } = scriptedBrain([]);
+    const processor = new MessageProcessor(new TestTransport(), brain, { sleep: noSleep, mergeWindowMs: 20 });
+    await Promise.all([
+      processor.enqueue(textMessage({ id: "m1", text: "salam" })),
+      processor.enqueue(textMessage({ id: "m2", ...voice("hoodie hai?") })),
+      processor.enqueue(textMessage({ id: "m3", text: "L size" })),
+      processor.enqueue(textMessage({ id: "m4", ...voice("black wali") })),
+    ]);
+    expect(turns).toEqual([expect.objectContaining({ eventId: "m4", type: "text", text: "salam\nhoodie hai?\nL size\nblack wali", spoken: true })]);
+    expect(turns[0]).not.toHaveProperty("unopened");
+  });
+
+  it("writes a voice note down from the moment it comes in, while the customer may still be adding to it", async () => {
+    const { brain, turns, heard } = scriptedBrain([]);
+    const processor = new MessageProcessor(new TestTransport(), brain, { sleep: noSleep, mergeWindowMs: 60_000, maxMergeWaitMs: 60_000 });
+    void processor.enqueue(textMessage({ id: "m1", ...voice("hoodie hai?") }));
+    await vi.waitFor(() => expect(heard).toEqual(["hoodie hai?"]));
+    expect(turns).toEqual([]);
+    await processor.enqueue(textMessage({ id: "m2", text: "ye wali", media: picture }));
+    expect(turns).toEqual([expect.objectContaining({ eventId: "m2", type: "image", text: "hoodie hai?\nye wali", spoken: true })]);
+    expect(heard).toHaveLength(1);
+  });
+
+  it("tells the brain about a note nobody could make out, along with the words around it", async () => {
+    const warnings: unknown[] = [];
+    const logger = { warn: (...line: unknown[]) => void warnings.push(line), error() {} };
+    const ask = async (...messages: Parameters<typeof textMessage>[0][]) => {
+      const { brain, turns, heard } = scriptedBrain([]);
+      const transport = new TestTransport();
+      const processor = new MessageProcessor(transport, brain, { sleep: noSleep, mergeWindowMs: 20, logger });
+      await Promise.all(messages.map((message, index) => processor.enqueue(textMessage({ id: `m${index}`, ...message }))));
+      expect(turns).toHaveLength(1);
+      expect(transport.sent).toEqual([]);
+      return { turn: turns[0], heard };
+    };
+    const alone = await ask(voice("mmm"));
+    expect(alone.turn).toMatchObject({ type: "text", unopened: "voice" });
+    for (const missing of ["text", "spoken"]) expect(alone.turn).not.toHaveProperty(missing);
+    expect((await ask(voice("mmm"), { text: "price?" })).turn).toMatchObject({ text: "price?", unopened: "voice" });
+    expect((await ask(voice("hoodie hai?"), voice("mmm"))).turn).toMatchObject({ text: "hoodie hai?", spoken: true, unopened: "voice" });
+    expect(warnings).toEqual([]);
+    // The brain's side fails for it: asked again twice, like any other call. The sound never gets into the log.
+    const failing = await ask(voice("crash"));
+    expect(failing.turn).toMatchObject({ unopened: "voice" });
+    expect(failing.heard).toHaveLength(3);
+    expect(warnings).toEqual([[{ messageId: "m0", error: expect.stringContaining("503") }, "Voice note not written down"]]);
+  });
+
+  it("says that a picture is of a video, and what never opened", async () => {
+    const { brain, turns } = scriptedBrain([]);
+    const processor = new MessageProcessor(new TestTransport(), brain, { sleep: noSleep, mergeWindowMs: 0 });
+    await processor.enqueue(textMessage({ id: "m1", text: "ye hai?", media: picture, fromVideo: true }));
+    await processor.enqueue(textMessage({ id: "m2", text: undefined, media: picture }));
+    await processor.enqueue(textMessage({ id: "m3", text: undefined, unopened: "video" }));
+    await processor.enqueue(textMessage({ id: "m4", text: "ye hai?", unopened: "photo" }));
+    expect(turns.map(({ eventId, type, text, fromVideo, unopened }) => ({ eventId, type, text, fromVideo, unopened }))).toEqual([
+      { eventId: "m1", type: "image", text: "ye hai?", fromVideo: true, unopened: undefined },
+      { eventId: "m2", type: "image", text: undefined, fromVideo: undefined, unopened: undefined },
+      { eventId: "m3", type: "text", text: undefined, fromVideo: undefined, unopened: "video" },
+      { eventId: "m4", type: "text", text: "ye hai?", fromVideo: undefined, unopened: "photo" },
+    ]);
+  });
+
+  it("leaves it to the brain to answer for a picture that couldn't be uploaded", async () => {
+    const { brain, turns } = scriptedBrain([], { uploadsFail: true });
+    const transport = new TestTransport();
+    const processor = new MessageProcessor(transport, brain, { sleep: noSleep, mergeWindowMs: 0 });
+    await processor.enqueue(textMessage({ id: "m1", text: undefined, media: picture }));
+    await processor.enqueue(textMessage({ id: "m2", text: "ye hai?", media: picture, fromVideo: true }));
+    expect(turns).toEqual([expect.objectContaining({ eventId: "m1", type: "text", unopened: "photo" }), expect.objectContaining({ eventId: "m2", type: "text", text: "ye hai?", unopened: "video" })]);
+    for (const turn of turns) expect(turn).not.toHaveProperty("fromVideo");
+    expect(transport.sent).toEqual([]);
+  });
+});
 
 describe("bursts", () => {
   afterEach(() => {

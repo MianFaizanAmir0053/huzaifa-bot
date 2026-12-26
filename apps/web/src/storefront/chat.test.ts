@@ -56,6 +56,19 @@ describe("the order button's message", () => {
     expect(readOrders(productOrderText(jeans, size))).toEqual({ orders: [{ code: "LV-511", size: "32", unsure: false }], rest: "" });
   });
 
+  it("carries the customer's own chest when they entered it", () => {
+    const text = productOrderText(jeans, large, site, 42.5);
+    expect(text).toContain("\n*Size: L* (chest 41-43 in)\n*My chest: 42.5 in*\nCode: LV-511\n");
+    expect(decodeURIComponent(productOrderHref("923001234567", jeans, large, site, 42.5)!.split("?text=")[1]!)).toBe(text);
+    expect(readOrders(text)).toEqual({ orders: [{ code: "LV-511", size: "L", unsure: false, chest: 42.5 }], rest: "" });
+    expect(readOrders(productOrderText(jeans, "unsure", site, 42)).orders).toEqual([{ code: "LV-511", size: null, unsure: true, chest: 42 }]);
+    // Changed by hand in WhatsApp.
+    expect(readOrders(text.replace("*My chest: 42.5 in*", "my chest: 104 cm")).orders[0]?.chest).toBe(41);
+    expect(readOrders(text.replace("42.5 in", "?")).orders).toEqual([{ code: "LV-511", size: "L", unsure: false }]);
+    expect(withoutPageText(`${text}\njaldi bhej dena`)).toBe("jaldi bhej dena");
+    expect(productOrderText(jeans, large, site)).not.toContain("My chest");
+  });
+
   it("is read with the size changed, words around it, or a second order after it", () => {
     const text = productOrderText(jeans, size, site);
     expect(readOrders(`Bhai\n${text.replace("32*", "34*").replace(/\n/g, "\r\n")} 2 pieces chahiye\nLahore`)).toEqual({ orders: [{ code: "LV-511", size: "34", unsure: false }], rest: "Bhai\n2 pieces chahiye\nLahore" });

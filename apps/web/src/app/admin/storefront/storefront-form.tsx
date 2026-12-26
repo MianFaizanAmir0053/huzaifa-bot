@@ -71,8 +71,8 @@ export function StorefrontForm({ settings, action }: { settings: StorefrontSetti
       <Section title="Size guide">
         <Field>
           <FieldLabel htmlFor="sf-size-guide">Shown on every product (empty hides it).</FieldLabel>
-          <Textarea id="sf-size-guide" name="sizeGuide" defaultValue={settings.sizeGuide} rows={6} maxLength={2000} placeholder={"S: chest 35-37 in, waist 28-31 in\nM: chest 38-40 in, waist 32-34 in"} />
-          <FieldDescription>The bot reads it too: with one line per size like the example, it works out shirt and hoodie sizes from the chest in inches.</FieldDescription>
+          <Textarea id="sf-size-guide" name="sizeGuide" defaultValue={settings.sizeGuide} rows={6} maxLength={2000} placeholder={"Shirts and hoodies\nS: chest 35-37 in\nM: chest 38-40 in\n\nJeans\n32: waist 32 in, hip 40 in, length 41 in"} />
+          <FieldDescription>One line per size, like the example. Customers pick their size from the chart that fits the piece, on the website and in the chat, and the bot works out shirt sizes from the chest.</FieldDescription>
         </Field>
       </Section>
 

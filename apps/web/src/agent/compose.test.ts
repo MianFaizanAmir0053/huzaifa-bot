@@ -161,6 +161,8 @@ describe("fact checker (review findings)", () => {
     expect(text(["{{size:P1:S}} size available hai."])).toBe("*Ruby Kurta* mein S size available hai.");
     expect(text(["{{size:P1:S}} bhi mil jayega."])).toBe("*Ruby Kurta* mein S size available hai.");
     expect(text(["Yes, {{size:P1:S}} is available."], "en")).toBe("Yes, *Ruby Kurta*: size S is in stock.");
+    // A fact that opens the sentence starts it with a capital letter.
+    expect(text(["{{product:P1}} it is! {{size:P1:S}}. Shall I tell the team?"], "en")).toBe("*Ruby Kurta* it is! Size S is in stock. Shall I tell the team?");
     // Words that start the next clause stay.
     expect(text(["{{size:P1:S}}, lein?"])).toBe("*Ruby Kurta* mein S size available hai, lein?");
     // Facts on separate lines stay on separate lines.
@@ -378,6 +380,7 @@ describe("detectLanguage", () => {
   it("tells Urdu script, Roman Urdu and English apart", () => {
     expect(detectLanguage("سرخ قمیض ہے؟")).toBe("ur");
     expect(detectLanguage("Yr apke paas red shirt available ha?")).toBe("roman_ur");
+    for (const text of ["bdg hoodie L order karna hai", "zara hoodie krna hai order size m", "nike shoes lene hain mujhe", "please krdo order nike hoodie size L"]) expect(detectLanguage(text), text).toBe("roman_ur");
     expect(detectLanguage("Do you have red shirts?")).toBe("en");
     expect(detectLanguage("👍", "roman_ur")).toBe("roman_ur");
     // English product words in Roman Urdu requests ("website", "link", "then").

@@ -734,7 +734,7 @@ describe("photo search", () => {
     expect(response.actions.map((action) => action.type)).toEqual(["text", "image", "text"]);
     expect(texts(response.actions)[1]).toBe("Ye bhi pasand aa sakte hain:\n• Emerald Lawn Kurta (green) – Rs 4,500");
     expect(repository.runs[0]?.diagnostics).toMatchObject({ photo: { hits: ["Ruby Kurta (red) 0.72"], compared: 1 } });
-    expect(repository.runs[0]?.promptVersion).toBe("agent-v17");
+    expect(repository.runs[0]?.promptVersion).toBe("agent-v21");
   });
 
   it("leaves the photo to the model alone when nothing looks like it", async () => {
@@ -784,6 +784,87 @@ describe("photo search", () => {
     repository.photo = [{ id: redKurta.id, similarity: 0.74, imagePath: kurtaPhoto }];
     const response = await processInboundMessage(photoMessage(), photoDeps(repository, vi.fn<typeof fetch>(async () => embedding())));
     expect(texts(response.actions)[0]).toMatch(/^Photo ka shukriya!/);
+  });
+
+  // A screenshot from one of the shop's videos, sent without a word.
+  it("shows the closest pieces and asks the team, for a picture that nothing recognises", async () => {
+    const repository = new FakeRepository([blueShirt, { ...redKurta, sku: "RK-01" }, greenKurta]);
+    const bodies: string[] = [];
+    const agentFetch = vi.fn<typeof fetch>(async (_url, init) => {
+      bodies.push(String(init?.body));
+      // The model says too much, and doesn't call the team.
+      return gemini({ language: "en", picture: { shows: "green kurta", text: written }, messages: ["Yes, we have this green kurta 👇", "What size do you need?"], show_products: ["P1"] });
+    });
+    let written = "New stock";
+    const response = await processInboundMessage(photoMessage(""), photoDeps(repository, vi.fn<typeof fetch>(async () => embedding()), { agent: agentDeps(agentFetch) }));
+    const context = JSON.parse(bodies[0]!).contents[0].parts[0].text as string;
+    expect(JSON.parse(bodies[0]!).generationConfig.responseJsonSchema.required[0]).toBe("picture");
+    expect(context).toContain("They sent a picture and wrote nothing with it");
+    expect(context).toContain("No shop photo shows it, so you can't tell which of the shop's pieces it is");
+    expect(texts(toCustomer(response.actions))[0]).toMatch(/^These are the closest I have 👇/);
+    expect(texts(toCustomer(response.actions)).at(-1)).toBe("What size do you need? I've asked our team which piece it is. They'll tell you here in this chat shortly, with its price and sizes.");
+    expect(alertText(response.actions)).toContain('Reason: Sent a picture, which piece is it? green kurta (written in it: "New stock")');
+    expect(alertText(response.actions)).toContain("Their picture: in the chat on the bot's phone, or in the admin under Conversations.");
+    expect(repository.handoffs).toHaveLength(1);
+
+    // Its name in the picture tells which piece it is.
+    written = "Oxford Shirt, Ruby Kurta, Emerald Lawn Kurta";
+    const readable = await processInboundMessage(photoMessage(""), photoDeps(new FakeRepository(), vi.fn<typeof fetch>(async () => embedding()), { agent: agentDeps(agentFetch) }));
+    expect(texts(readable.actions)[0]).toMatch(/^Yes, we have this green kurta 👇/);
+    expect(alertText(readable.actions)).toBe("");
+
+    // With a shop photo to compare, it may recognise the piece; with its code under the picture, there's nothing to tell.
+    repository.photo = [{ id: redKurta.id, similarity: 0.72, imagePath: kurtaPhoto }];
+    for (const [caption, expected] of [["", /Only when the shop photo of P1 shows the very same piece/], ["RK-01 hai?", null]] as const) {
+      bodies.length = 0;
+      await processInboundMessage(photoMessage(caption), photoDeps(repository, vi.fn<typeof fetch>(async () => embedding()), { agent: agentDeps(agentFetch) }));
+      if (expected) expect(bodies[0]).toMatch(expected);
+      else expect(bodies[0]).not.toContain("They sent a picture");
+    }
+  });
+
+  it("hears an order out while the team still looks at a picture, and calls it again only for that", async () => {
+    const repository = new FakeRepository();
+    repository.history = kurtaShown;
+    repository.state = "handoff_requested";
+    const now = new Date().toISOString();
+    repository.openHandoffInfo = { requestedAt: now, notificationError: null, reason: "Sent a picture, which piece is it? A red kurta" };
+    const bodies: string[] = [];
+    const answers = (payload: Record<string, unknown>) =>
+      agentDeps(
+        vi.fn<typeof fetch>(async (_url, init) => {
+          bodies.push(String(init?.body));
+          return gemini(payload);
+        }),
+      );
+    // Another picture: the team has the chat open already.
+    const asks = { requested: true, reason: "Sent a picture, which piece is it? A blue shirt" };
+    const second = await processInboundMessage(photoMessage(""), photoDeps(repository, vi.fn<typeof fetch>(async () => embedding()), { agent: answers({ picture: { shows: "blue shirt", text: "" }, messages: ["Achi shirt hai!"], handoff: asks }) }));
+    expect(texts(second.actions)).toEqual(["Achi shirt hai! Hamari team ye picture bhi dekh legi aur isi chat mein bata degi."]);
+    expect(texts((await processInboundMessage(photoMessage(""), photoDeps(repository, vi.fn<typeof fetch>(async () => embedding())))).actions)).toEqual(["Thanks for the photo! Our team will look at this picture too and tell you here in this chat."]);
+    expect(bodies[0]).toContain("The team was already asked for this customer (\\\"Sent a picture, which piece is it? A red kurta\\\")");
+    expect(alertText(second.actions)).toBe("");
+    // The order is news to it.
+    const order = { messages: ["Ji! Team isi chat mein order confirm karegi."], handoff: { requested: true, reason: "Wants to order: Ruby Kurta, size S" } };
+    const wants = message("ye wala S mein order karna hai");
+    expect(alertText((await processInboundMessage(wants, deps(repository, { agent: answers(order) }))).actions)).toContain("Reason: Wants to order: Ruby Kurta, size S");
+    expect(alertText((await processInboundMessage(wants, deps(repository))).actions)).toContain("Reason: Wants to order");
+    // Once it has that order, it isn't called again.
+    repository.openHandoffInfo = { requestedAt: now, notificationError: null, reason: "Wants to order: Ruby Kurta, size S" };
+    expect(alertText((await processInboundMessage(wants, deps(repository, { agent: answers(order) }))).actions)).toBe("");
+  });
+
+  it("without the AI, asks the team which piece the picture shows", async () => {
+    const repository = new FakeRepository();
+    const embed = vi.fn<typeof fetch>(async () => embedding());
+    const bare = await processInboundMessage(photoMessage(""), photoDeps(repository, embed));
+    expect(texts(toCustomer(bare.actions))).toEqual(["Thanks for the photo! I've asked our team which piece it is. They'll tell you here in this chat shortly, with its price and sizes."]);
+    expect(alertText(bare.actions)).toContain("Reason: Sent a picture, which piece is it? (AI unavailable)");
+    // What the caption names is shown as well.
+    const named = await processInboundMessage(photoMessage("green kurta hai?"), photoDeps(new FakeRepository(), embed));
+    expect(texts(toCustomer(named.actions)).join("\n")).toMatch(/^Is se milte julte ye hain 👇\s+\*Emerald Lawn Kurta \(green\)\*[\s\S]*\nMaine team se pooch liya hai/);
+    // Asked for a person, that is what the team hears.
+    expect(alertText((await processInboundMessage(photoMessage("kisi insaan se baat karni hai"), photoDeps(new FakeRepository(), embed))).actions)).toContain("Reason: Customer asked for a person");
   });
 
   it("doesn't embed photos while the catalog has none to match", async () => {
@@ -934,7 +1015,7 @@ describe("the website's chat button and product codes", () => {
     );
     expect(systemOf(bodies[0]!)).toContain("never swap in a different product");
     expect(systemOf(bodies[0]!)).toContain("write {{catalog}}");
-    expect(repository.runs[0]?.promptVersion).toBe("agent-v17");
+    expect(repository.runs[0]?.promptVersion).toBe("agent-v21");
   });
 
   it("treats an unknown code like any other words", async () => {
@@ -1420,7 +1501,7 @@ describe("photos with a caption", () => {
     const repository = new FakeRepository([abaya, blueShirt, redKurta, greenKurta]);
     repository.photo = hits;
     const response = await processInboundMessage(photoMessage("ye wala kurta hai?"), photoDeps(repository));
-    expect(texts(response.actions)[0]).toBe("Ji, ye dekhein 👇");
+    expect(texts(response.actions)[0]).toBe("Is se milte julte ye hain 👇");
     expect(texts(response.actions).join("\n")).not.toContain("Kya ye wala hai?");
     // Without words the closest photo (the abaya) isn't clearly ahead either: no guess.
     const plain = new FakeRepository([abaya, blueShirt, redKurta, greenKurta]);

@@ -7,6 +7,7 @@ import { extractFilters, hasUnknownSizes, type CatalogItem } from "../catalog/se
 import { traitsOf } from "../catalog/traits";
 import { categoryOf, isStopWord, NO_TIME_AFTER, NO_TIME_BEFORE, tokenize } from "../catalog/vocabulary";
 import { readOrders, withoutAskedItem } from "../storefront/chat";
+import { chestInches, rowForChest } from "../storefront/chest";
 import { readCards, type StoredMessage } from "./memory";
 import { asksForNumber, picksFrom, withoutLinks } from "./places";
 
@@ -39,11 +40,7 @@ export function parseSizeChart(guide: string): SizeChart | null {
   return rows.length >= 2 ? { rows } : null;
 }
 
-// The size for a chest: between two sizes the larger one fits. Undefined when the chart doesn't reach that far.
-export function sizeForChest(chart: SizeChart, chest: number): string | undefined {
-  if (chest < chart.rows[0]!.min - 2) return undefined;
-  return chart.rows.find((row) => chest <= row.max)?.size;
-}
+export const sizeForChest = (chart: SizeChart, chest: number): string | undefined => rowForChest(chart.rows, chest)?.size;
 
 const CHEST_WORD = String.raw`(?:\bchest\b|\bseen[ae]h?\b|\bsina\b|\bch{1,2}a+ti\b|سینہ|سینے|چھاتی|چیسٹ)`;
 const UNIT = String.raw`(?:\s*(cms?\b|centimet\w*|inch(?:es)?\b|in\b|["”″]|سینٹی\s*میٹر|انچ))?`;
@@ -53,19 +50,17 @@ const NUMBER_THEN_CHEST = new RegExp(String.raw`(?<![\d.])(\d{2,3}(?:\.\d+)?)()$
 const ONLY_NUMBER = new RegExp(String.raw`^[^\p{L}\p{N}]*(?:(?:mera|meri|my)\s+)?(?:(?:naa?p|measurement)\s+(?:is\s+)?)?(\d{2,3}(?:\.\d+)?)${RANGE_END}${UNIT}(?:\s*(?:hai|he|h|hy|ہے))?[^\p{L}\p{N}]*$`, "iu");
 const ONLY_LETTER = new RegExp(String.raw`^[^\p{L}\p{N}]*(${LETTER})(?:\s*(?:hai|he|h|hy|wala|size))?[^\p{L}\p{N}]*$`, "iu");
 
-function chestInches(match: RegExpMatchArray | null): number | undefined {
+function chestIn(match: RegExpMatchArray | null): number | undefined {
   if (!match) return undefined;
   // "38-40": the larger one, so it isn't tight.
   const value = Math.max(Number(match[1]), Number(match[2] || 0));
-  const metric = /^(?:c|سینٹی)/i.test(match[3] ?? "") || value > 60;
-  const inches = metric ? Math.round(value / 2.54) : value;
-  return inches >= 20 && inches <= 60 ? inches : undefined;
+  return chestInches(value, /^(?:c|سینٹی)/i.test(match[3] ?? "") || value > 60);
 }
 
 // The chest a customer wrote, in inches ("chest 42", "42 inch seena", "chest 102 cm").
 export function readChest(text: string, afterQuestion = false): number | undefined {
   const plain = asciiDigits(text);
-  return chestInches(plain.match(CHEST_THEN_NUMBER) ?? plain.match(NUMBER_THEN_CHEST) ?? (afterQuestion ? plain.match(ONLY_NUMBER) : null));
+  return chestIn(plain.match(CHEST_THEN_NUMBER) ?? plain.match(NUMBER_THEN_CHEST) ?? (afterQuestion ? plain.match(ONLY_NUMBER) : null));
 }
 
 // The message without its chest measurement: "chest size 42" is no size 42.
@@ -109,17 +104,21 @@ function readLetter(text: string): string | undefined {
   return size && LETTER_SIZE.test(size) ? size : undefined;
 }
 
-// What they said about their size: the website's button wrote an order's text, so only the size picked there counts,
-// not the item's name or the inches the page adds.
+// What they said about their size: the website's button wrote an order's text, so only the size picked and the chest
+// entered there count, not the item's name or the inches the page adds.
 function aboutSize(text: string): string {
   const { orders, rest } = readOrders(text);
-  return orders.length ? [rest, ...orders.map((order) => (order.size ? `size ${order.size}` : ""))].filter(Boolean).join("\n") : withoutAskedItem(text);
+  if (!orders.length) return withoutAskedItem(text);
+  return [rest, ...orders.flatMap(({ size, chest }) => [size && `size ${size}`, chest && `chest ${chest} in`])].filter(Boolean).join("\n");
 }
 
 export type CustomerFit = {
-  // The size to use: the newest one they named, or the chart's for their chest when they gave that later.
+  // The size to use: the newest one they named, or the chart's for their chest when they gave that later, unless we had
+  // asked for it on top of the size.
   size?: string;
   chest?: number;
+  // This message told us, or changed it.
+  chestSaid: boolean;
   // The chart's size for their chest.
   chartSize?: string;
   // The age of the child they buy for, when they said it, and whether this message did.
@@ -134,6 +133,8 @@ export type CustomerFit = {
 };
 
 const ASKS_CHEST = new RegExp(CHEST_WORD, "iu");
+// Our words for the chest on top of the size (size-chart.ts).
+export const ASKS_CHEST_TOO = /\bexact chest\b|اپنا سینہ بھی/;
 const ASKS_AGE = /\b(?:age|umar|umr)\b|\bhow\s+old\b|عمر/iu;
 export const UNSURE = /\b(?:pata|maloom|malum|idea)\s+(?:nahi|nhi|nahin)\b|\b(?:nahi|nhi|nahin)\s+(?:pata|maloom|malum)\b|\b(?:don'?t|dont|do not)\s+know\b|\bnot\s+sure\b|\bno\s+idea\b|پتہ\s*نہیں|پتا\s*نہیں|معلوم\s*نہیں/iu;
 
@@ -145,8 +146,9 @@ export const asksSize = (messages: readonly string[]) =>
 type FitOptions = { currentId?: string; summary?: string | null; wantsToOrder?: (text: string) => boolean; forKids?: (sent: string) => boolean };
 
 export function customerFit(text: string, rows: readonly StoredMessage[], chart: SizeChart, options: FitOptions = {}): CustomerFit {
-  const said: { text: string; wrote: string; afterQuestion: boolean; ageFrom?: number; pieces: number }[] = [];
+  const said: { text: string; wrote: string; afterQuestion: boolean; besides: boolean; ageFrom?: number; pieces: number }[] = [];
   let afterQuestion = false;
+  let besides = false;
   let ageFrom: number | undefined;
   // How many pieces the last reply listed by number: "2" is then one of them.
   let pieces = 0;
@@ -158,14 +160,17 @@ export function customerFit(text: string, rows: readonly StoredMessage[], chart:
   for (const row of rows) {
     if (row.id === options.currentId) continue;
     if (row.direction === "inbound") {
-      said.push({ text: aboutSize(row.text ?? ""), wrote: row.text ?? "", afterQuestion, ageFrom: agesFrom(row.text ?? ""), pieces });
+      said.push({ text: aboutSize(row.text ?? ""), wrote: row.text ?? "", afterQuestion, besides, ageFrom: agesFrom(row.text ?? ""), pieces });
       afterQuestion = justAsked = false;
       ageFrom = undefined;
       pieces = 0;
       sent = [];
       continue;
     }
-    if (row.source === "agent") sent.push(row.text ?? "");
+    if (row.source === "agent") {
+      sent.push(row.text ?? "");
+      besides ||= ASKS_CHEST_TOO.test(row.text ?? "");
+    }
     if (row.source === "agent" && row.contentType === "text") {
       // Not the cards: each one without recorded sizes says "apna size batayein" by itself.
       const { words, cards, below, numbered } = readCards(row.text ?? "");
@@ -174,12 +179,12 @@ export function customerFit(text: string, rows: readonly StoredMessage[], chart:
       if (forNumber) pieces = 0;
       if (!asksSize([words, below])) continue;
       justAsked = true;
-      afterQuestion ||= ASKS_CHEST.test(words);
+      afterQuestion ||= ASKS_CHEST.test(words) || ASKS_CHEST_TOO.test(below);
       if (ASKS_AGE.test(withoutLinks(`${words}\n${below}`))) ageFrom = forNumber ? 1 : (ageFrom ?? pieces + 1);
       askedAtOrder ||= Boolean(said.length && options.wantsToOrder?.(said.at(-1)!.wrote));
     }
   }
-  said.push({ text: aboutSize(text), wrote: text, afterQuestion, ageFrom: agesFrom(text), pieces });
+  said.push({ text: aboutSize(text), wrote: text, afterQuestion, besides, ageFrom: agesFrom(text), pieces });
   said.reverse();
 
   let size: string | undefined;
@@ -192,9 +197,12 @@ export function customerFit(text: string, rows: readonly StoredMessage[], chart:
     if (measured !== undefined) {
       chest = measured;
       chartSize = sizeForChest(chart, measured);
-      size ??= chartSize;
+      if (!entry.besides) size ??= chartSize;
     }
   }
+  size ??= chartSize;
+  const [told, ...toldBefore] = said.map((entry) => readChest(entry.text, entry.afterQuestion));
+  const chestSaid = told !== undefined && !toldBefore.includes(told);
   // Older than the messages loaded: only what the summary says outright.
   if (!size && chest === undefined && options.summary) {
     const noted = options.summary.match(new RegExp(String.raw`\bsize\s+(${LETTER})\b`, "i"))?.[1];
@@ -206,7 +214,7 @@ export function customerFit(text: string, rows: readonly StoredMessage[], chart:
   const ages = said.map((entry) => readAge(entry.text, entry.ageFrom));
   const age = ages.find((years) => years !== undefined);
   const picks = (entry: (typeof said)[number]) => picksFrom(entry.wrote, entry.pieces);
-  return { size, chest, chartSize, age, ageSaid: ages[0] !== undefined, said: said.filter((entry) => !picks(entry)).map((entry) => entry.text), justAsked, settled };
+  return { size, chest, chestSaid, chartSize, age, ageSaid: ages[0] !== undefined, said: said.filter((entry) => !picks(entry)).map((entry) => entry.text), justAsked, settled };
 }
 
 const UPPER_CONCEPTS = new Set(["shirt", "tshirt", "polo", "kurta", "jacket", "hoodie", "zipper", "sweatshirt", "sweater", "waistcoat", "tracksuit"]);

@@ -5,7 +5,12 @@ import { join } from "node:path";
 import pkg from "whatsapp-web.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TransportMessage, TransportOwnerMessage } from "./transport.js";
+import { killBrowser } from "./kill-browser.js";
+import { videoMoments } from "./video-moments.js";
 import { catchUpSince, WhatsAppWebTransport, type WhatsAppWebOptions } from "./whatsapp-web.js";
+
+vi.mock("./kill-browser.js", () => ({ killBrowser: vi.fn(async () => undefined) }));
+vi.mock("./video-moments.js", () => ({ videoMoments: vi.fn(async () => ({ mimeType: "image/jpeg", dataBase64: "bW9tZW50cw==" })) }));
 
 const { Client, MessageMedia } = pkg;
 const customer = "923001234567@c.us";
@@ -183,6 +188,64 @@ describe("incoming messages", () => {
   });
 });
 
+describe("photos, voice notes and videos", () => {
+  const sound = { mimetype: "audio/ogg; codecs=opus", data: "T2dnUw==" };
+  const clip = { mimetype: "video/mp4", data: "AAAA" };
+  // What the brain gets for one message; undefined when it was left alone.
+  async function handedOver(overrides: Record<string, unknown>) {
+    const { transport, client } = linkedTransport();
+    const handed: TransportMessage[] = [];
+    transport.onMessage(async (message) => {
+      handed.push(message);
+    });
+    client.emit("message", received(overrides));
+    await settle();
+    if (!handed[0]) return undefined;
+    const { text, media, voice, fromVideo, unopened } = handed[0];
+    return { text, media, voice, fromVideo, unopened };
+  }
+
+  it("hands over the sound of a voice note or a sound file", async () => {
+    for (const type of ["ptt", "audio"])
+      expect(await handedOver({ type, hasMedia: true, downloadMedia: async () => sound })).toEqual({ voice: { mimeType: "audio/ogg; codecs=opus", dataBase64: "T2dnUw==" } });
+  });
+
+  it("hands over a video as a picture of its moments, with what was typed under it", async () => {
+    for (const type of ["video", "ptv"]) {
+      vi.mocked(videoMoments).mockClear();
+      expect(await handedOver({ type, hasMedia: true, body: "ye wali hai?", downloadMedia: async () => clip })).toEqual({
+        text: "ye wali hai?",
+        media: { mimeType: "image/jpeg", dataBase64: "bW9tZW50cw==" },
+        fromVideo: true,
+      });
+      expect(vi.mocked(videoMoments).mock.calls.map(([video]) => video)).toEqual([{ mimeType: "video/mp4", dataBase64: "AAAA" }]);
+    }
+  });
+
+  it("leaves GIFs, stickers and documents alone, without downloading them", async () => {
+    const downloadMedia = vi.fn(async () => clip);
+    for (const message of [{ type: "video", isGif: true, body: "haha" }, { type: "sticker" }, { type: "document", body: "invoice.pdf" }])
+      expect(await handedOver({ ...message, hasMedia: true, downloadMedia })).toBeUndefined();
+    expect(downloadMedia).not.toHaveBeenCalled();
+  });
+
+  it("names what it couldn't get or open, and never takes a thumbnail for words", async () => {
+    // Sent to be seen once: WhatsApp gives a linked device no file, and the body is the thumbnail.
+    expect(await handedOver({ type: "image", body: "/9j/thumbnail", rawData: { caption: "ye wali" } })).toEqual({ text: "ye wali", unopened: "photo" });
+    expect(await handedOver({ type: "ptt", body: "" })).toEqual({ unopened: "voice" });
+    // Too big: not even downloaded.
+    const downloadMedia = vi.fn(async () => clip);
+    expect(await handedOver({ type: "video", hasMedia: true, rawData: { size: 17 * 1024 * 1024 }, downloadMedia })).toEqual({ unopened: "video" });
+    expect(await handedOver({ type: "audio", hasMedia: true, rawData: { size: 4 * 1024 * 1024 }, downloadMedia })).toEqual({ unopened: "voice" });
+    expect(downloadMedia).not.toHaveBeenCalled();
+    // WhatsApp has it no longer, or its size only shows once it's here.
+    expect(await handedOver({ type: "image", hasMedia: true, body: "ye wali", downloadMedia: async () => undefined })).toEqual({ text: "ye wali", unopened: "photo" });
+    expect(await handedOver({ type: "ptt", hasMedia: true, downloadMedia: async () => ({ ...sound, data: "A".repeat(4 * 1024 * 1024 + 4) }) })).toEqual({ unopened: "voice" });
+    vi.mocked(videoMoments).mockRejectedValueOnce(new Error("this video can't be played"));
+    expect(await handedOver({ type: "video", hasMedia: true, body: "ye wali", downloadMedia: async () => clip })).toEqual({ text: "ye wali", unopened: "video" });
+  });
+});
+
 describe("sending", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -215,7 +278,20 @@ describe("sending", () => {
 
     // (Not "disconnected": that schedules a reconnect, which would start a real browser.)
     client.emit("auth_failure", "session revoked");
-    await expect(transport.sendText(customer, "hi")).rejects.toMatchObject({ name: "NotSentError" });
+    await expect(transport.sendText(customer, "hi")).rejects.toMatchObject({ name: "NotSentError", offline: true });
+  });
+
+  it("knows a send that came too early after a reconnect from one WhatsApp may have taken", async () => {
+    const { transport, client } = linkedTransport();
+    client.sendMessage = vi.fn(async () => {
+      throw new Error("Error: [comms] deprecatedSendStanzaAndReturnAck called before startComms\ns (https://static.whatsapp.net/rsrc.php/x.js:85:180)");
+    });
+    await expect(transport.sendText(customer, "Got your order request")).rejects.toMatchObject({ name: "NotSentError", offline: true });
+
+    client.sendMessage = vi.fn(async () => {
+      throw new Error("Evaluation failed: Protocol error");
+    });
+    await expect(transport.sendText(customer, "Got your order request")).rejects.toMatchObject({ name: "Error", message: "Evaluation failed: Protocol error" });
   });
 
   it("shows and clears typing, and never throws for it", async () => {
@@ -341,6 +417,22 @@ describe("liveness", () => {
     expect(browserStarts).toHaveBeenCalledTimes(3);
   });
 
+  it("ends a browser it lost touch with before the next one starts: both would write to the same session files", async () => {
+    const { connect } = await startedTransport();
+    const { pupBrowser } = connect();
+    const old = { pid: 4242 };
+    Object.assign(pupBrowser, { process: () => old });
+    let ended = () => {};
+    vi.mocked(killBrowser).mockImplementationOnce(() => new Promise((resolve) => (ended = resolve)));
+    pupBrowser.emit("disconnected");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(killBrowser).toHaveBeenCalledWith(old);
+    expect(browserStarts).toHaveBeenCalledTimes(1);
+    ended();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(browserStarts).toHaveBeenCalledTimes(2);
+  });
+
   it("gives up after six automatic restarts in an hour and asks the owner to check the phone", async () => {
     const { transport, connect } = await startedTransport();
     const crash = () => connect().pupPage.emit("error", new Error("Page crashed!"));
@@ -389,9 +481,10 @@ describe("missed messages", () => {
           reply(customer, "A2", sentAgo(199 * MINUTE)),
           stored(customer, "A3", { body: "green kurta price?", timestamp: sentAgo(120 * MINUTE) }),
           stored(customer, "A4", { type: "image", hasMedia: true, body: "this one", timestamp: sentAgo(119 * MINUTE), downloadMedia: async () => ({ mimetype: "image/jpeg", data: photoData }) }),
-          stored(customer, "A5", { type: "ptt", timestamp: sentAgo(118 * MINUTE) }),
+          stored(customer, "A5", { type: "ptt", hasMedia: true, timestamp: sentAgo(118 * MINUTE), downloadMedia: async () => ({ mimetype: "audio/ogg", data: photoData }) }),
+          stored(customer, "A6", { type: "sticker", hasMedia: true, timestamp: sentAgo(117 * MINUTE) }),
         ],
-        { unreadCount: 5 },
+        { unreadCount: 6 },
       ),
       chat(lid, [stored(lid, "B1", { body: "assalam o alaikum", timestamp: sentAgo(30 * MINUTE) }), stored(lid, "B2", { body: "M size hai?", timestamp: sentAgo(29 * MINUTE) })]),
       chat(second, [stored(second, "C1", { body: "kal wali baat", timestamp: sentAgo(7 * 60 * MINUTE) }), stored(second, "C2", { body: "order confirm karein", timestamp: sentAgo(300 * MINUTE) })]),
@@ -404,15 +497,16 @@ describe("missed messages", () => {
     client.emit("message", stored(lid, "B1", { body: "assalam o alaikum", timestamp: sentAgo(30 * MINUTE) }));
     await vi.advanceTimersByTimeAsync(15_000);
 
-    expect(handed.map((message) => message.text)).toEqual(["assalam o alaikum", "order confirm karein", "green kurta price?", "this one", "M size hai?"]);
+    expect(handed.map((message) => message.text)).toEqual(["assalam o alaikum", "order confirm karein", "green kurta price?", "this one", undefined, "M size hai?"]);
+    expect(handed[4]).toMatchObject({ chatId: customer, voice: { mimeType: "audio/ogg", dataBase64: photoData } });
     expect(handed[3]).toMatchObject({ chatId: customer, media: { mimeType: "image/jpeg", dataBase64: photoData }, occurredAt: new Date((NOW / 1_000 - 119 * 60) * 1_000).toISOString() });
     for (const skipped of chats.slice(3)) expect(skipped.fetchMessages).not.toHaveBeenCalled();
-    expect(transport.getSessionSnapshot()).toMatchObject({ recoveredMessages: 4, lastInboundAt: new Date(NOW).toISOString() });
+    expect(transport.getSessionSnapshot()).toMatchObject({ recoveredMessages: 5, lastInboundAt: new Date(NOW).toISOString() });
 
     // Nothing is handed over twice: not when WhatsApp reports a recovered message late, nor by the next scan.
     client.emit("message", stored(lid, "B2", { body: "M size hai?", timestamp: sentAgo(29 * MINUTE) }));
     await vi.advanceTimersByTimeAsync(5 * MINUTE);
-    expect(handed).toHaveLength(5);
+    expect(handed).toHaveLength(6);
     expect(browserStarts).toHaveBeenCalledOnce();
   });
 
@@ -517,7 +611,7 @@ describe("saved contacts", () => {
     expect(transport.getSessionSnapshot().ignoredSavedContacts).toBeUndefined();
   });
 
-  it("are never handed over when the filter is on, live or in a catch-up, and their photos never downloaded", async () => {
+  it("are never handed over when the filter is on, live or in a catch-up, and nothing they send is downloaded", async () => {
     const { transport, connect } = await startedTransport({ ignoreSavedContacts: true });
     const handed: string[] = [];
     transport.onMessage(async (message) => {
@@ -525,13 +619,14 @@ describe("saved contacts", () => {
     });
     const downloadMedia = vi.fn();
     const client = connect(() => [chat(friend, [stored(friend, "F2", { body: "missed call?", timestamp: sentAgo(10 * MINUTE), getContact: savedContact })])]);
-    client.emit("message", stored(friend, "F1", { type: "image", hasMedia: true, body: "dinner?", getContact: savedContact, downloadMedia }));
+    for (const type of ["image", "ptt", "video"])
+      client.emit("message", stored(friend, `F-${type}`, { type, hasMedia: true, body: "dinner?", getContact: savedContact, downloadMedia }));
     client.emit("message", stored(customer, "C1", { body: "kurta price?" }));
     await vi.advanceTimersByTimeAsync(15_000);
 
     expect(handed).toEqual(["kurta price?"]);
     expect(downloadMedia).not.toHaveBeenCalled();
-    expect(transport.getSessionSnapshot()).toMatchObject({ ignoredSavedContacts: 2, recoveredMessages: 0 });
+    expect(transport.getSessionSnapshot()).toMatchObject({ ignoredSavedContacts: 4, recoveredMessages: 0 });
   });
 
   it("keep what the owner types to them private, looking each chat up at most every ten minutes", async () => {

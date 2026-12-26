@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asksForNumber, inPlace, onlyNumbers, picksFrom, pricedAt, withoutNumbers } from "./places";
+import { asksForNumber, inPlace, onlyNumbers, picksFrom, pricedAt, withoutNumbers, withoutPlace } from "./places";
 import { item } from "./test-chat";
 
 const [first, second, third] = ["BDG Hoodie", "Gap Hoodie", "Nike Hoodie"].map((name, index) => ({ ...item(`${index + 1}`.repeat(8), name, "hoodie", ["M"]), pricePkr: 1000 * (index + 2) }));
@@ -38,7 +38,14 @@ describe("which of the pieces just shown a message means", () => {
   it("knows a piece by its price", () => {
     expect(pricedAt("3000 wali", shown)).toEqual([second]);
     expect(pricedAt("3,000 rs wali", shown)).toEqual([second]);
+    for (const words of ["3000", "Rs 3,000", "3000/-", "3000 wli", "۳۰۰۰ والی"]) expect(pricedAt(words, shown), words).toEqual([second]);
     expect(pricedAt("3000 tak", shown)).toEqual([]);
+  });
+});
+
+describe("the rest of a message that names a piece by its place", () => {
+  it("has its size and the like, not the place", () => {
+    for (const [words, rest] of [["doosri wali L mein", "wali L mein"], ["2", ""], ["2 L", "L"], ["no 2 mein XL hai?", "mein XL hai?"], ["دوسری والی L", "والی L"], ["hoodie L", "hoodie L"]] as const) expect(withoutPlace(words), words).toBe(rest);
   });
 });
 
