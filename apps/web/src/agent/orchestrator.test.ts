@@ -6,7 +6,7 @@ import type { CatalogItem } from "../catalog/search";
 import type { PhotoHit, SemanticHit } from "../catalog/semantic";
 import { DEFAULT_SHOP_SETTINGS } from "../shop/settings";
 import type { StoredMessage } from "./memory";
-import { asksAboutOrder, capActions, processInboundMessage, wantsToOrder, withoutOrderWords, type OrchestratorDependencies } from "./orchestrator";
+import { asksAboutOrder, capActions, processInboundMessage, speaksOfPlacedOrder, wantsToOrder, withoutOrderWords, type OrchestratorDependencies } from "./orchestrator";
 
 const product = (partial: Partial<CatalogItem> & Pick<CatalogItem, "id" | "name" | "category">): CatalogItem => ({
   sku: partial.id.toUpperCase(),
@@ -656,6 +656,25 @@ describe("asksAboutOrder", () => {
     for (const text of ["order karna hai", "L size order kar do", "delivery charges kitne hain?", "hi", "L size order karna hai, delivery kab tak hogi?", "I want to order this, when will it be delivered?"]) {
       expect(asksAboutOrder(text), text).toBe(false);
     }
+  });
+});
+
+describe("speaksOfPlacedOrder", () => {
+  it.each([
+    "mera order kahan hai?", "where is my order", "order confirm ho gaya?", "order bhej diya?", "mera order M size ka hai na?", "mera order confirm kar dein", "please confirm my order", "kal order kiya tha",
+    "maine order kar diya hai", "order cancel kar dein", "order galat aya hai", "order ka kya bana?", "tracking id bhej dein", "میرا آرڈر کنفرم ہو گیا؟",
+  ])("in %j", (text) => {
+    expect(speaksOfPlacedOrder(text)).toBe(true);
+  });
+  it.each([
+    "order karna hai", "M order kar dein", "mera size L hai, order kar dein", "mere liye L order", "order", "order karun to kab tak milega?", "if I order today, when will it arrive?", "can I order it in L?",
+    "is this available for order?", "aik aur order", "M size hai?", "آرڈر کریں تو کب ملے گا؟",
+  ])("not in %j", (text) => {
+    expect(speaksOfPlacedOrder(text)).toBe(false);
+  });
+  it("takes more for being about one that is known, but not a new wish", () => {
+    for (const text of ["bhai order?", "size change karna hai"]) expect([text, speaksOfPlacedOrder(text), speaksOfPlacedOrder(text, true)]).toEqual([text, false, true]);
+    for (const text of ["aik aur order kar dein", "L bhi order karna hai", "L size hai?"]) expect(speaksOfPlacedOrder(text, true), text).toBe(false);
   });
 });
 

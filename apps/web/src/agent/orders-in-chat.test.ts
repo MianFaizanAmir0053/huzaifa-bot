@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryOrderStore } from "../orders/test-store";
 import type { ShopSettings } from "../shop/settings";
 import { productOrderText } from "../storefront/chat";
-import { chat, hoodie, item, jeans, kidsTee, PICTURE, plainHoodie, reply, type Said } from "./test-chat";
+import { bot, card, chat, hoodie, item, jeans, kidsTee, PICTURE, plainHoodie, reply, said as wrote, turn, type Said } from "./test-chat";
 
 // Whole chats in which the bot takes the order itself, up to the payment screenshot. What the desk does with one message
 // is tested in orders/desk.test.ts.
@@ -113,6 +113,39 @@ describe("a question about an order the team has marked in the admin", () => {
     expect(bodies[0]).toContain("naming it as #1001");
     expect(bodies[0]).toContain("courier and tracking ID: TCS 77012345678");
     expect(said).toBe("Ji, aap ka order #1001 confirm ho gaya hai aur dispatch bhi. TCS 77012345678");
+  });
+});
+
+describe("the link to order a piece", () => {
+  const answered = () => [reply({ messages: ["Team jald bata degi."] })];
+  const paid: Said[] = ["bdg hoodie hai?", "L order kar dein", DETAILS, "payment kar di hai, TID 1234567890"];
+  const onDelivery: Said[] = ["bdg hoodie hai?", "L order kar dein, cash on delivery", DETAILS];
+
+  it("never follows words about the order they have placed, with the AI or without", async () => {
+    for (const before of [paid, onDelivery]) {
+      for (const text of ["mera order kahan hai?", "order ka kya bana?", "L size wala parcel kab aayega?", "میرا آرڈر کہاں ہے؟"]) {
+        for (const answers of [answered(), undefined]) {
+          orders = new MemoryOrderStore(catalog);
+          const { said } = await last([...before, { text, answers }], SITE);
+          expect(said, text).not.toBe("");
+          expect(said, text).not.toContain(`${SITE}/product/`);
+        }
+      }
+    }
+  });
+
+  it("never follows them where the team takes the orders, but does a wish", async () => {
+    const history = [wrote("bdg hoodie hai?"), card(hoodie), wrote("L order kar dein"), bot("Ji zaroor! Team isi chat mein aap se order confirm karegi.")];
+    const asks = async (text: string, request?: string) => (await turn(text, [...history], answered(), true, catalog, SITE, undefined, request, { activeProductId: hoodie.id })).said;
+    for (const text of ["mera order kahan hai?", "order confirm ho gaya?", "order cancel kar dein", "payment kar di hai L size ki"]) {
+      for (const request of ["Wants to order: BDG Hoodie, size L", undefined]) expect(await asks(text, request), text).toBe("Team jald bata degi.");
+    }
+    expect(await asks("size change karna hai, M bhej dein", "Wants to order: BDG Hoodie, size L")).toBe("Team jald bata degi.");
+    for (const text of ["M order karna hai", "order karun to kab tak milega?"]) expect(await asks(text), text).toContain(`${SITE}/product/11111`);
+  });
+
+  it("still comes with a question about the piece itself", async () => {
+    expect((await last([...paid, { text: "M size hai?", answers: answered() }], SITE)).said).toContain(`${SITE}/product/11111?size=M`);
   });
 });
 
