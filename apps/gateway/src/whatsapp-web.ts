@@ -7,6 +7,7 @@ import pkg, { type Chat, type Contact, type Message } from "whatsapp-web.js";
 import { fetchImage } from "./image-fetch.js";
 import { killBrowser } from "./kill-browser.js";
 import { phoneFromWid, serializeMessageId } from "./message-id.js";
+import { clearLeftoverLock } from "./profile-lock.js";
 import { RecentIds } from "./recent-ids.js";
 import { SentRegistry } from "./sent-registry.js";
 import {
@@ -668,6 +669,9 @@ export class WhatsAppWebTransport implements WhatsAppTransport {
 
   async initialize(): Promise<void> {
     this.setSnapshot({ state: "starting" });
+    // LocalAuth keeps the browser's folder in here under this name.
+    const leftBy = clearLeftoverLock(join(this.authPath, "session"));
+    if (leftBy) this.logger.info({ leftBy }, "Took over the session folder of an earlier container");
     const client = this.client;
     const generation = this.generation;
     const started = client.initialize();
