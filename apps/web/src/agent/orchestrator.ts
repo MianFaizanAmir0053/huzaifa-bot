@@ -37,7 +37,7 @@ import { ageSize, chartOf, choiceFor, fitsAge, sizePicker, type SizeChoice } fro
 import { DEFAULT_SHOP_SETTINGS, shopStatus, type ShopSettings } from "../shop/settings";
 import { AgentRejectedError, policyAmountsOf, runAgent, shopLinks, type AgentResult, type InboundImage } from "./agent";
 import { asksAgain, asksForSomethingElse, asksToSeeAgain, composeReply, createProductRefs, formatPrice, orderLine, refFor, type ComposeResult, type DraftReply, type ProductRefs } from "./compose";
-import { asksHowToOrder, clearLanguage, detectLanguage, disclosure, fallbackDraft, lateApology, mixesLanguages, openYours, pictureTooLine, teamTopicLine, type SizeAskedBy } from "./fallback";
+import { asksHowToOrder, clearLanguage, detectLanguage, disclosure, fallbackDraft, lateApology, mixesLanguages, openYours, pictureTooLine, PLACED_ALREADY, teamTopicLine, type SizeAskedBy } from "./fallback";
 import { ASKS_CHEST_TOO, asksForUpper, asksSize, customerFit, fitLine, needsSize, parseSizeChart, readChest, readWaist, UNSURE, usesChart, withoutChest } from "./fit";
 import { answerPieceTopics, asksForPhoto, followUpIn, PIECE_TOPICS, pieceTopicsIn, POINTS_AT, saysOn } from "./follow-ups";
 import {
@@ -122,6 +122,29 @@ const WANTS_TO_ORDER =
 // "Mera order kahan hai?", "order status", "track my parcel".
 export function asksAboutOrder(text: string): boolean {
   return ASKS_ABOUT_ORDER.test(text) && !WANTS_TO_ORDER.test(text);
+}
+
+// Said of an order there is already.
+const THEIR_ORDER = [
+  // "Mera order confirm hai na?", but not "mera size L hai, order".
+  String.raw`(?:\b(?:mer[aei]|apn[aei]|h[au]mar[aei]|my|our)\s+(?!(?:size|chest|waist|age|budget|naa?m|name|number|address|liye)\b)|(?:میر|اپن|ہمار)[اےی]\s+)(?:\S+\s+){0,3}?${ORDER_WORD}`,
+  // "Order bhej diya?", "order ka kya bana?".
+  String.raw`${ORDER_WORD}[^.?!؟\n]{0,25}(?:\b(?:(?:ho|kar|kr|bh[ei]j|bhi?jwa|nikal)\s*(?:gay?a|gya|gay?i|gyi|gai|diy?a|di|liy?a|chuk\w*)|hua|huwa|kya\s+bana|placed|confirmed|cancell?ed)\b|(?:ہو|نکل|کر|بھیج|بھجوا)\s*(?:گیا|گئی|دیا|دی|لیا|چک\S*)|ہوا)`,
+  // "Kal order kiya tha".
+  String.raw`\border\s+(?:kiy?a|diy?a)\b|\bplaced\s+(?:\S+\s+)?order\b|آرڈر\s*(?:کیا|دیا)\s*(?:تھا|ہے)`,
+].map((pattern) => new RegExp(pattern, "iu"));
+// And of one they may still place: "order karun to kab tak milega?", "can I order it in L?", "aik aur order".
+const MAY_ORDER =
+  /\border\s+(?:kar|kr)(?:un?|oo?n|o|ein|en|ain|ne|t[aei]|ung[ai]|enge|ega)\b|\border\s+(?:kar|kr)\s+(?:rah\w*|sakt\w*|lun|loon|lein|len|lo)\b|\b(?:can|could|should|shall|if)\s+(?:i|we)\s+order\b|\bavail\w*\s+(?:for|to)\s+order\b|\b(?:naya|new|dusra|doosra|another|(?:ek|aik|one)\s+(?:aur|more))\s+order\b|آرڈر\s*کر(?:وں|یں|نے|تے|\s*سکت\S*|\s*رہ\S*)|(?:نیا|دوسرا|ایک\s*اور)\s*آرڈر/iu;
+
+// Do they speak of an order they have placed? Then the word "order" is no wish for the piece. `known`: there is one, so
+// "bhai order?" and "size change karna hai" are about that one too.
+export function speaksOfPlacedOrder(text: string, known = false): boolean {
+  if (MAY_ORDER.test(text)) return false;
+  if (asksAboutOrder(text)) return true;
+  if (WANTS_TO_ORDER.test(text)) return false;
+  const named = new RegExp(ORDER_WORD, "iu").test(text);
+  return (named && (known || complains(text) || THEIR_ORDER.some((pattern) => pattern.test(text)))) || ((named || known) && PLACED_ALREADY.test(text));
 }
 
 // With an order at hand, "kab tak ayega?" and "payment mil gayi?" are about that one.
@@ -379,6 +402,8 @@ const ONLY_A_QUESTION = /^\s*(?:asks|sent a (?:picture|photo|video|voice note))\
 const WANTS_TO_ORDER_REASON = /\bwants?\s+to\s+(?:order|buy|purchase|confirm)\b/i;
 const PAYMENT_IN_PICTURE = /\bpayment\s+(?:screenshot|proof|receipt|slip)\b/i;
 const ON_THE_WEBSITE = /^\s*ordered\b/i;
+// The team has an order of theirs, or their payment.
+const HAS_THEIR_ORDER = /\b(?:order\w*|buy|purchase|payment)\b/i;
 
 // "Wants to order: … and asks for a discount": the order alone doesn't settle that.
 const MORE_THAN_AN_ORDER = /\b(?:asks?|asked|complain\w*|discount|return|exchange|refund|bulk|wholesale|call|urgent\w*)\b/i;
@@ -1871,7 +1896,10 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   // They settled their size and the answer has no card or link: the piece's page with that size picked, so the order is
   // one tap away. Asked for the size of one of several pieces: each one's page, to pick it there.
   const unsized = asksSizeFirst && sizeWanted.length > 1 ? sizeWanted : [];
-  const linkless = siteUrl && !order && !took && !heard && !handoffRequested && !composed.cardActionIds.length && !composed.links.length;
+  // "Mera order kahan hai?", "payment kar di hai": they have ordered, and a link to order it once more would only confuse them.
+  const hasOrder = Boolean(desk?.numbers.length) || (teamsRequest && HAS_THEIR_ORDER.test(openRequest?.reason ?? ""));
+  const ofTheirs = speaksOfPlacedOrder(words, hasOrder) || saysPaid(words);
+  const linkless = siteUrl && !order && !took && !heard && !ofTheirs && !handoffRequested && !composed.cardActionIds.length && !composed.links.length;
   // "Mujhe ye chahiye", "available hai?" of one piece, no size said: its page, to pick it there.
   const [wantedPiece] = about.length === 1 && (wantsToOrder(words) || followUp === "this" || followUp === "sizes" || followUp === "fit") ? about : [];
   const replies = actions.flatMap((action) => (action.type === "text" ? [action.text] : []));

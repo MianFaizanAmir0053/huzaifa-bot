@@ -93,7 +93,8 @@ const HOW_TO_ORDER = new RegExp(
 );
 // "Kya main order kar sakta hoon?", "can I order this?", where the bot takes the order itself.
 const CAN_ORDER = /\b(?:order|buy|khareed\w*|mangwa\w*)\s+(?:(?:kar|kr)\s+)?(?:sakt\w*|ho\s+(?:sakt\w*|jaye?\s*g[aie]|jata))\b|\bcan\s+(?:i|we)\s+(?:place\s+an?\s+)?(?:order|buy)\b|آرڈر\s*(?:کر|ہو)\s*سکت\S*/iu;
-const PLACED_ALREADY = /\b(?:cancel\w*|change|badal\w*|wapas|wapis|return|exchange|track\w*|status|check)\b|کینسل|واپس|ٹریک/iu;
+// Said of an order there is already.
+export const PLACED_ALREADY = /\b(?:cancel\w*|change|badal\w*|wapas|wapis|return|exchange|track\w*|status|check)\b|کینسل|واپس|ٹریک/iu;
 
 export function asksHowToOrder(text: string, here = false): boolean {
   return (HOW_TO_ORDER.test(text) || (here && (CAN_ORDER.test(text) || asksForAccounts(text)))) && !PLACED_ALREADY.test(text);
