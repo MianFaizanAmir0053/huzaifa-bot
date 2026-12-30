@@ -1,7 +1,9 @@
 import type { InboundMessage, Language, OutboundAction } from "@huzaifa/contracts";
 import type { BrainRepository } from "../catalog/repository";
 import type { CatalogItem } from "../catalog/search";
-import { DEFAULT_SHOP_SETTINGS } from "../shop/settings";
+import { holdsOf, withoutHeld } from "../orders/holds";
+import type { MemoryOrderStore } from "../orders/test-store";
+import { DEFAULT_SHOP_SETTINGS, type ShopSettings } from "../shop/settings";
 import type { StoredMessage } from "./memory";
 import { processInboundMessage } from "./orchestrator";
 
@@ -52,36 +54,58 @@ export const reply = (payload: Record<string, unknown>) =>
   new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ language: "roman_ur", tool_calls: [], messages: [], show_products: [], handoff: { requested: false, reason: "" }, customer: { name: "", city: "" }, ...payload }) }] }, finishReason: "STOP" }] }), { status: 200 });
 export const order = (item: string) => reply({ messages: ["Ji zaroor! Team isi chat mein aap se order confirm karegi."], handoff: { requested: true, reason: `Wants to order: ${item}` } });
 
-// `request`: what the team was called for already. `more`: how the message came, when it wasn't just typed, and whose it is.
-type More = { message?: Partial<InboundMessage>; usuallyWrites?: Language; firstContact?: boolean };
+// `request`: what the team was called for already. `more`: how the message came, when it wasn't just typed, and whose it is;
+// what the shop filled in, and where the bot keeps the orders it takes itself. `paused`: the owner has the chat;
+// `ownerWrites`: they type in it while the bot prepares its reply; `tooFast`: the customer wrote more than it answers.
+type Around = { paused?: boolean; ownerWrites?: boolean; tooFast?: boolean };
+type More = Around & { message?: Partial<InboundMessage>; usuallyWrites?: Language; firstContact?: boolean; shop?: Partial<ShopSettings>; orders?: MemoryOrderStore; activeProductId?: string };
 export async function turn(text: string, history: StoredMessage[], answers?: Response[], guide = true, catalog = [hoodie, kidsTee, jeans], siteUrl?: string, quoted?: string[], request?: string, more: More = {}) {
   const bodies: string[] = [];
+  const handoffs: string[] = [];
+  let { activeProductId } = more;
+  const now = new Date("2026-09-28T16:00:00Z");
+  const holds = holdsOf([...(more.orders?.others ?? []), ...(more.orders?.orders ?? [])], now);
   const repository = {
-    ingestInbound: async () => ({ duplicate: false, conversation: { id: "c", state: request ? "handoff_requested" : "bot_active", activeProductId: null, summary: null }, contact: more.usuallyWrites ? { preferredLanguage: more.usuallyWrites } : null, inboundMessageId: "now", firstContact: more.firstContact ?? false, recentInboundCount: 1 }),
-    loadRecentMessages: async () => history, loadCatalog: async () => catalog, matchProducts: async () => [], matchProductImages: async () => [],
-    saveActions: async () => {}, beginHandoff: async () => {}, markHandoffPending: async () => {}, rememberProduct: async () => {}, saveCustomerDetails: async () => {}, saveSummary: async () => {}, recordAgentRun: async () => {},
-    ownerRepliedSince: async () => false, openHandoff: async () => (request ? { requestedAt: new Date().toISOString(), notificationError: null, reason: request } : null), replayPendingActions: async () => [],
+    ingestInbound: async () => ({ duplicate: false, conversation: { id: "c", state: more.paused ? "human_active" : request ? "handoff_requested" : "bot_active", activeProductId: activeProductId ?? null, summary: null }, contact: more.usuallyWrites ? { preferredLanguage: more.usuallyWrites } : null, inboundMessageId: "now", firstContact: more.firstContact ?? false, recentInboundCount: more.tooFast ? 9 : 1 }),
+    loadRecentMessages: async () => history, loadCatalog: async () => catalog.map((product) => ({ ...product, variants: withoutHeld(product.id, product.variants, holds) })), matchProducts: async () => [], matchProductImages: async () => [],
+    saveActions: async () => {}, beginHandoff: async (_id: string, reason: string) => void handoffs.push(reason), markHandoffPending: async () => {}, rememberProduct: async (_id: string, productId: string) => void (activeProductId = productId), saveCustomerDetails: async () => {}, saveSummary: async () => {}, recordAgentRun: async () => {},
+    ownerRepliedSince: async () => more.ownerWrites ?? false, openHandoff: async () => (request ? { requestedAt: new Date().toISOString(), notificationError: null, reason: request } : null), replayPendingActions: async () => [],
   } as unknown as BrainRepository;
   const message: InboundMessage = { eventId: "e", messageId: "m", chatId: CUSTOMER, occurredAt: "2026-09-28T16:00:00.000Z", type: "text", text, quoted, ...more.message };
   const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
     bodies.push(String(init?.body));
     return answers!.shift()!;
   }) as typeof fetch;
-  const { actions } = await processInboundMessage(message, { repository, supportChatId: SUPPORT, siteUrl, shop: guide ? shop : DEFAULT_SHOP_SETTINGS, now: () => new Date("2026-09-28T16:00:00Z"), loadImage: async () => ({ base64: "AAAA", mimeType: "image/jpeg" }), ...(answers ? { agent: { apiKey: ["k".repeat(30)], models: ["writer"], budgetMs: 20_000, fetchImpl } } : {}) });
+  const { actions } = await processInboundMessage(message, { repository, supportChatId: SUPPORT, siteUrl, shop: { ...(guide ? shop : DEFAULT_SHOP_SETTINGS), ...more.shop }, orders: more.orders, now: () => now, loadImage: async () => ({ base64: "AAAA", mimeType: "image/jpeg" }), ...(answers ? { agent: { apiKey: ["k".repeat(30)], models: ["writer"], budgetMs: 20_000, fetchImpl } } : {}) });
   const text_ = (list: OutboundAction[]) => list.map((action) => (action.type === "text" ? action.text : (action.caption ?? ""))).join("\n");
   const replies = actions.filter((action) => action.recipientChatId === CUSTOMER);
   // As the chat keeps them.
   const sent = replies.map((action): StoredMessage => (action.type === "text" ? bot(action.text) : { ...bot(action.caption ?? ""), contentType: "image", mediaPath: action.objectPath }));
-  return { said: text_(replies), alert: text_(actions.filter((action) => action.recipientChatId === SUPPORT)), bodies, sent };
+  return { said: text_(replies), alert: text_(actions.filter((action) => action.recipientChatId === SUPPORT)), bodies, sent, handoffs, activeProductId };
 }
 
-// A whole chat by the rules: each message comes after our replies to the ones before it.
-export async function chat(messages: readonly string[], catalog: CatalogItem[], siteUrl?: string) {
+// A picture of theirs, as one message of a chat.
+export const PICTURE: Partial<InboundMessage> = { type: "image", media: { objectPath: "chats/c/picture.jpg", mimeType: "image/jpeg", sizeBytes: 4 } };
+
+// A whole chat, by the rules unless a message comes with the AI's answers: each message comes after our replies to the ones
+// before it. Where the bot takes orders, the team stays called in once it was. `owner`: what the owner types in the chat;
+// `lost`: our reply to it never reached them.
+export type Said = string | (Partial<InboundMessage> & Around & { answers?: Response[]; lost?: boolean }) | { owner: string };
+export async function chat(messages: readonly Said[], catalog: CatalogItem[], siteUrl?: string, more: More = {}) {
   const history: StoredMessage[] = [];
   const replies = [];
-  for (const text of messages) {
-    const answer = await turn(text, [...history], undefined, true, catalog, siteUrl);
-    history.push(said(text), ...answer.sent);
+  let request: string | undefined;
+  let { activeProductId } = more;
+  for (const one of messages) {
+    if (typeof one === "object" && "owner" in one) {
+      history.push({ ...bot(one.owner), source: "human", occurredAt: "2026-09-28T16:00:01.000Z" });
+      continue;
+    }
+    const { answers, text = "", paused, ownerWrites, tooFast, lost, ...message } = typeof one === "string" ? { text: one } : one;
+    const answer = await turn(text, [...history], answers, true, catalog, siteUrl, undefined, request, { ...more, paused, ownerWrites, tooFast, activeProductId, message: { ...more.message, ...message } });
+    ({ activeProductId } = answer);
+    history.push({ ...said(text), ...(message.media ? { contentType: "image", mediaPath: message.media.objectPath } : {}) }, ...answer.sent.map((row) => (lost ? { ...row, deliveryState: "failed" as const } : row)));
+    if (more.orders) request = answer.handoffs.at(-1) ?? request;
     replies.push(answer);
   }
   return replies;

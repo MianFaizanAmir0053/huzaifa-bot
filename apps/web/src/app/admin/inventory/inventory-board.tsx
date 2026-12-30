@@ -89,6 +89,7 @@ function StockRow({ row, onChange }: { row: InventoryRow; onChange: (from: numbe
             <span className="font-semibold text-foreground sm:hidden">Size {row.sizeLabel} · </span>
             {row.sku}{row.color ? ` · ${row.color}` : ""}{row.status === "draft" ? " · draft" : ""}
             {LEVELS[level] ? <> · <span className={cn(level === "low" && "text-signal light:px-1")}>{LEVELS[level]}</span></> : null}
+            {row.setAside ? <> · <span className="font-medium text-foreground">{row.setAside} set aside for orders</span></> : null}
           </span>
         </div>
       </TableCell>

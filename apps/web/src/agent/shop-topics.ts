@@ -9,7 +9,7 @@ export type ShopTopic = (typeof SHOP_TOPICS)[number];
 const PAYMENT = /\b(?:cash\s+on\s+delivery|cod|payments?|jazz\s*cash|easy\s*paisa|bank\s+transfer|online\s+pay\w*|advance)\b|کیش\s*آن|پیمنٹ|ادائیگی/iu;
 const DELIVERY = /\b(?:deliver\w*|delivry|dil[ie]very|shipping|courier)\b|\bkab\s+tak\s+(?:mil\w*|aa?y?e?g\w*|po\w?hu?n?ch\w*)\b|\bkitne\s+din\w*\b|\bhow\s+(?:many\s+days|long)\b|\bwhen\s+(?:can|will|do|would)\s+(?:i|we|it)\s+(?:get|receive|arrive|come|reach)\b|ڈیلیوری|ڈلیوری|کتنے\s*دن/iu;
 // "Armani Exchange" is a brand, and "wapas dikhao" asks to see something again.
-const RETURNS = /(?<!\barmani\s)\bexchange\b|\b(?:returns?|refunds?|wapsi)\b|\bwapas\s+(?:kar|kr|ho|le|de)\w*|واپس\s*(?:کر|ہو|لے)|واپسی|ایکسچینج|ریٹرن|تبدیل/iu;
+const RETURNS = /(?<!\barmani\s)\bexchange\b|\b(?:returns?|refunds?|wapsi)\b|\bwapas\s+(?:kar|kr|ho|le|de)\w*|\bmoney\s+back\b|\bpais[ae]y?\s+(?:\w+\s+){0,3}wap[ai]s\b|واپس\s*(?:کر|ہو|لے)|واپسی|ایکسچینج|ریٹرن|تبدیل/iu;
 const PLACE = String.raw`(?:shop|dukan|dukaan|store|outlet)`;
 const WHERE = String.raw`(?:where|kahan|kahaan|kidhar)`;
 const ADDRESS = new RegExp(
@@ -50,13 +50,21 @@ function namesCharge(delivery: string, charge: string): boolean {
 
 export type ShopAnswer = { known: string[]; unknown: ShopTopic[] };
 
-// The rules' answer to those questions, in the owner's own words. `charge` is the delivery charge as the prompt words it.
-export function answerShopTopics(topics: readonly ShopTopic[], shop: ShopSettings, charge: string): ShopAnswer {
+const ASKS_DAYS = /\b(?:kab|din|dino|days?|how\s+long|when)\b|کتنے\s*دن|کب/iu;
+const ASKS_CHARGE = /\b(?:charg\w*|chrg\w*|fees?|free|cost\w*|price|rates?|paise|paisay|rs|rupees|how\s+much)\b|\bkitn[aei]\s+(?:k[aei]|h|hai|he|hain|hy|lag\w*)\b|چارج|فری|مفت|پیسے/iu;
+
+// The rules' answer to those questions, in the owner's own words. `charge` is the delivery charge as the prompt words it,
+// and `text` what they wrote: the charge alone doesn't answer how many days it takes.
+export function answerShopTopics(topics: readonly ShopTopic[], shop: ShopSettings, charge: string, text = ""): ShopAnswer {
   const answer: ShopAnswer = { known: [], unknown: [] };
   for (const topic of topics) {
+    if (topic === "delivery" && !shop.delivery && ASKS_DAYS.test(text)) {
+      answer.unknown.push(topic);
+      if (!ASKS_CHARGE.test(text)) continue;
+    }
     const said = topic === "delivery" ? [shop.delivery, charge && !namesCharge(shop.delivery, charge) && `Delivery charge: ${charge}.`].filter(Boolean).join("\n") : shop[topic];
     if (said) answer.known.push(said);
-    else answer.unknown.push(topic);
+    else if (!answer.unknown.includes(topic)) answer.unknown.push(topic);
   }
   return answer;
 }

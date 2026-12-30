@@ -10,7 +10,9 @@ export type InventoryRow = {
   status: "draft" | "active";
   sizeLabel: string;
   pricePkr: number;
+  // As the till counts them, with those that are set aside for an order (orders/holds.ts).
   stockQty: number;
+  setAside: number;
 };
 
 export type InventoryTotals = { sizes: number; units: number; valuePkr: number; low: number; out: number };

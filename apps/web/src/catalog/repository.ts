@@ -2,6 +2,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { InboundMessage, OutboundAction, OwnerMessage, OwnerMessageResult } from "@huzaifa/contracts";
 import type { StoredMessage } from "../agent/memory";
 import { readMark, sentAsOf, withMark } from "../conversations/sent-as";
+import { loadHolds, withoutHeld } from "../orders/holds";
 import type { CatalogItem } from "./search";
 import type { PhotoHit, SemanticHit } from "./semantic";
 
@@ -322,6 +323,8 @@ export class SupabaseBrainRepository implements BrainRepository {
   }
 
   async loadCatalog(): Promise<CatalogItem[]> {
+    // Pieces that somebody has paid for are no longer for sale.
+    const holding = loadHolds(this.client);
     const withGroups = Date.now() >= styleGroupUnavailableUntil;
     let { data, error } = await this.selectCatalog(withGroups ? `${CATALOG_COLUMNS}, style_group` : CATALOG_COLUMNS);
     if (error && withGroups && isMissingSchema(error)) {
@@ -330,6 +333,7 @@ export class SupabaseBrainRepository implements BrainRepository {
       ({ data, error } = await this.selectCatalog(CATALOG_COLUMNS));
     }
     if (error) throw error;
+    const holds = await holding;
     return (data ?? []).map((row) => {
       // A sample picture ("photo coming soon") shows nothing of the piece: it goes out in words until it has a photo.
       const images = row.product_images.filter((image) => image.sample !== true).sort((a, b) => a.sort_order - b.sort_order);
@@ -345,7 +349,7 @@ export class SupabaseBrainRepository implements BrainRepository {
         aliases: row.aliases ?? [],
         pricePkr: row.price_pkr,
         createdAt: row.created_at,
-        variants: row.product_variants.map((variant) => ({ size: variant.size_label, normalizedSize: variant.normalized_size, stockQty: variant.stock_qty })),
+        variants: withoutHeld(row.id, row.product_variants.map((variant) => ({ size: variant.size_label, normalizedSize: variant.normalized_size, stockQty: variant.stock_qty })), holds),
         imagePaths: images.map((image) => image.storage_path),
         aiText: images.map((image) => image.ai_description ?? "").join(" ").trim(),
         // Undefined when the column wasn't loaded, so "no group" (null) and "not known" stay apart.

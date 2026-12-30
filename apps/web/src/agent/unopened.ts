@@ -3,8 +3,8 @@ import type { SentAs } from "../conversations/sent-as";
 import type { ShopStatus } from "../shop/settings";
 import { romanNextOpen } from "./fallback";
 
-// A voice note nobody could make out, or a video or photo that didn't open. The customer hears it at once, with what
-// helps right away, and the team is asked to look: only their phone has it.
+// A voice note nobody could make out, a video or photo that didn't open, or a file. The customer hears it at once, with
+// what helps right away, and the team is asked to look: only their phone has it.
 
 type Lines = Record<Language, string>;
 
@@ -12,6 +12,7 @@ const SORRY: Record<SentAs, Lines> = {
   voice: { en: "Sorry, I couldn't make out your voice note.", roman_ur: "Maazrat, aap ka voice note samajh nahi aaya.", ur: "معذرت، آپ کا وائس نوٹ سمجھ نہیں آیا۔" },
   video: { en: "Sorry, your video didn't open here.", roman_ur: "Maazrat, aap ki video yahan nahi khuli.", ur: "معذرت، آپ کی ویڈیو یہاں نہیں کھلی۔" },
   photo: { en: "Sorry, your photo didn't open here.", roman_ur: "Maazrat, aap ki photo yahan nahi khuli.", ur: "معذرت، آپ کی تصویر یہاں نہیں کھلی۔" },
+  document: { en: "Sorry, I can't open files here.", roman_ur: "Maazrat, main yahan file nahi khol sakta.", ur: "معذرت، میں یہاں فائل نہیں کھول سکتا۔" },
 };
 
 const INSTEAD: Record<SentAs, Lines> = {
@@ -22,6 +23,7 @@ const INSTEAD: Record<SentAs, Lines> = {
     ur: "اس چیز کا اسکرین شاٹ بھیج دیں تو میں ابھی مدد کر سکتا ہوں۔",
   },
   photo: { en: "If you send it once more, I can help you right away.", roman_ur: "Dobara bhej dein to main abhi madad kar sakta hoon.", ur: "دوبارہ بھیج دیں تو میں ابھی مدد کر سکتا ہوں۔" },
+  document: { en: "If you send a screenshot of it, I can help you right away.", roman_ur: "Us ka screenshot bhej dein to main abhi madad kar sakta hoon.", ur: "اس کا اسکرین شاٹ بھیج دیں تو میں ابھی مدد کر سکتا ہوں۔" },
 };
 
 function teamLine(sentAs: SentAs, status: ShopStatus): Lines {
@@ -47,6 +49,7 @@ export const UNOPENED_REASON: Record<SentAs, string> = {
   voice: "Sent a voice note the bot couldn't make out",
   video: "Sent a video the bot couldn't open",
   photo: "Sent a photo the bot couldn't open",
+  document: "Sent a file, such as a PDF, which the bot can't open",
 };
-export const whereItIs = (sentAs: SentAs): string =>
-  `Their ${sentAs === "voice" ? "voice note" : sentAs}: only in the chat on the bot's phone, please ${sentAs === "voice" ? "listen to" : "look at"} it.`;
+const NAMED: Record<SentAs, string> = { voice: "voice note", video: "video", photo: "photo", document: "file" };
+export const whereItIs = (sentAs: SentAs): string => `Their ${NAMED[sentAs]}: only in the chat on the bot's phone, please ${sentAs === "voice" ? "listen to" : "look at"} it.`;

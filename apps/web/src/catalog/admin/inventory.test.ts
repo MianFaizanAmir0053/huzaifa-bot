@@ -13,6 +13,7 @@ const row = (variantId: string, stockQty: number, extra: Partial<InventoryRow> =
   sizeLabel: "M",
   pricePkr: 100,
   stockQty,
+  setAside: 0,
   ...extra,
 });
 

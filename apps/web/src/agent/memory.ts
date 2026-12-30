@@ -5,6 +5,7 @@ import { productsByCode } from "../catalog/codes";
 import type { CatalogItem } from "../catalog/search";
 import { productLabel } from "../catalog/styles";
 import type { SentAs } from "../conversations/sent-as";
+import { hideAccounts, hidePrivate, speaksOfAccount } from "../orders/accounts";
 import { productHref } from "../storefront/types";
 
 export type StoredMessage = {
@@ -47,22 +48,31 @@ function howItCame({ contentType, sentAs, text }: StoredMessage): string {
   return sentAs ? `[sent a ${sentAs} that didn't open]` : "";
 }
 
+// "Meezan Bank", and the number in the next message: does one of those the team wrote in a row speak of an account?
+function typedAccount(messages: readonly StoredMessage[], index: number): boolean {
+  const ours = (at: number) => messages[at]?.source === "human";
+  let [from, to] = [index, index];
+  while (ours(from - 1)) from -= 1;
+  while (ours(to + 1)) to += 1;
+  return messages.slice(from, to + 1).some(({ text }) => speaksOfAccount(text ?? ""));
+}
+
 export function historyFromMessages(messages: readonly StoredMessage[], excludeId?: string): HistoryLine[] {
   const lines: HistoryLine[] = [];
-  for (const message of messages) {
+  for (const [index, message] of messages.entries()) {
     if (message.id === excludeId || message.source === "system") continue;
     const text = message.text?.trim() ?? "";
     if (LEGACY_ALERT.test(text)) continue;
     if (message.direction === "inbound") {
       lines.push({ role: "customer", text: [howItCame(message), text].filter(Boolean).join(" ") });
     } else if (message.source === "human") {
-      lines.push({ role: "owner", text: text || "[sent a photo]" });
+      lines.push({ role: "owner", text: hideAccounts(text, typedAccount(messages, index)) || "[sent a photo]" });
     } else if (message.contentType === "image") {
       // Product cards: the caption (name/price/sizes) is what the customer saw.
       lines.push({ role: "assistant", text: `[product photo] ${text.replace(LINK, "[link]").replace(/\n+/g, " | ")}` });
     } else if (text) {
       // A list of pieces: their numbers and names; prices and sizes are in the product data.
-      const { words, cards } = readCards(text.replace(SIZE_CHART, "[size chart]"));
+      const { words, cards } = readCards(hidePrivate(text).replace(SIZE_CHART, "[size chart]"));
       const list = cards.length ? `[product list: ${cards.map((card) => card.split("\n")[0]).join("; ")}]` : "";
       lines.push({ role: "assistant", text: [words.replace(LINK, "[link]"), list].filter(Boolean).join(" ") });
     }
@@ -125,24 +135,25 @@ export function sinceTheirPicture(messages: readonly StoredMessage[]): StoredMes
   return messages.slice(messages.findLastIndex(({ direction, contentType, sentAs }) => direction === "inbound" && (contentType === "image" || sentAs === "photo" || sentAs === "video")) + 1);
 }
 
-// The bot's messages (not the owner's) in its last `turns` replies, newest first.
-function lastBotMessages(messages: readonly StoredMessage[], turns: number): StoredMessage[] {
-  const found: StoredMessage[] = [];
-  let botTurns = 0;
+// The bot's last `turns` replies (not the owner's), and the messages of each, newest first.
+export function lastReplies(messages: readonly StoredMessage[], turns: number): StoredMessage[][] {
+  const replies: StoredMessage[][] = [];
   let inBotTurn = false;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
     if (message.direction === "inbound") {
-      if (inBotTurn && ++botTurns >= turns) break;
+      if (inBotTurn && replies.length >= turns) break;
       inBotTurn = false;
       continue;
     }
     if (message.source !== "agent") continue;
+    if (!inBotTurn) replies.push([]);
     inBotTurn = true;
-    found.push(message);
+    replies.at(-1)!.push(message);
   }
-  return found;
+  return replies;
 }
+const lastBotMessages = (messages: readonly StoredMessage[], turns: number): StoredMessage[] => lastReplies(messages, turns).flat();
 
 // The bot's messages in its last reply, newest first.
 export function lastReplyMessages(messages: readonly StoredMessage[]): StoredMessage[] {

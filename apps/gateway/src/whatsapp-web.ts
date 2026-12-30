@@ -26,14 +26,17 @@ const { Client, LocalAuth, MessageMedia } = pkg;
 type WebClient = InstanceType<typeof Client>;
 
 // What reaches the brain besides typed messages: photos, voice notes (it writes them down) and videos (as one picture of
-// their moments). Bigger files stay on the phone, for the team to look at. Stickers, GIFs, documents etc. are ignored;
-// neither is ever downloaded, so large media never enters gateway memory.
+// their moments). Bigger files stay on the phone, for the team to look at, and so do documents: the customer hears that,
+// as many banks give the receipt of a payment as a PDF. Stickers, GIFs etc. are ignored. None of these is ever
+// downloaded, so large media never enters gateway memory.
 type MediaKind = { is: NonNullable<TransportMessage["unopened"]>; maxBytes: number; timeoutMs: number };
 const PHOTO: MediaKind = { is: "photo", maxBytes: 10 * 1024 * 1024, timeoutMs: 30_000 };
 const VOICE: MediaKind = { is: "voice", maxBytes: MAX_VOICE_BYTES, timeoutMs: 30_000 };
 const VIDEO: MediaKind = { is: "video", maxBytes: 16 * 1024 * 1024, timeoutMs: 60_000 };
 // "ptt" is a voice note, "audio" a sound file, "ptv" one of the round videos.
 const MEDIA_KINDS: Record<string, MediaKind | undefined> = { image: PHOTO, ptt: VOICE, audio: VOICE, video: VIDEO, ptv: VIDEO };
+// Some send a screenshot as a file, to keep it sharp.
+const PICTURE_FILE = /^image\/(?:jpeg|png|webp)$/;
 // Anything the owner sends that a customer sees means a person is handling the chat, voice notes included.
 const OWNER_PLACEHOLDERS: Record<string, string> = {
   ptt: "[voice note]",
@@ -375,8 +378,8 @@ export class WhatsAppWebTransport implements WhatsAppTransport {
   // The photo, sound or video that came with a message, in the form the brain takes it. One that can't be had or opened is
   // named instead, so the customer hears about it and the team looks at it on the phone.
   private async openMedia(message: Message): Promise<Pick<TransportMessage, "media" | "fromVideo" | "voice" | "unopened">> {
-    const kind = MEDIA_KINDS[message.type];
-    if (!kind) return {};
+    const kind = kindOf(message);
+    if (!kind) return message.type === "document" ? { unopened: "document" } : {};
     try {
       const file = await download(message, kind);
       if (kind === VOICE) return { voice: file };
@@ -833,15 +836,25 @@ async function download(message: Message, { maxBytes, timeoutMs }: MediaKind): P
   return { mimeType: downloaded.mimetype, dataBase64: downloaded.data, fileName: downloaded.filename ?? undefined };
 }
 
+type RawData = { caption?: unknown; filename?: unknown; mimetype?: unknown };
+const rawOf = (message: Message): RawData => (message.rawData ?? {}) as RawData;
+
+function kindOf(message: Message): MediaKind | undefined {
+  return message.type === "document" ? (PICTURE_FILE.test(String(rawOf(message).mimetype)) ? PHOTO : undefined) : MEDIA_KINDS[message.type];
+}
+
 // A GIF is a joke or a wave, not a question about a piece.
 function isAnswered(message: Message): boolean {
-  return message.type === "chat" || (MEDIA_KINDS[message.type] !== undefined && !message.isGif);
+  return message.type === "chat" || message.type === "document" || (MEDIA_KINDS[message.type] !== undefined && !message.isGif);
 }
 
 // The words of a message, or those under its photo or video. Without its file, the body is a thumbnail, not words.
 function typedIn(message: Message): string | undefined {
-  const words = message.type === "chat" || message.hasMedia ? message.body : (message.rawData as { caption?: unknown } | undefined)?.caption;
-  return typeof words === "string" ? words || undefined : undefined;
+  const { caption, filename } = rawOf(message);
+  const words = message.type === "chat" || message.hasMedia ? message.body : caption;
+  if (typeof words !== "string" || !words) return undefined;
+  // Under a document without words WhatsApp may put its file name.
+  return message.type === "document" && (words === filename || /^[^\n]+\.[a-z0-9]{2,5}$/i.test(words)) ? undefined : words;
 }
 
 // Customer chats with unread messages from the last few hours, longest-waiting first.

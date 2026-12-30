@@ -38,8 +38,8 @@ describe("InboundMessageSchema", () => {
   it("needs words, or the name of what couldn't be opened", () => {
     const event = { eventId: "evt-3", messageId: "wamid-3", chatId: "923001234567@c.us", occurredAt: "2026-09-28T00:00:00.000Z", type: "text" };
     expect(InboundMessageSchema.safeParse({ ...event, text: " " }).success).toBe(false);
-    expect(InboundMessageSchema.safeParse({ ...event, unopened: "document" }).success).toBe(false);
-    expect(InboundMessageSchema.parse({ ...event, unopened: "voice" }).unopened).toBe("voice");
+    expect(InboundMessageSchema.safeParse({ ...event, unopened: "sticker" }).success).toBe(false);
+    for (const unopened of ["voice", "document"]) expect(InboundMessageSchema.parse({ ...event, unopened }).unopened).toBe(unopened);
     expect(InboundMessageSchema.parse({ ...event, text: "hoodie hai?", spoken: true }).spoken).toBe(true);
     // As gateways from before voice notes send it.
     expect(InboundMessageSchema.safeParse({ ...event, text: "hoodie hai?" }).success).toBe(true);

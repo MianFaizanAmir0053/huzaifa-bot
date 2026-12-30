@@ -20,9 +20,10 @@ export function NavLink({ children, ...props }: ComponentProps<typeof Link>) {
   );
 }
 
-// Filter tabs: each one is a real link with its own address, so the server renders the filter.
+// Filter tabs: each one is a real link with its own address, so the server renders the filter. In a narrow window the row
+// scrolls, and the tab it cuts off says so; a scroll bar would sit on the line below the tabs.
 export function NavTabs({ className, ...props }: ComponentProps<"nav">) {
-  return <nav className={cn("flex max-w-full gap-6 overflow-x-auto shadow-[inset_0_-1px_0_var(--border)]", className)} {...props} />;
+  return <nav className={cn("flex max-w-full gap-6 overflow-x-auto shadow-[inset_0_-1px_0_var(--border)] [scrollbar-width:none]", className)} {...props} />;
 }
 
 export function NavTab({ active, className, ...props }: ComponentProps<typeof Link> & { active: boolean }) {

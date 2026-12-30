@@ -28,7 +28,9 @@ export type CatalogItem = {
   aliases: string[];
   pricePkr: number;
   createdAt: string;
-  variants: { size: string; normalizedSize: string; stockQty: number }[];
+  // `stockQty`: how many can still be sold. `setAside`: what the till counts, and the orders that hold some of them
+  // (orders/holds.ts).
+  variants: { size: string; normalizedSize: string; stockQty: number; setAside?: { counted: number; orders: readonly { id: string; number: number; quantity: number }[] } }[];
   imagePaths: string[];
   aiText: string;
   // Colour group (products.style_group): the other colours of the same design share it. Null for a design in one colour,

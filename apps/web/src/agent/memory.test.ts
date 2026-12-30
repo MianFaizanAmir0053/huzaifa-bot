@@ -223,3 +223,11 @@ describe("deliveredMessages", () => {
     expect(formatHistory(historyFromMessages(delivered, history.at(-1)!.id))).not.toMatch(/Jeans abhi|Cambric|Silk Shawl/);
   });
 });
+
+describe("historyFromMessages", () => {
+  it("leaves out an account the team typed, also in a message of its own, and keeps a tracking number", () => {
+    const team = (text: string) => row("outbound", text, { source: "human" });
+    const rows = [team("Meezan Bank"), team("0123 0456 7890 1"), row("inbound", "ok"), team("Tracking ID 772345678901")];
+    expect(historyFromMessages(rows).map(({ text }) => text)).toEqual(["Meezan Bank", "[account number]", "ok", "Tracking ID 772345678901"]);
+  });
+});

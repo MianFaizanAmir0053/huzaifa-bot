@@ -9,6 +9,7 @@ describe("how a customer's message came", () => {
       [{ fromVideo: true }, undefined],
       [{ unopened: "voice" as const }, undefined],
       [{ unopened: "photo" as const }, "ye wali hai?"],
+      [{ unopened: "document" as const }, "payment kar di"],
     ] as const) {
       const sentAs = sentAsOf(message);
       expect(readMark(withMark(text, sentAs))).toEqual({ text: text ?? null, sentAs });
@@ -30,6 +31,7 @@ describe("how a customer's message came", () => {
     expect(list("image", "🎤 ye wali")).toBe("📷 ye wali");
     expect(list("image", "🎬")).toBe("🎬 Video");
     expect(list("text", "📷")).toBe("📷 Photo");
+    expect(list("text", "📄")).toBe("📄 File");
   });
 
   it("tells the shop in the chat what was heard, what was seen, and what only the phone has", () => {
@@ -39,5 +41,6 @@ describe("how a customer's message came", () => {
     expect(describeSentAs({ type: "text", text: null, sentAs: "voice" }).unopened).toContain("Listen to it on the bot's phone");
     expect(describeSentAs({ type: "text", text: null, sentAs: "video" }).unopened).toContain("Video that didn't open here");
     expect(describeSentAs({ type: "text", text: "ye wali hai?", sentAs: "photo" }).unopened).toContain("Photo that didn't open here");
+    expect(describeSentAs({ type: "text", text: null, sentAs: "document" }).unopened).toContain("such as a PDF");
   });
 });

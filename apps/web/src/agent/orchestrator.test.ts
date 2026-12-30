@@ -734,7 +734,7 @@ describe("photo search", () => {
     expect(response.actions.map((action) => action.type)).toEqual(["text", "image", "text"]);
     expect(texts(response.actions)[1]).toBe("Ye bhi pasand aa sakte hain:\n• Emerald Lawn Kurta (green) – Rs 4,500");
     expect(repository.runs[0]?.diagnostics).toMatchObject({ photo: { hits: ["Ruby Kurta (red) 0.72"], compared: 1 } });
-    expect(repository.runs[0]?.promptVersion).toBe("agent-v21");
+    expect(repository.runs[0]?.promptVersion).toBe("agent-v22");
   });
 
   it("leaves the photo to the model alone when nothing looks like it", async () => {
@@ -1015,7 +1015,7 @@ describe("the website's chat button and product codes", () => {
     );
     expect(systemOf(bodies[0]!)).toContain("never swap in a different product");
     expect(systemOf(bodies[0]!)).toContain("write {{catalog}}");
-    expect(repository.runs[0]?.promptVersion).toBe("agent-v21");
+    expect(repository.runs[0]?.promptVersion).toBe("agent-v22");
   });
 
   it("treats an unknown code like any other words", async () => {

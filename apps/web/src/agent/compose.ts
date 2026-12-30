@@ -110,10 +110,10 @@ export function amountsIn(text: string): Set<string> {
   return new Set((text.match(/\d[\d,]*/g) ?? []).map(toAsciiDigits).filter((value) => value.length >= 2));
 }
 
-// Numbers read back as what they are: the shop's own address ("Plot 1500, Street 7") or an order number the customer
-// wrote ("order #1639"). Only in a sentence about an address, number or order, and never next to money words.
+// Numbers read back as what they are: the shop's own address ("Plot 1500, Street 7"), an order number the customer
+// wrote ("order #1639") or a tracking ID from the team. Only in a sentence about an address, number or order, and never next to money words.
 const READ_BACK_CONTEXT =
-  /\b(?:address|house|street|block|road|plot|sector|phase|flat|apartment|floor|phone|mobile|number|nambar|contact|gali|makan|mohalla|order|orders|parcel)\b|پتہ|فون|نمبر|مکان|گلی|آرڈر|پارسل/iu;
+  /\b(?:address|house|street|block|road|plot|sector|phase|flat|apartment|floor|phone|mobile|number|nambar|contact|gali|makan|mohalla|order|orders|parcel|track\w*|courier|consignment|tcs|leopards?|trax|postex)\b|پتہ|فون|نمبر|مکان|گلی|آرڈر|پارسل|ٹریکنگ/iu;
 const MONEY_WORDS = /\b(?:rs|pkr|rupees?|rupay|rupaye|price|prices|qeemat|keemat|charges?|fee|off|discount|advance|payment|pay|total|cod|cash|free)\b|روپے|قیمت|₨/iu;
 
 // Numbers in the shop's own product names ("Levi's 511 Jeans"), each with the words before it there.
@@ -176,7 +176,8 @@ function cleanClauses(sentence: string, isClean: (clause: string) => boolean): s
 
 function violations(sentence: string, allowed: ReadonlySet<string>, examples?: string, readBack: ReadonlySet<string> = new Set(), models: ModelNumbers = new Map()): Violation[] {
   const hasProduct = /\{\{\s*product\s*:/i.test(sentence);
-  const masked = maskTags(sentence);
+  // "Payment ke baad order #1001 dispatch hoga": a number marked like that is no amount.
+  const masked = maskTags(sentence).replace(/#\s?(\d{3,7})(?!\d)/g, (marked, number: string) => (readBack.has(number) ? " ⟪order⟫ " : marked));
   const found: Violation[] = [];
   // A shop-published number is fine in a policy sentence, never in a sentence about a product.
   const policyAmounts = hasProduct || !POLICY_CONTEXT.test(masked) ? new Set<string>() : allowed;
@@ -659,7 +660,8 @@ function renderMessage(written: string, input: ComposeInput, issues: Set<string>
       // "Size L is in stock", where it opens the sentence.
       if (/(?:^|[.!?\n])[\s*_]*$/.test(raw.slice(0, offset))) fact = fact.replace(/^\p{Ll}/u, (letter) => letter.toUpperCase());
       // Models often run straight on after the fact ("...available hai Team aap se..."): end the sentence for them.
-      if (/^\s+\p{Lu}/u.test(raw.slice(offset + match.length))) return `${fact}.`;
+      const after = raw.slice(offset + match.length);
+      if (/^\s+\p{Lu}/u.test(after) && !/^\s+(?:hai|hain|available)(?![\p{L}\p{N}])/iu.test(after)) return `${fact}.`;
       return `${fact}${FACT_END}`;
     }
     return `*${context.nameOf(fresh)}*`;
