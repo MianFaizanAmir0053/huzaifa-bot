@@ -6,10 +6,12 @@ import pkg from "whatsapp-web.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TransportMessage, TransportOwnerMessage } from "./transport.js";
 import { killBrowser } from "./kill-browser.js";
+import { clearLeftoverLock } from "./profile-lock.js";
 import { videoMoments } from "./video-moments.js";
 import { catchUpSince, WhatsAppWebTransport, type WhatsAppWebOptions } from "./whatsapp-web.js";
 
 vi.mock("./kill-browser.js", () => ({ killBrowser: vi.fn(async () => undefined) }));
+vi.mock("./profile-lock.js", () => ({ clearLeftoverLock: vi.fn(() => null) }));
 vi.mock("./video-moments.js", () => ({ videoMoments: vi.fn(async () => ({ mimeType: "image/jpeg", dataBase64: "bW9tZW50cw==" })) }));
 
 const { Client, MessageMedia } = pkg;
@@ -388,6 +390,21 @@ function chat(id: string, messages: Array<Record<string, unknown>>, overrides: R
 describe("liveness", () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("frees the session folder of an earlier container before every start of the browser", async () => {
+    const freed = vi.mocked(clearLeftoverLock);
+    freed.mockClear();
+    freed.mockReturnValueOnce("0a1b2c3d4e5f");
+    const { transport } = await startedTransport();
+    const restarted = transport.reinitialize();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await restarted;
+    const folder = join(tmpdir(), "huzaifa-gateway-test-auth", "session");
+    expect(freed.mock.calls).toEqual([[folder], [folder]]);
+    expect(browserStarts).toHaveBeenCalledTimes(2);
+    expect(freed.mock.invocationCallOrder[0]).toBeLessThan(browserStarts.mock.invocationCallOrder[0]!);
+    expect(freed.mock.invocationCallOrder[1]).toBeLessThan(browserStarts.mock.invocationCallOrder[1]!);
   });
 
   it("restarts the browser on the same session after about three minutes without a healthy answer, not after a blip", async () => {
