@@ -19,8 +19,8 @@ export type TransportMessage = {
   fromVideo?: boolean;
   // The sound of a voice note, for the brain to write down.
   voice?: GatewayMedia;
-  // They sent this too, and it couldn't be downloaded or opened.
-  unopened?: "photo" | "voice" | "video";
+  // They sent this too, and it couldn't be downloaded or opened. A document never is.
+  unopened?: "photo" | "voice" | "video" | "document";
   // The words of the message this one replies to, such as a product card's caption.
   quotedText?: string;
 };

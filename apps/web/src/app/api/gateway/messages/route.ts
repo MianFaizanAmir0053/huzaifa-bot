@@ -7,10 +7,11 @@ import { createInboundImageLoader } from "@/catalog/inbound-media";
 import { createSupabaseBrainRepository } from "@/catalog/repository";
 import { getAppBaseUrl, getServerEnvironment, getVisionEnvironment } from "@/config/env";
 import { createSupabaseServiceClient, productImagePublicUrl } from "@/lib/supabase/service";
+import { SupabaseOrderStore } from "@/orders/store";
 import { verifyGatewaySignature } from "@/security/gateway-signature";
 import { readLimitedBody } from "@/security/request-body";
 import { sendGatewayMessage } from "@/gateway/admin-client";
-import { DEFAULT_SHOP_SETTINGS } from "@/shop/settings";
+import { botTakesOrders, DEFAULT_SHOP_SETTINGS } from "@/shop/settings";
 import { loadShopSettings } from "@/shop/settings-store";
 
 export const runtime = "nodejs";
@@ -73,6 +74,8 @@ export async function POST(request: Request): Promise<Response> {
       // A localhost or private address is ignored, so a laptop setup never sends customers dead links.
       siteUrl: publicSiteUrl(getAppBaseUrl()),
       loadImage: createInboundImageLoader(service),
+      // Switched on under Admin → Shop info, together with the account numbers: the bot takes orders up to the payment.
+      orders: botTakesOrders(shop) ? new SupabaseOrderStore(service) : undefined,
       // Without an AI key the bot answers with rules (greetings, search, closest items, handoff).
       agent: vision.chatKeys.length
         ? {

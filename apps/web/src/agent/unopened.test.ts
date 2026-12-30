@@ -66,6 +66,16 @@ describe("a voice note nobody could make out", () => {
   });
 });
 
+describe("a file, such as a PDF", () => {
+  it("is never left without an answer: the team looks at it, and a screenshot helps at once", async () => {
+    const { said: answer, alert, bodies } = await send("", { unopened: "document" }, []);
+    expect(answer).toBe("Maazrat, main yahan file nahi khol sakta. Team usay dekh kar jald isi chat mein jawab degi. Us ka screenshot bhej dein to main abhi madad kar sakta hoon.");
+    expect(bodies).toEqual([]);
+    expect(alert).toContain("Reason: Sent a file, such as a PDF, which the bot can't open");
+    expect(alert).toContain("Their file: only in the chat on the bot's phone, please look at it.");
+  });
+});
+
 describe("a photo or video that didn't open", () => {
   it("doesn't keep the words sent with it from being answered", async () => {
     const { said: answer, alert, bodies } = await send("BDG hoodie kitne ki hai?", { unopened: "photo" }, [reply({ messages: ["Ji, qeemat ye hai 👇"], show_products: ["P1"] })]);

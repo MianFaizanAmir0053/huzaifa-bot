@@ -57,8 +57,9 @@ export const InboundMessageSchema = z
     spoken: z.boolean().optional(),
     // The picture shows moments of a video they sent, in order.
     fromVideo: z.boolean().optional(),
-    // They sent this too, and it couldn't be opened or made out: only the team can, on the phone.
-    unopened: z.enum(["photo", "voice", "video"]).optional(),
+    // They sent this too, and it couldn't be opened or made out: only the team can, on the phone. A document (a PDF
+    // receipt) is never opened.
+    unopened: z.enum(["photo", "voice", "video", "document"]).optional(),
     // The words of the messages they replied to (a product card's caption), oldest first: what "ye wali" is about.
     quoted: z.array(z.string().min(1).max(1_000)).max(3).optional(),
   })

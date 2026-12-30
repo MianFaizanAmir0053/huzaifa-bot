@@ -106,7 +106,8 @@ export function ShopForm({ settings, action }: { settings: ShopSettings; action:
           </div>
           <Field>
             <FieldLabel htmlFor="shop-payment">Payment</FieldLabel>
-            <Textarea id="shop-payment" name="payment" defaultValue={settings.payment} rows={2} maxLength={800} placeholder="Cash on delivery? Bank transfer, JazzCash, Easypaisa?" />
+            <Textarea id="shop-payment" name="payment" defaultValue={settings.payment} rows={2} maxLength={800} placeholder="Cash on delivery? Bank transfer, JazzCash, Easypaisa?" aria-describedby="shop-payment-help" />
+            <FieldDescription id="shop-payment-help">Shown on the website and quoted by the bot. If the bot takes orders (below), buyers pay before you dispatch, so say the same here. No account numbers in this box.</FieldDescription>
           </Field>
           <Field>
             <FieldLabel htmlFor="shop-returns">Returns / exchange</FieldLabel>
@@ -115,6 +116,27 @@ export function ShopForm({ settings, action }: { settings: ShopSettings; action:
           <Field>
             <FieldLabel htmlFor="shop-other-faq">Other questions customers ask</FieldLabel>
             <Textarea id="shop-other-faq" name="otherFaq" defaultValue={settings.otherFaq} rows={4} maxLength={3000} placeholder="Stitching, custom sizes, wholesale, gift wrapping..." />
+          </Field>
+        </FieldGroup>
+      </Section>
+
+      <Section
+        title="Orders in the chat"
+        description="The bot asks a buyer for their name, address and phone number, sends the total with your account numbers, and passes the payment screenshot on to you. You check that the money arrived, then dispatch."
+      >
+        <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor="shop-accounts">Account numbers customers pay to</FieldLabel>
+            <Textarea id="shop-accounts" name="paymentAccounts" defaultValue={settings.paymentAccounts} rows={5} maxLength={1000} autoComplete="off" aria-describedby="shop-accounts-help" placeholder={"Bank name\nAccount title\nAccount number or IBAN"} />
+            <FieldDescription id="shop-accounts-help">Sent exactly as you write it here, once the order is complete. It isn&apos;t shown on the website or given to the AI.</FieldDescription>
+          </Field>
+          <Field orientation="horizontal">
+            <NativeCheckbox id="shop-takes-orders" name="takesOrders" defaultChecked={settings.takesOrders} />
+            <FieldLabel htmlFor="shop-takes-orders" className="font-normal">The bot takes orders and asks for the payment</FieldLabel>
+          </Field>
+          <Field orientation="horizontal">
+            <NativeCheckbox id="shop-check-size" name="checkSizeFirst" defaultChecked={settings.checkSizeFirst} />
+            <FieldLabel htmlFor="shop-check-size" className="font-normal">If a piece has no size recorded, my team checks it before the customer pays</FieldLabel>
           </Field>
         </FieldGroup>
       </Section>

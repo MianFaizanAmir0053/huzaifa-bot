@@ -3,6 +3,7 @@ import { cache } from "react";
 import { isMissingSchema } from "@/catalog/repository";
 import { hasUnknownSizes, isInStock } from "@/catalog/search";
 import { createSupabaseServiceClient, productImagePublicUrl } from "@/lib/supabase/service";
+import { loadHolds, withoutHeld, type Holds } from "@/orders/holds";
 import { DEFAULT_SHOP_SETTINGS, type ShopSettings } from "@/shop/settings";
 import { loadShopSettings } from "@/shop/settings-store";
 import { isOnSale, type StoreItem } from "./filter";
@@ -50,7 +51,7 @@ export function forgetStoreCatalog(): void {
   cached = undefined;
 }
 
-function toItem(row: Row): StoreItem {
+function toItem(row: Row, holds: Holds): StoreItem {
   // A "photo coming soon" picture (photos/store.ts) is for the WhatsApp bot. The site draws the garment instead.
   const images = row.product_images.filter((image) => image.sample !== true).sort((a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id));
   return {
@@ -68,7 +69,7 @@ function toItem(row: Row): StoreItem {
     featured: row.featured ?? false,
     styleGroup: row.style_group ?? null,
     createdAt: row.created_at,
-    variants: row.product_variants.map((variant) => ({ size: variant.size_label, normalizedSize: variant.normalized_size, stockQty: variant.stock_qty })),
+    variants: withoutHeld(row.id, row.product_variants.map((variant) => ({ size: variant.size_label, normalizedSize: variant.normalized_size, stockQty: variant.stock_qty })), holds),
     imagePaths: images.map((image) => image.storage_path),
     aiText: images.map((image) => image.ai_description ?? "").join(" ").trim(),
   };
@@ -76,6 +77,8 @@ function toItem(row: Row): StoreItem {
 
 async function fetchItems(columns: string): Promise<StoreItem[]> {
   const client = createSupabaseServiceClient();
+  // Pieces that somebody has paid for are no longer for sale.
+  const holding = loadHolds(client);
   const items: StoreItem[] = [];
   for (let from = 0; from < MAX_PRODUCTS; from += PAGE) {
     const { data, error } = await client
@@ -91,7 +94,8 @@ async function fetchItems(columns: string): Promise<StoreItem[]> {
       if (columns !== BASE_COLUMNS && isMissingSchema(error)) return fetchItems(BASE_COLUMNS);
       throw new Error(`Could not load the catalog: ${error.message}`);
     }
-    items.push(...data.map(toItem));
+    const holds = await holding;
+    items.push(...data.map((row) => toItem(row, holds)));
     if (data.length < PAGE) break;
   }
   return items;

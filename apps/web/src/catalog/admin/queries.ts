@@ -1,6 +1,7 @@
 import "server-only";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { productImagePublicUrl } from "@/lib/supabase/service";
+import { loadHolds, setAsideOf } from "../../orders/holds";
 import { readStoredSuggestion, type StoredSuggestion } from "../image-suggestions";
 import { readAllProducts, readStoreFields, readWithStoreColumns, type StoreColumns } from "./catalog-data";
 import type { InventoryRow } from "./inventory";
@@ -116,7 +117,7 @@ export async function listAdminProducts(params: ListParams): Promise<{ page: Pag
 }
 
 // The first real photo of each. A sample picture ("photo coming soon") doesn't count: those get the website's drawing.
-async function loadThumbnails(productIds: string[]): Promise<Map<string, string>> {
+export async function loadThumbnails(productIds: string[]): Promise<Map<string, string>> {
   if (!productIds.length) return new Map();
   const supabase = await createSupabaseServerClient();
   const { data, error } = await supabase
@@ -204,11 +205,15 @@ export async function listProductsForExport(): Promise<CsvProduct[]> {
 // Every size of every product that isn't archived, by product code.
 export async function listInventory(): Promise<InventoryRow[]> {
   type Row = { id: string; sku: string; name: string; color: string | null; price_pkr: number; status: "draft" | "active"; product_variants: { id: string; size_label: string; normalized_size: string; stock_qty: number }[] };
-  const rows = await readAllProducts<Row>("id, sku, name, color, price_pkr, status, product_variants(id, size_label, normalized_size, stock_qty)", { column: "status", in: ["draft", "active"] });
+  const [rows, holds] = await Promise.all([
+    readAllProducts<Row>("id, sku, name, color, price_pkr, status, product_variants(id, size_label, normalized_size, stock_qty)", { column: "status", in: ["draft", "active"] }),
+    loadHolds(await createSupabaseServerClient()),
+  ]);
   return rows
     .sort((a, b) => a.sku.localeCompare(b.sku, "en", { numeric: true }))
-    .flatMap((row) =>
-      [...row.product_variants]
+    .flatMap((row) => {
+      const setAside = setAsideOf(row.id, row.product_variants.map((variant) => ({ size: variant.size_label, normalizedSize: variant.normalized_size, stockQty: variant.stock_qty })), holds);
+      return [...row.product_variants]
         .sort((a, b) => compareSizes(a.normalized_size, b.normalized_size))
         .map((variant) => ({
           variantId: variant.id,
@@ -220,6 +225,7 @@ export async function listInventory(): Promise<InventoryRow[]> {
           sizeLabel: variant.size_label,
           pricePkr: row.price_pkr,
           stockQty: variant.stock_qty,
-        })),
-    );
+          setAside: setAside.get(variant.normalized_size) ?? 0,
+        }));
+    });
 }

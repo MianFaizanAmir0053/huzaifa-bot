@@ -222,11 +222,27 @@ describe("photos, voice notes and videos", () => {
     }
   });
 
-  it("leaves GIFs, stickers and documents alone, without downloading them", async () => {
+  it("leaves GIFs and stickers alone, without downloading them", async () => {
     const downloadMedia = vi.fn(async () => clip);
-    for (const message of [{ type: "video", isGif: true, body: "haha" }, { type: "sticker" }, { type: "document", body: "invoice.pdf" }])
-      expect(await handedOver({ ...message, hasMedia: true, downloadMedia })).toBeUndefined();
+    for (const message of [{ type: "video", isGif: true, body: "haha" }, { type: "sticker" }]) expect(await handedOver({ ...message, hasMedia: true, downloadMedia })).toBeUndefined();
     expect(downloadMedia).not.toHaveBeenCalled();
+  });
+
+  it("names a document without downloading it, and never takes its file name for words", async () => {
+    const downloadMedia = vi.fn(async () => clip);
+    const pdf = { type: "document", hasMedia: true, downloadMedia };
+    expect(await handedOver({ ...pdf, body: "", rawData: { mimetype: "application/pdf" } })).toEqual({ unopened: "document" });
+    expect(await handedOver({ ...pdf, body: "Receipt 28 Dec", rawData: { mimetype: "application/pdf", filename: "Receipt 28 Dec" } })).toEqual({ unopened: "document" });
+    expect(await handedOver({ ...pdf, body: "invoice.pdf" })).toEqual({ unopened: "document" });
+    expect(await handedOver({ ...pdf, body: "payment kar di hai", rawData: { filename: "invoice.pdf" } })).toEqual({ text: "payment kar di hai", unopened: "document" });
+    expect(downloadMedia).not.toHaveBeenCalled();
+  });
+
+  it("takes a picture sent as a document for a photo", async () => {
+    const picture = { mimetype: "image/png", data: "AAAA", filename: "Screenshot.png" };
+    const sent = { type: "document", hasMedia: true, body: "Screenshot.png", rawData: { mimetype: "image/png", filename: "Screenshot.png" } };
+    expect(await handedOver({ ...sent, downloadMedia: async () => picture })).toEqual({ media: { mimeType: "image/png", dataBase64: "AAAA", fileName: "Screenshot.png" } });
+    expect(await handedOver({ ...sent, downloadMedia: async () => undefined })).toEqual({ unopened: "photo" });
   });
 
   it("names what it couldn't get or open, and never takes a thumbnail for words", async () => {

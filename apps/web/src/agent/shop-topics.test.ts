@@ -18,6 +18,8 @@ describe("shopTopicsIn", () => {
     ["cash on delivery hai? delivery kitne din mein?", ["delivery", "payment"]],
     ["Can I return or exchange if the size is wrong?", ["returns"]],
     ["wapas kar sakte hain?", ["returns"]],
+    ["I want my money back", ["returns"]],
+    ["paise mujhe wapas milenge?", ["returns"]],
     ["Where is your shop located?", ["address"]],
     ["shop kahan hai?", ["address"]],
     ["دکان کہاں ہے؟", ["address"]],
@@ -37,6 +39,15 @@ describe("what the shop has filled in", () => {
 
   it("leaves what's empty to the team", () => {
     expect(answerShopTopics(["delivery", "payment", "address"], { ...DEFAULT_SHOP_SETTINGS, payment: "Cash on delivery." }, "")).toEqual({ known: ["Cash on delivery."], unknown: ["delivery", "address"] });
+  });
+
+  it("doesn't answer how many days with the charge alone", () => {
+    const onlyCharge = { ...DEFAULT_SHOP_SETTINGS, deliveryFeePkr: 250 };
+    const answer = (text: string, shop = onlyCharge) => answerShopTopics(shopTopicsIn(text), shop, "Rs 250", text);
+    expect(answer("delivery kitne din mein hogi?")).toEqual({ known: [], unknown: ["delivery"] });
+    expect(answer("delivery charges kitne hain aur kitne din lagenge?")).toEqual({ known: ["Delivery charge: Rs 250."], unknown: ["delivery"] });
+    expect(answer("delivery kitne ki hai?")).toEqual({ known: ["Delivery charge: Rs 250."], unknown: [] });
+    expect(answer("delivery kitne din mein hogi?", filled).unknown).toEqual([]);
   });
 
   it("names every gap for the model, and none once all is filled in", () => {

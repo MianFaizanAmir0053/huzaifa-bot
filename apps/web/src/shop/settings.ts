@@ -51,10 +51,20 @@ export const ShopSettingsSchema = z.object({
   // Orders with items worth at least this much ship free, shown on the website and quoted by the bot; null = no
   // free-delivery threshold.
   freeDeliveryFromPkr: z.number().int().min(0).max(10_000_000).nullable().default(null),
+  // The bot takes orders in the chat itself (orders/desk.ts): it asks for the name, address and phone number, sends the
+  // total with the accounts below, and gives the team the payment screenshot. Off: the team finishes every order by hand.
+  takesOrders: z.boolean().default(false),
+  // Where customers pay, sent to them exactly as written here. Never shown on the website, nor given to the AI.
+  paymentAccounts: text(1000),
+  // A piece whose sizes aren't recorded: the team looks for the size before the customer is told where to pay.
+  checkSizeFirst: z.boolean().default(false),
   // The catalog website (edited in /admin/storefront). The policies above (delivery, payment, returns) show there too.
   storefront: StorefrontSettingsSchema.default(() => StorefrontSettingsSchema.parse({})),
 });
 export type ShopSettings = z.infer<typeof ShopSettingsSchema>;
+
+// Only with accounts to send: the switch alone changes nothing.
+export const botTakesOrders = (shop: Pick<ShopSettings, "takesOrders" | "paymentAccounts">): boolean => shop.takesOrders && shop.paymentAccounts !== "";
 
 export const DEFAULT_SHOP_SETTINGS: ShopSettings = ShopSettingsSchema.parse({
   shopName: "Huzaifa Collection",
@@ -84,6 +94,18 @@ export function karachiTime(now: Date): { day: (typeof DAY_KEYS)[number]; hour: 
 export function karachiDayStart(now: Date): Date {
   const local = new Date(now.getTime() + 5 * 60 * 60 * 1_000);
   return new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) - 5 * 60 * 60 * 1_000);
+}
+
+// What the owner should look at again, said when they save. None of it stops the bot.
+export function settingsHints(shop: ShopSettings): string[] {
+  const hints: string[] = [];
+  const hours = (shop.closeHour - shop.openHour + 24) % 24;
+  // "Closes: 10am", where 10pm was meant.
+  if (hours > 16) hints.push(`The shop counts as open from ${hourLabel(shop.openHour)} to ${hourLabel(shop.closeHour)}, ${hours} hours a day: check "Closes".`);
+  if (!botTakesOrders(shop)) return hints;
+  if (shop.deliveryFeePkr === null) hints.push("No delivery charge is set: buyers read that your team will tell them.");
+  if (/\bcash\s+on\s+delivery\b|\bcod\b/i.test(shop.payment)) hints.push('Your "Payment" text mentions cash on delivery, but the bot asks buyers to pay first: check that the two fit.');
+  return hints;
 }
 
 export type ShopStatus = { open: boolean; nowLabel: string; hoursLabel: string; nextOpenLabel: string | null };

@@ -6,10 +6,10 @@ import { browseCatalog, isInStock, searchCatalog, type CatalogItem, type SearchO
 import { productLabel, type StyleIndex } from "../catalog/styles";
 import { namedAt, nameWords, productsIn } from "../catalog/words";
 import { amountsIn, composeReply, publishedLinks, refFor, withoutOrderLinks, type ComposeInput, type ComposeResult, type ProductRefs } from "./compose";
-import { clearLanguage } from "./fallback";
+import { clearLanguage, hasRomanUrdu } from "./fallback";
 import { asksSize } from "./fit";
 import { asksForPhoto, promisesPhoto, saysOn, withholdsPrice } from "./follow-ups";
-import { claimsOrderPlaced } from "./order-claims";
+import { claimsOrderPlaced, promisesAccount } from "./order-claims";
 import { ABOUT_PICTURE, differentPieces, namedInPicture, pictureReason, saysHasNot, unsureReply, withoutSizeQuestion, type SeenPicture } from "./pictures";
 import { asksWhich, WHICH } from "./places";
 import { agentResponseSchema, buildSystemInstruction, describeFilters, LANGUAGE_NAMES, pictureResponseSchema, productLine, videoResponseSchema } from "./prompt";
@@ -69,6 +69,12 @@ export type AgentInput = {
   sizeFor?: ComposeInput["sizeFor"];
   // "The team will confirm your order in this chat", when the model hands an order over but only links the website.
   orderHandoff?: (language: Language) => string;
+  // The system takes orders itself, right below the reply (orders/desk.ts), and the numbers of theirs, with the tracking
+  // IDs the team wrote, which the reply may name.
+  takesOrders?: boolean;
+  orderNumbers?: readonly string[];
+  // The number of an order that the team has confirmed or sent already: the reply may say so (order-claims.ts).
+  settledOrder?: string;
   // Colours of one design (catalog/styles.ts): one card per design, and the other colours named.
   styles?: StyleIndex;
   // The customer asks to see the cards already sent again (compose.ts asksToSeeAgain).
@@ -239,7 +245,7 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
   const deadline = started + (input.budgetMs ?? 30_000);
   const [model, ...fallbackModels] = input.models;
   if (!model) throw new GeminiError("No Gemini model configured", "http", 404);
-  const systemInstruction = buildSystemInstruction(input.shop, { siteUrl: input.siteUrl });
+  const systemInstruction = buildSystemInstruction(input.shop, { siteUrl: input.siteUrl, takesOrders: input.takesOrders });
   const { shop } = input;
   // A link the shop wrote in its own Shop info (its Instagram page, say) may be quoted; the model types no other.
   const allowedLinks = shopLinks(shop);
@@ -248,7 +254,7 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
   const policyAmounts = policyAmountsOf(shop);
   // Numbers that may be read back as what they are, never as money: the shop's own address and "about" numbers, and
   // order numbers the customer just wrote.
-  const readBackNumbers = amountsIn(`${shop.about} ${shop.address} ${namedOrderNumbers(input.customerText ?? "").join(" ")}`);
+  const readBackNumbers = amountsIn(`${shop.about} ${shop.address} ${[...namedOrderNumbers(input.customerText ?? ""), ...(input.orderNumbers ?? [])].join(" ")}`);
   const firstParts: GeminiPart[] = [{ text: input.contextText }];
   const photo = (image: InboundImage): GeminiPart => ({ inline_data: { mime_type: image.mimeType, data: image.base64 } });
   if (input.image) {
@@ -333,7 +339,8 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
     }
 
     // The language it really wrote in, which the cards follow: its own label is wrong now and then.
-    const wroteIn = clearLanguage(output.messages.join(" ").replace(/\{\{[^}]*\}\}|\bhttps?:\/\/\S+/g, " "));
+    const spoken = output.messages.join(" ").replace(/\{\{[^}]*\}\}|\bhttps?:\/\/\S+/g, " ");
+    const wroteIn = clearLanguage(spoken);
     const language = wroteIn ?? input.replyIn ?? output.language;
     const { requested, reason: calledFor } = output.handoff;
     const buysIt = requested && WANTS_TO_BUY.test(calledFor);
@@ -369,10 +376,15 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
     const cards = output.show_products.map((ref) => ref.trim().toUpperCase());
     const forgotten = [input.priceOf, input.photoOf].flatMap((refs) => (refs?.some((ref) => cards.includes(ref)) ? [] : (refs ?? [])));
     const draft = { language, messages, showProducts: [...output.show_products, ...forgotten] };
-    // Only the team takes orders: a reply saying one went through would be false.
-    const orderProblems = claimsOrderPlaced(output.messages)
-      ? ["you can't take orders here; don't say an order is placed, booked or confirmed: the team confirms it with them in this chat"]
-      : [];
+    // The model takes no orders: a reply saying one went through would be false.
+    const orderProblems = !claimsOrderPlaced(output.messages, input.settledOrder)
+      ? []
+      : input.takesOrders
+        ? ["the system writes about their order itself, right below your message; never say that an order is noted, placed, booked, confirmed or paid"]
+        : ["you can't take orders here; don't say an order is placed, booked or confirmed: the team confirms it with them in this chat"];
+    if (input.takesOrders && promisesAccount(output.messages)) {
+      orderProblems.push("you have no payment account to give, and nothing follows your message: the system sends it here with the total, once they've picked a piece and given their name and address; when they ask for it, tell them that");
+    }
     // An order for an upper waits for the size; the rewrite must then really ask for it.
     const tooEarly = output.handoff.requested && Boolean(input.needsSizeFirst?.(output.handoff.reason));
     const sizeProblem = tooEarly || (sizeFirst && !asksSize(output.messages));
@@ -420,15 +432,19 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
     if (videoPieces && !composed.actions.length) return finish(composed, []);
     const issues = [...composed.issues, ...orderProblems.map((problem) => `order: ${problem}`)];
     if (sizeProblem) {
-      issues.push("size: you don't know their size for this upper yet, so don't hand the order over (handoff.requested = false) or say the team will confirm it; ask which size they wear, or their chest in inches if they aren't sure (a child's age for kids' pieces)");
+      issues.push(
+        `size: you don't know their size for this ${input.takesOrders ? "piece" : "upper"} yet, so don't hand the order over (handoff.requested = false) or say the team will confirm it; ask which size they wear, or their chest in inches if they aren't sure (a child's age for kids' pieces${input.takesOrders ? ", the waist in inches for jeans and trousers" : ""})`,
+      );
     }
     const asksKnown = Boolean(input.knownSize) && !output.handoff.requested && asksSize(output.messages);
     if (asksKnown) {
       const { ref, size } = input.knownSize!;
       issues.push(`size: they already told you they want ${ref} in size ${size}: don't ask for the size again; hand the order over now, with handoff.requested = true and reason "Wants to order: <item>, size ${size}"`);
     }
-    if (input.replyIn && wroteIn && wroteIn !== input.replyIn) {
-      issues.push(`language: they write in ${LANGUAGE_NAMES[input.replyIn]} and your reply is in ${LANGUAGE_NAMES[wroteIn]}: write every message in ${LANGUAGE_NAMES[input.replyIn]}`);
+    // "Order note le li hai" shows no language clearly, but English it isn't.
+    const inOther = wroteIn ?? (input.replyIn === "en" && hasRomanUrdu(spoken) ? "roman_ur" : undefined);
+    if (input.replyIn && inOther && inOther !== input.replyIn) {
+      issues.push(`language: they write in ${LANGUAGE_NAMES[input.replyIn]} and your reply is in ${LANGUAGE_NAMES[inOther]}: write every message in ${LANGUAGE_NAMES[input.replyIn]}`);
     }
     if (lacks) {
       issues.push(`size: ${lacks.ref} has no size ${lacks.size} in stock, so don't hand the order over (handoff.requested = false) or say the team will confirm it; say so and which sizes it has, with {{size:${lacks.ref}:${lacks.size}}} and {{sizes:${lacks.ref}}}, and ask which of those they want`);

@@ -3,8 +3,10 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireAdmin } from "@/auth/admin";
+import { NOTE_CHANGED, noteToSave } from "@/lib/note-text";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
+import { PROOF_FILTER } from "@/orders/notes";
 import type { ActionState } from "../products/actions";
 
 function refresh(conversationId: string) {
@@ -28,13 +30,16 @@ export async function resumeBot(conversationId: string): Promise<ActionState> {
 
 export async function saveInternalNote(conversationId: string, _previous: ActionState, formData: FormData): Promise<ActionState> {
   await requireAdmin();
-  const note = String(formData.get("note") ?? "").trim().slice(0, 2000);
   const supabase = await createSupabaseServerClient();
-  const { data, error } = await supabase
-    .from("conversations")
-    .update({ internal_note: note || null })
-    .eq("id", conversationId)
-    .select("id");
+  const before = await supabase.from("conversations").select("internal_note").eq("id", conversationId).maybeSingle<{ internal_note: string | null }>();
+  const note = noteToSave(formData, before.data?.internal_note ?? null);
+  if (before.data && note === null) {
+    refresh(conversationId);
+    return { error: NOTE_CHANGED };
+  }
+  const { data, error } = before.error
+    ? before
+    : await supabase.from("conversations").update({ internal_note: note?.slice(0, 2000) || null }).eq("id", conversationId).select("id");
   if (error || !data?.length) {
     return { error: error?.code === "42703" ? "Database is missing the note column. Apply the latest migration." : "Could not save the note." };
   }
@@ -53,9 +58,8 @@ export async function setLeadStatus(conversationId: string, leadId: string, stat
 }
 
 // Privacy request: remove everything we hold about one customer. Deleting the contact cascades to conversations,
-// messages, leads, handoffs and agent runs, and to any orders left from when the bot took them, with their items and
-// history (website orders have no contact, so they stay). Open orders no longer block it, as there's no Orders page
-// to finish them on; stock they took isn't given back. The customer's private photos are removed first.
+// messages, leads, handoffs, agent runs and orders with their items and history. Not while an order is paid or on its
+// way: the parcel would lose its address, and the piece would be for sale again. The private photos are removed first.
 export async function deleteCustomerData(conversationId: string): Promise<ActionState> {
   await requireAdmin();
   const supabase = await createSupabaseServerClient();
@@ -64,6 +68,18 @@ export async function deleteCustomerData(conversationId: string): Promise<Action
 
   // Admin RLS allows reading but not deleting contacts, so the delete itself uses the service role after requireAdmin.
   const service = createSupabaseServiceClient();
+  const { data: open, error: openError } = await service
+    .from("orders")
+    .select("order_number")
+    .eq("contact_id", conversation.contact_id)
+    .or(`status.in.(placed,confirmed,packed,shipped),and(status.eq.draft,${PROOF_FILTER})`)
+    .returns<{ order_number: number }[]>();
+  if (openError) return { error: "Could not check whether this customer has open orders. Nothing was removed." };
+  if (open.length) {
+    const numbers = open.map((order) => `#${order.order_number}`).join(", ");
+    return { error: open.length === 1 ? `Order ${numbers} is still open. Deliver or cancel it first.` : `Orders ${numbers} are still open. Deliver or cancel them first.` };
+  }
+
   const { data: conversations } = await service.from("conversations").select("id").eq("contact_id", conversation.contact_id);
   const conversationIds = (conversations ?? []).map((row) => row.id as string);
   const { data: media } = await service

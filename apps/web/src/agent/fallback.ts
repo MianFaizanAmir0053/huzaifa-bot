@@ -1,8 +1,10 @@
 import type { Language } from "@huzaifa/contracts";
 import { garmentSaid, hasProductIntent, hasSizeInStock, hasUnknownSizes, isInStock, type CatalogItem, type CatalogOverview, type SearchFilters, type SearchResult } from "../catalog/search";
 import { traitsOf } from "../catalog/traits";
+import { asksForAccounts } from "../orders/words";
 import type { ShopStatus } from "../shop/settings";
 import { refFor, type DraftReply, type ProductRefs } from "./compose";
+import { asksSize } from "./fit";
 import type { FollowUp } from "./follow-ups";
 import { CLOSEST_LINE } from "./pictures";
 
@@ -53,6 +55,10 @@ export function clearLanguage(text: string): Language | undefined {
   return small.length >= 2 && small.some((word) => !ALSO_URDU.has(word)) ? "en" : undefined;
 }
 
+// Too little for clearLanguage, and yet no English: "Order note le li hai, team isay jald process karay gi."
+const URDU_GRAMMAR = /(?<![a-z])(?:hai|hain|hoon|hun|aap|mein|nahi|nhi|kar|karo|karein|karen|kare|karay|karey|dein|dain|raha|rahi|rahe|tha|thi|thay|gaya|gayi|gaye|liya|diya|li|gi|ga|ge|isay|usay|isko|usko|yeh|ye|woh|kya|abhi|aur|lekin|ka|ki|ke|ko|se)(?![a-z])/gi;
+export const hasRomanUrdu = (text: string): boolean => (text.match(URDU_GRAMMAR)?.length ?? 0) > 1;
+
 // Both at once ("do you have koi black hoodie"): a reply may mix them the same way.
 export function mixesLanguages(text: string): boolean {
   const words = afterSalam(text).toLowerCase().match(/[a-z]+/g) ?? [];
@@ -85,11 +91,16 @@ const HOW_TO_ORDER = new RegExp(
   String.raw`\b${HOW}\b[^.?!\n]{0,20}\b${ORDERING}\b|\b${ORDERING}\b[^.?!\n]{0,20}\b${HOW}\b|آرڈر\s*(?:کیسے|کس\s*طرح)|(?:کیسے|کس\s*طرح)\s*آرڈر`,
   "iu",
 );
+// "Kya main order kar sakta hoon?", "can I order this?", where the bot takes the order itself.
+const CAN_ORDER = /\b(?:order|buy|khareed\w*|mangwa\w*)\s+(?:(?:kar|kr)\s+)?(?:sakt\w*|ho\s+(?:sakt\w*|jaye?\s*g[aie]|jata))\b|\bcan\s+(?:i|we)\s+(?:place\s+an?\s+)?(?:order|buy)\b|آرڈر\s*(?:کر|ہو)\s*سکت\S*/iu;
 const PLACED_ALREADY = /\b(?:cancel\w*|change|badal\w*|wapas|wapis|return|exchange|track\w*|status|check)\b|کینسل|واپس|ٹریک/iu;
 
-export function asksHowToOrder(text: string): boolean {
-  return HOW_TO_ORDER.test(text) && !PLACED_ALREADY.test(text);
+export function asksHowToOrder(text: string, here = false): boolean {
+  return (HOW_TO_ORDER.test(text) || (here && (CAN_ORDER.test(text) || asksForAccounts(text)))) && !PLACED_ALREADY.test(text);
 }
+
+// What a piece's size goes by; "size" when by no measurement (shoes).
+export type SizeAskedBy = "chest" | "waist" | "age" | "size";
 
 export type FallbackInput = {
   text: string;
@@ -109,14 +120,21 @@ export type FallbackInput = {
   // The owner's own words on what they asked about the shop (shop-topics.ts).
   shopAnswers?: string[];
   handoffAlreadyPending: boolean;
+  // "Nahi, rehne dein", with no piece in sight that they could mean.
+  letsGo?: boolean;
   // They sent something else that didn't open, and the reply says so right after this: with nothing here to answer, it
   // says only that.
   unopened?: boolean;
   // All they wrote is their exact chest, for an order the team has already.
   chestNoted?: boolean;
-  // An order that waits for the size of an upper (fit.ts): ask for it, by the chest, or by age for a kids' piece; and
-  // `which` of several they want.
-  sizeFirst?: { refs: string[]; kids?: boolean; which?: boolean };
+  // An order that waits for a size (fit.ts): ask for it, and `which` of several they want.
+  sizeFirst?: { refs: string[]; by: SizeAskedBy; which?: boolean };
+  // Asked for it already, they asked something else first: it is asked again below the answer.
+  sizeAgain?: SizeAskedBy;
+  // The bot takes orders in the chat itself (orders/desk.ts).
+  takesOrders?: boolean;
+  // What the order they have open still needs.
+  orderWaits?: string;
   // They want a piece in a size it doesn't have: they hear which sizes it has instead.
   lacking?: { ref: string; size: string };
   // Uppers whose size question goes out along with their cards: the customer's size isn't known yet.
@@ -404,11 +422,18 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
     },
     language,
   );
+  // For what goes by the waist, and for what goes by no measurement (shoes).
+  const waistQuestion = pick(
+    { en: "What's your waist in inches, or which size do you wear?", roman_ur: "Aap ki waist kitne inches hai, ya aap kaunsa size pehente hain?", ur: "آپ کی کمر کتنے انچ ہے، یا آپ کون سا سائز پہنتے ہیں؟" },
+    language,
+  );
+  const ownSize = pick({ en: "Which size do you wear?", roman_ur: "Aap kaunsa size pehente hain?", ur: "آپ کون سا سائز پہنتے ہیں؟" }, language);
   // Children's sizes go by age.
   const pieces = (shown: readonly string[]) => shown.flatMap((ref) => input.refs.byRef.get(ref) ?? []);
   const isForKids = (product: CatalogItem) => traitsOf(product).age === "kids";
   const kidsUnsized = (shown: readonly string[]) => pieces(shown).length > 0 && pieces(shown).every((product) => isForKids(product) && hasUnknownSizes(product));
   const sizeOrAge = pick({ en: "Which size, or what age is it for?", roman_ur: "Kaunsa size chahiye, ya bachay ki age kya hai?", ur: "کون سا سائز چاہیے، یا بچے کی عمر کیا ہے؟" }, language);
+  const askBy = (by: SizeAskedBy) => ({ chest: fitQuestion, waist: waistQuestion, age: sizeOrAge, size: ownSize })[by];
   const sizeQuestion = (shown: readonly string[]) =>
     kidsUnsized(shown)
       ? pick({ en: "What age is it for?", roman_ur: "Bachay ki age kya hai?", ur: "بچے کی عمر کیا ہے؟" }, language)
@@ -453,7 +478,7 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
   ];
 
   if (input.sizeFirst) {
-    const { refs, kids, which } = input.sizeFirst;
+    const { refs, by, which } = input.sizeFirst;
     const ref = refs.length === 1 ? refs[0] : undefined;
     messages.push(
       which
@@ -465,9 +490,9 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
             },
             language,
           )
-        : kids && ref
+        : by === "age" && ref
           ? `${pick({ en: "Sure!", roman_ur: "Ji zaroor!", ur: "جی ضرور!" }, language)} ${sizeOrAge} {{sizes:${ref}}}.`
-          : `${pick({ en: "Sure! One thing before the order.", roman_ur: "Ji zaroor! Order se pehle ek baat.", ur: "جی ضرور! آرڈر سے پہلے ایک بات۔" }, language)} ${fitQuestion}`,
+          : `${pick({ en: "Sure! One thing before the order.", roman_ur: "Ji zaroor! Order se pehle ek baat.", ur: "جی ضرور! آرڈر سے پہلے ایک بات۔" }, language)} ${askBy(by)}`,
     );
     if (orderable(ref)) {
       messages.push(
@@ -508,10 +533,10 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
         language,
       ),
     );
-  } else if (input.website && asksHowToOrder(input.text)) {
+  } else if ((input.website || input.takesOrders) && asksHowToOrder(input.text, input.takesOrders)) {
     if (input.shopAnswers?.length) messages.push(input.shopAnswers.join("\n\n"));
     const ref = orderable(input.codedRefs?.[0] ?? input.focusRef);
-    messages.push(
+    const onWebsite =
       ref
         ? pick(
             {
@@ -528,12 +553,37 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
               ur: "بہت آسان ہے: جو پسند آئے اس کا صفحہ کھولیں، سائز چنیں اور آرڈر کا بٹن دبائیں، آرڈر اسی چیٹ میں آ جائے گا: {{catalog}}",
             },
             language,
-          ),
+          );
+    const here = input.website
+      ? pick(
+          {
+            en: "Or just tell me here which piece and size you want, and the order is made in this chat.",
+            roman_ur: "Ya yahin bata dein ke kaunsa piece aur size chahiye, order isi chat mein ho jayega.",
+            ur: "یا یہیں بتا دیں کہ کون سا پیس اور سائز چاہیے، آرڈر اسی چیٹ میں ہو جائے گا۔",
+          },
+          language,
+        )
+      : pick(
+          {
+            en: "Easy: tell me here which piece and size you want, and the order is made in this chat.",
+            roman_ur: "Bohat aasan hai: yahin bata dein ke kaunsa piece aur size chahiye, order isi chat mein ho jayega.",
+            ur: "بہت آسان ہے: یہیں بتا دیں کہ کون سا پیس اور سائز چاہیے، آرڈر اسی چیٹ میں ہو جائے گا۔",
+          },
+          language,
+        );
+    const payment = pick(
+      {
+        en: "After your address you get the total and our payment account right here.",
+        roman_ur: "Address ke baad total aur payment ka account bhi yahin mil jayega.",
+        ur: "پتے کے بعد کل رقم اور ادائیگی کا اکاؤنٹ بھی یہیں مل جائے گا۔",
+      },
+      language,
     );
+    messages.push([input.website && onWebsite, input.takesOrders && `${here} ${payment}`].filter(Boolean).join("\n\n"));
   } else if (input.shopAnswers?.length) {
     showPrice();
     messages.push(input.shopAnswers.join("\n\n"));
-    messages.push(pick({ en: "Anything else I can help with?", roman_ur: "Aur kuch poochna ho to bata dein.", ur: "اور کچھ پوچھنا ہو تو بتا دیں۔" }, language));
+    if (!input.sizeAgain) messages.push(pick({ en: "Anything else I can help with?", roman_ur: "Aur kuch poochna ho to bata dein.", ur: "اور کچھ پوچھنا ہو تو بتا دیں۔" }, language));
   } else if (input.codedRefs?.length) {
     // A code names exactly one piece ("…code HZ101-MAR" from the website's chat button): its card, like any match.
     showProducts = input.codedRefs.slice(0, 3);
@@ -851,8 +901,11 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
         language,
       ),
     );
-  } else if (ACKNOWLEDGES.test(input.text)) {
+  } else if (ACKNOWLEDGES.test(input.text) || input.letsGo) {
     messages.push(pick({ en: "Sure 😊 If you'd like to see anything else, just tell me.", roman_ur: "Ji 😊 Aur kuch dekhna ho to bata dein.", ur: "جی 😊 اور کچھ دیکھنا ہو تو بتا دیں۔" }, language));
+  } else if (input.orderWaits) {
+    // "G-9" while we ask for their address: nobody could read it, so it is asked for again.
+    messages.push(input.orderWaits);
   } else {
     messages.push(
       pick(
@@ -866,6 +919,10 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
     );
   }
 
+  if (input.sizeAgain && !asksSize(messages)) {
+    const question = askBy(input.sizeAgain);
+    messages.splice(2, messages.length, `${pick({ en: "And for your order:", roman_ur: "Aur order ke liye:", ur: "اور آرڈر کے لیے:" }, language)} ${question.charAt(0).toLowerCase()}${question.slice(1)}`);
+  }
   if (input.late) {
     messages[0] = `${lateApology(language)} ${messages[0]}`;
   }

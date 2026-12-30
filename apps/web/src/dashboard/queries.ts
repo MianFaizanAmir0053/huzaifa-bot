@@ -6,6 +6,7 @@ import { countNeedingHuman } from "@/conversations/admin-queries";
 import { getGatewaySession, type GatewaySession } from "@/gateway/admin-client";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
+import { countWaitingOrders } from "@/orders/admin-queries";
 import { readPosState, type PosState } from "@/pos/store";
 import { loadShopSettings } from "@/shop/settings-store";
 import { karachiDayStart, type ShopSettings } from "@/shop/settings";
@@ -15,6 +16,7 @@ import { karachiDayStart, type ShopSettings } from "@/shop/settings";
 
 export type Overview = {
   needsPerson: number | null;
+  orders: { new: number; send: number } | null;
   messagesToday: number | null;
   bot: { replies: number; byAi: number; rules: number; failures: number; medianMs: number | null } | null;
   catalog: { active: number; drafts: number; withoutPhoto: number; soldOut: number } | null;
@@ -53,8 +55,9 @@ export async function loadOverview(now = new Date()): Promise<Overview> {
     return value ?? 0;
   };
 
-  const [needsPerson, messagesToday, bot, catalog, shop, meaningSearch, photoSearch, pos, session] = await Promise.all([
+  const [needsPerson, orders, messagesToday, bot, catalog, shop, meaningSearch, photoSearch, pos, session] = await Promise.all([
     optional(countNeedingHuman()),
+    optional(countWaitingOrders()),
     optional(count(supabase.from("messages").select("id", { count: "exact", head: true }).eq("direction", "inbound").gte("created_at", dayStart))),
     optional(
       (async () => {
@@ -110,6 +113,7 @@ export async function loadOverview(now = new Date()): Promise<Overview> {
 
   return {
     needsPerson,
+    orders,
     messagesToday,
     bot,
     catalog,

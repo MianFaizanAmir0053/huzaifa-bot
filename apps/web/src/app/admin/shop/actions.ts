@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { requireAdmin } from "@/auth/admin";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
-import { ShopSettingsSchema } from "@/shop/settings";
+import { settingsHints, ShopSettingsSchema } from "@/shop/settings";
 import { loadShopSettings, saveShopSettings } from "@/shop/settings-store";
 import type { ActionState } from "@/components/admin/form-status";
 
@@ -44,11 +44,15 @@ export async function saveShopSettingsAction(_previous: ActionState, formData: F
     exampleChats: field("exampleChats"),
     deliveryFeePkr: optionalAmount(field("deliveryFeePkr")),
     freeDeliveryFromPkr: optionalAmount(field("freeDeliveryFromPkr")),
+    takesOrders: formData.get("takesOrders") === "on",
+    paymentAccounts: field("paymentAccounts"),
+    checkSizeFirst: formData.get("checkSizeFirst") === "on",
   });
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     return { error: `${issue?.path.join(".") || "Form"}: ${issue?.message ?? "invalid"}` };
   }
+  if (parsed.data.takesOrders && !parsed.data.paymentAccounts) return { error: "Not saved. Write your account numbers first: the bot can't take orders without them." };
   try {
     // Stored in private Storage (service role) after the admin check; no database migration needed.
     await saveShopSettings(createSupabaseServiceClient(), parsed.data);
@@ -57,5 +61,5 @@ export async function saveShopSettingsAction(_previous: ActionState, formData: F
     return { error: "Could not save. Try again." };
   }
   revalidatePath("/admin/shop");
-  return { message: "Saved. The bot uses this from its next message (within a minute)." };
+  return { message: ["Saved. The bot uses this from its next message (within a minute).", ...settingsHints(parsed.data)].join(" ") };
 }

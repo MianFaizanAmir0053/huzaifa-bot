@@ -4,6 +4,8 @@ import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { describeSentAs, previewOf, readMark } from "./sent-as";
 
 export type ConversationState = "bot_active" | "handoff_requested" | "human_active";
+// Chats that wait for a person, or that one has taken over.
+export const NEEDS_PERSON: readonly string[] = ["human_active", "handoff_requested"] satisfies ConversationState[];
 export type LeadStatus = "new" | "contacted" | "closed";
 
 type ContactRow = {
@@ -70,7 +72,7 @@ export async function listConversations(filter: "needs_human" | "all"): Promise<
     .limit(100);
   // Chats the owner started from the shop's phone (family, suppliers) are paused but aren't customers
   // waiting: only chats where a customer has written count.
-  if (needsHuman) request = request.in("state", ["human_active", "handoff_requested"]).eq("inbound.direction", "inbound").limit(1, { referencedTable: "inbound" });
+  if (needsHuman) request = request.in("state", NEEDS_PERSON).eq("inbound.direction", "inbound").limit(1, { referencedTable: "inbound" });
 
   const { data, error } = await request.returns<
     {
@@ -207,7 +209,7 @@ export async function countNeedingHuman(): Promise<number> {
   const { count } = await supabase
     .from("conversations")
     .select("id, inbound:messages!inner(id)", { count: "exact", head: true })
-    .in("state", ["human_active", "handoff_requested"])
+    .in("state", NEEDS_PERSON)
     .eq("inbound.direction", "inbound");
   return count ?? 0;
 }

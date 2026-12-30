@@ -14,7 +14,11 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { getConversation } from "@/conversations/admin-queries";
+import { moment } from "@/lib/time-ago";
 import { cn } from "@/lib/utils";
+import { totalOf } from "@/orders/admin-order";
+import { listConversationOrders } from "@/orders/admin-queries";
+import { labelOf } from "@/orders/labels";
 
 export const metadata: Metadata = { title: "Conversation" };
 
@@ -37,7 +41,7 @@ function formatTime(iso: string) {
 export default async function ConversationPage({ params }: { params: Promise<{ id: string }> }) {
   await requireAdmin();
   const { id } = await params;
-  const conversation = await getConversation(id);
+  const [conversation, orders] = await Promise.all([getConversation(id), listConversationOrders(id).catch(() => [])]);
   if (!conversation) notFound();
 
   const { contact, lead } = conversation;
@@ -132,6 +136,32 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
         </section>
 
         <div className="flex min-w-0 flex-col gap-4">
+          {orders.length ? (
+            <Card size="sm" role="region" aria-labelledby="orders-heading">
+              <CardHeader>
+                <CardTitle>
+                  <h2 id="orders-heading">Orders</h2>
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <ul className="flex flex-col gap-3">
+                  {orders.map((order) => {
+                    const label = labelOf(order);
+                    return (
+                      <li key={order.id} className="flex items-start justify-between gap-3">
+                        <span className="flex min-w-0 flex-col">
+                          <Link href={`/admin/orders/${order.id}`} className={cn(LINK, "w-fit")}>Order #{order.number}</Link>
+                          <span className="text-muted-foreground">{totalOf(order)} · {moment(order.placedAt ?? order.createdAt)}</span>
+                        </span>
+                        <Badge variant={label.variant}>{label.text}</Badge>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </CardContent>
+            </Card>
+          ) : null}
+
           <Card size="sm" role="region" aria-labelledby="customer-heading">
             <CardHeader>
               <CardTitle>
@@ -209,7 +239,7 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
               </CardTitle>
             </CardHeader>
             <CardContent>
-              <NoteForm key={conversation.internalNote ?? ""} action={saveInternalNote.bind(null, conversation.id)} note={conversation.internalNote} />
+              <NoteForm action={saveInternalNote.bind(null, conversation.id)} note={conversation.internalNote} />
             </CardContent>
           </Card>
 
@@ -220,7 +250,7 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
               </CardTitle>
               <CardDescription>
                 Customer photos are deleted automatically after 30 days. If this customer asks you to delete their data, this removes their
-                contact details, messages, photos and lead permanently.
+                contact details, messages, photos, lead and orders permanently.
               </CardDescription>
             </CardHeader>
             <CardContent>

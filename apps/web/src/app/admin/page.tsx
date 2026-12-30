@@ -17,13 +17,21 @@ type Check = { done: boolean; label: string; detail: string; href?: string; acti
 
 const shown = (value: number | null | undefined) => (value === null || value === undefined ? "—" : String(value));
 
+// What waits for the owner, the most pressing first. The first with a count is the yellow block, the rest are lines.
+function waitingFor({ orders, needsPerson }: Overview): (Fact & { count: number })[] {
+  const line = (count: number | null | undefined, one: string, many: string, href: string) => ({ count: count ?? 0, value: shown(count), text: count === 1 ? one : many, href });
+  return [
+    line(orders?.new, "order to check", "orders to check", "/admin/orders"),
+    line(needsPerson, "customer waiting for you", "customers waiting for you", "/admin/conversations"),
+    ...(orders?.send ? [line(orders.send, "parcel to send", "parcels to send", "/admin/orders?tab=send")] : []),
+  ];
+}
+
 // Read as one line each: "14 messages from customers today".
 function facts(overview: Overview): Fact[] {
-  const { bot, messagesToday, needsPerson } = overview;
+  const { bot, messagesToday } = overview;
   const written = bot?.replies ? `, ${Math.round((bot.byAi / bot.replies) * 100)}% written by AI${bot.medianMs ? `, usually in ${(bot.medianMs / 1_000).toFixed(1)} seconds` : ""}` : "";
   return [
-    // Anyone waiting is the yellow block above these.
-    ...(needsPerson ? [] : [{ value: shown(needsPerson), text: "customers waiting for you", href: "/admin/conversations" }]),
     { value: shown(messagesToday), text: `message${messagesToday === 1 ? "" : "s"} from customers today`, href: "/admin/conversations?view=all" },
     { value: shown(bot?.replies), text: `bot repl${bot?.replies === 1 ? "y" : "ies"} in the last 24 hours${written}` },
   ];
@@ -126,7 +134,8 @@ export default async function AdminHome() {
   const checks = checklist(overview);
   const todo = checks.filter((check) => !check.done);
   const done = checks.filter((check) => check.done);
-  const waiting = overview.needsPerson ?? 0;
+  const waiting = waitingFor(overview);
+  const first = waiting.find(({ count }) => count > 0);
   const now = karachiTime(new Date());
   const rulesHeavy = overview.bot && overview.bot.replies >= 5 && overview.bot.rules / overview.bot.replies > 0.3;
 
@@ -136,14 +145,14 @@ export default async function AdminHome() {
       <PageHeader title="Today" description={`Pakistan time ${now.label.slice(4)} · updates every 30 seconds`} />
 
       <section aria-label="At a glance" className="flex flex-col">
-        {waiting ? (
-          <Link href="/admin/conversations" className="group mb-3 flex items-center gap-4 bg-primary p-4 text-primary-foreground transition-colors hover:bg-primary-hover sm:px-6 sm:py-5">
-            <strong className="type-narrow text-5xl leading-none font-bold">{waiting}</strong>
-            <span className="type-wide min-w-0 flex-1 text-lg leading-tight font-bold sm:text-xl">{waiting === 1 ? "customer is" : "customers are"} waiting for you</span>
+        {first ? (
+          <Link href={first.href!} className="group mb-3 flex items-center gap-4 bg-primary p-4 text-primary-foreground transition-colors hover:bg-primary-hover sm:px-6 sm:py-5">
+            <strong className="type-narrow text-5xl leading-none font-bold">{first.value}</strong>
+            <span className="type-wide min-w-0 flex-1 text-lg leading-tight font-bold sm:text-xl">{first.text}</span>
             <ArrowRight className="size-6 shrink-0 transition-transform group-hover:translate-x-1" aria-hidden="true" />
           </Link>
         ) : null}
-        {facts(overview).map((fact) => {
+        {[...waiting.filter((fact) => fact !== first), ...facts(overview)].map((fact) => {
           const line = (
             <>
               <strong className="type-narrow w-16 shrink-0 text-3xl leading-none font-bold">{fact.value}</strong>
@@ -183,8 +192,8 @@ export default async function AdminHome() {
                   <strong className="font-semibold">{check.label}</strong>
                   <span className="max-w-[65ch] text-sm text-muted-foreground">{check.detail}</span>
                 </div>
-                {/* Yellow marks the one thing to do next: a waiting customer, or else the first of these. */}
-                {check.href ? <LinkButton href={check.href} variant={index === 0 && !waiting ? "default" : "secondary"}>{check.action ?? "Open"}</LinkButton> : null}
+                {/* Yellow marks the one thing to do next: what waits above, or else the first of these. */}
+                {check.href ? <LinkButton href={check.href} variant={index === 0 && !first ? "default" : "secondary"}>{check.action ?? "Open"}</LinkButton> : null}
               </li>
             ))}
           </ul>

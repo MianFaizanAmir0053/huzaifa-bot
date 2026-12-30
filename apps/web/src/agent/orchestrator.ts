@@ -4,7 +4,8 @@ import { embedImage, embedText, GeminiError } from "../ai/gemini";
 import type { AgentRunRecord, BrainRepository } from "../catalog/repository";
 import { productsByCode } from "../catalog/codes";
 import { hasPhotoWords, narrowPhotoHits, photoWords, type PhotoWords } from "../catalog/photo-words";
-import { isAudienceTerm, isGenericTerm, namedAt, nameWords, productsIn, readWords, termScore } from "../catalog/words";
+import { CATEGORY_FAMILIES, sameFamily, tokenize } from "../catalog/vocabulary";
+import { garmentsOf, isAudienceTerm, isGenericTerm, namedAt, nameWords, productsIn, readWords, termScore } from "../catalog/words";
 import { browseCatalog, extractFilters, garmentSaid, hasProductIntent, hasSizeInStock, hasUnknownColour, hasUnknownSizes, isInStock, namedParts, productsNamedIn, searchCatalog, searchEach, separateAsks, type CatalogItem, type SearchFilters, type SearchHit, type SearchResult } from "../catalog/search";
 import {
   confidentHit,
@@ -19,13 +20,25 @@ import {
 import { onePerStyle, productLabel, styleIndex } from "../catalog/styles";
 import { traitsOf } from "../catalog/traits";
 import type { SentAs } from "../conversations/sent-as";
+import { hidePrivate, isAccountsMessage } from "../orders/accounts";
+import { OrderDesk, type DeskReply } from "../orders/desk";
+import { DETAILS, trackingIn, withDetailsNamed, withoutPrivate, withoutTheirDetails } from "../orders/history";
+import { lineFor, MAX_LINES, MAX_QUANTITY, type OrderLine } from "../orders/order";
+import { isBankMessage, saysDone, saysPaid, seesPayment, showsPayment } from "../orders/paying";
+import { asksIfDone, choosesCash } from "../orders/read";
+import { isDeskReason } from "../orders/reasons";
+import type { OrderStore } from "../orders/store";
+import { asksDetails, detailsKept, withoutOpener } from "../orders/texts";
+import { countsBySize, isSizeOf, quantityOf, sizesSaid, wantedIn, wroteSize, type Wanted } from "../orders/wanted";
+import { holdsDetails } from "../orders/details";
+import { asksBesides, complains, decidesToOrder, looseNumbersIn, plainlyOrders, quantityIn, wantsNewOrder, wantsOnTop, withoutCount } from "../orders/words";
 import { readOrders, withoutAskedItem, withoutPageText } from "../storefront/chat";
 import { ageSize, chartOf, choiceFor, fitsAge, sizePicker, type SizeChoice } from "../storefront/sizes";
 import { DEFAULT_SHOP_SETTINGS, shopStatus, type ShopSettings } from "../shop/settings";
 import { AgentRejectedError, policyAmountsOf, runAgent, shopLinks, type AgentResult, type InboundImage } from "./agent";
 import { asksAgain, asksForSomethingElse, asksToSeeAgain, composeReply, createProductRefs, formatPrice, orderLine, refFor, type ComposeResult, type DraftReply, type ProductRefs } from "./compose";
-import { asksHowToOrder, clearLanguage, detectLanguage, disclosure, fallbackDraft, lateApology, mixesLanguages, openYours, pictureTooLine, teamTopicLine } from "./fallback";
-import { asksForUpper, asksSize, customerFit, fitLine, needsSize, parseSizeChart, readChest, readWaist, usesChart, withoutChest } from "./fit";
+import { asksHowToOrder, clearLanguage, detectLanguage, disclosure, fallbackDraft, lateApology, mixesLanguages, openYours, pictureTooLine, teamTopicLine, type SizeAskedBy } from "./fallback";
+import { ASKS_CHEST_TOO, asksForUpper, asksSize, customerFit, fitLine, needsSize, parseSizeChart, readChest, readWaist, UNSURE, usesChart, withoutChest } from "./fit";
 import { answerPieceTopics, asksForPhoto, followUpIn, PIECE_TOPICS, pieceTopicsIn, POINTS_AT, saysOn } from "./follow-ups";
 import {
   cardNameIndex,
@@ -33,6 +46,7 @@ import {
   flattenUntrusted,
   formatHistory,
   historyFromMessages,
+  lastReplies,
   lastReplyMessages,
   lastSuggestedProductIds,
   namedInLastWords,
@@ -81,19 +95,18 @@ export function wantsPerson(text: string): boolean {
   return HANDOFF_PHRASES.some((pattern) => pattern.test(request));
 }
 
-// Wanting to buy, caught without AI so a buyer still reaches the owner while the AI is down: only the team takes
-// orders, AI or not.
+// Wanting to buy, caught without AI so a buyer still reaches the owner, or the order desk, while the AI is down.
 const ORDER_INTENT =
   /\b(?:order|buy|purchase|checkout)\b|\b(?:le\s+lunga|le\s+lungi|le\s+lenge|le(?:na|ni)\s+(?:hai|he|hy|h)|khareed\w*|mangwa\w*|mangana)\b|\b(?:final|book|pack)\s*(?:kar|kr)\s*(?:do|de|dein|den|dain|dijiye|lo|lein|o|ein|en)\b|آرڈر|خرید|منگوا/iu;
 
 export function wantsToOrder(text: string): boolean {
-  return ORDER_INTENT.test(text);
+  return ORDER_INTENT.test(text) || decidesToOrder(text);
 }
 
 // The words of the order itself ("final kar dein", "le lunga"): no product is looked up by them. Whole phrases, as "le"
 // alone is also in names ("Le Printemps Polo").
 const ORDER_WORDS =
-  /\b(?:order|buy|purchase|checkout)(?:\s+(?:kar|kr)?(?:na|ni|wana)\b)?(?:\s*(?:kar|kr)\s*(?:do|de|dein|den|dain|dijiye|lo|lein|o|ein|en|dun|doon)\b)?|\b(?:final|book|pack|confirm)\s*(?:kar|kr)(?:\s*(?:do|de|dein|den|dain|dijiye|lo|lein|o|ein|en|na|ni|dun|doon))?\b|\ble\s+(?:lunga|lungi|lenge|lein|lo|loon|lun)\b|\ble(?:na|ni)\s+(?:hai|he|hy|h)\b|آرڈر(?:\s*(?:کرنا|دینا|کر\s*دیں|کر\s*دو))?/giu;
+  /\bi(?:['’]?ll|\s+will|\s+want\s+to|\s+wanna|['’]d\s+like\s+to|\s+would\s+like\s+to)\s+(?:take|get|have|order|buy)\b|\b(?:order|buy|purchase|checkout)(?:\s+(?:kar|kr)?(?:na|ni|wana)\b)?(?:\s*(?:kar|kr)\s*(?:do|de|dein|den|dain|dijiye|lo|lein|o|ein|en|dun|doon)\b)?|\b(?:final|book|pack|confirm)\s*(?:kar|kr)(?:\s*(?:do|de|dein|den|dain|dijiye|lo|lein|o|ein|en|na|ni|dun|doon))?\b|\ble\s+(?:lunga|lungi|lenge|lein|lo|loon|lun)\b|\ble(?:na|ni)\s+(?:hai|he|hy|h)\b|آرڈر(?:\s*(?:کرنا|دینا|کر\s*دیں|کر\s*دو))?/giu;
 export function withoutOrderWords(text: string): string {
   return text.replace(ORDER_WORDS, " ").replace(/\s+/g, " ").trim();
 }
@@ -110,6 +123,10 @@ const WANTS_TO_ORDER =
 export function asksAboutOrder(text: string): boolean {
   return ASKS_ABOUT_ORDER.test(text) && !WANTS_TO_ORDER.test(text);
 }
+
+// With an order at hand, "kab tak ayega?" and "payment mil gayi?" are about that one.
+const ASKS_ABOUT_THEIRS =
+  /\b(?:kab|kitn\w*|when|kahan|kahaan|where)\b[^.?!؟\n]{0,30}\b(?:aa?y?e?g[aei]|aa?\s+ja\w*|aa?t[aei]|lag\w*|mil\w*|pohanch\w*|pohonch\w*|pahunch\w*|bhej\w*|nikl\w*|arriv\w*|come|get|receive|sent|send)\b|\bpayment\s+(?:mil|mili|rec\w*|confirm\w*|check|verify|verified|aa?|aai|aayi|pohanch\w*)\b|\b(?:got|received?|checked)\s+(?:my|the)\s+payment\b|کب\s[^.?!؟\n]{0,30}(?:آئے|ملے|پہنچ)|(?:پیمنٹ|ادائیگی)\s*(?:مل|پہنچ|کنفرم|چیک)/iu;
 
 // More than this many messages from one chat within 60s skips automation (spam or a stuck client).
 export const MAX_MESSAGES_PER_MINUTE = 8;
@@ -155,6 +172,9 @@ export type OrchestratorDependencies = {
   // A shop photo (product-images path) for the reply model to compare with the customer's; null to skip it.
   loadProductImage?: (storagePath: string) => Promise<InboundImage | null>;
   loadImage?: (objectPath: string) => Promise<InboundImage | null>;
+  // Orders made in the chat (orders/desk.ts): with it the bot takes one itself, up to the payment screenshot. Without
+  // it every buyer goes to the team.
+  orders?: OrderStore;
   // The catalog website's public address, without a trailing slash (APP_BASE_URL). Cards then end with the product's
   // page, suggestions link their products, and the reply may link the catalog. Without it nothing links anywhere.
   siteUrl?: string;
@@ -289,12 +309,13 @@ function isSupportChat(message: InboundMessage, supportChatId: string): boolean 
 // The gateway accepts at most 8 actions a turn (packages/contracts BrainResponseSchema), and more would flood
 // the chat. The owner's alert always stays; the suggestions after the cards (`dropFirst`) go first, then the model's
 // extra cards, then texts.
+// Never what is in `keep`: where to pay and what was ordered.
 const MAX_ACTIONS = 8;
-export function capActions(actions: OutboundAction[], chatId: string, dropFirst?: string): OutboundAction[] {
+export function capActions(actions: OutboundAction[], chatId: string, dropFirst?: string, keep: ReadonlySet<string> = new Set()): OutboundAction[] {
   const result = [...actions];
   const optional = dropFirst ? result.findIndex((action) => action.actionId === dropFirst && action.recipientChatId === chatId) : -1;
   if (result.length > MAX_ACTIONS && optional >= 0) result.splice(optional, 1);
-  const lastDroppable = (type: OutboundAction["type"]) => result.findLastIndex((action) => action.recipientChatId === chatId && action.type === type);
+  const lastDroppable = (type: OutboundAction["type"]) => result.findLastIndex((action) => action.recipientChatId === chatId && action.type === type && !keep.has(action.actionId));
   while (result.length > MAX_ACTIONS) {
     const index = lastDroppable("image") === -1 ? lastDroppable("text") : lastDroppable("image");
     if (index === -1) break;
@@ -356,7 +377,11 @@ const WANTS_SEVERAL = /\b(?:dono+n?|teeno+n?|charo+n?|sab|sabhi|sa+r[aeiy]y?|bot
 const ONLY_A_QUESTION = /^\s*(?:asks|sent a (?:picture|photo|video|voice note))\b/i;
 // A handoff that is a sale, as the prompt words its reason ("Wants to order: <item>, size <X>").
 const WANTS_TO_ORDER_REASON = /\bwants?\s+to\s+(?:order|buy|purchase|confirm)\b/i;
+const PAYMENT_IN_PICTURE = /\bpayment\s+(?:screenshot|proof|receipt|slip)\b/i;
 const ON_THE_WEBSITE = /^\s*ordered\b/i;
+
+// "Wants to order: … and asks for a discount": the order alone doesn't settle that.
+const MORE_THAN_AN_ORDER = /\b(?:asks?|asked|complain\w*|discount|return|exchange|refund|bulk|wholesale|call|urgent\w*)\b/i;
 // The chest they sent after an order, passed on to the team with that order's own reason in it.
 const chestSent = (chest: number, order: string) => `Sent their exact chest, ${chest} in (${order})`;
 const CHEST_SENT = /^Sent their exact chest, [\d.]+ in \(([^]*)\)$/;
@@ -404,8 +429,14 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
     const actions = ingested.conversation.state === "human_active" ? replay.filter((action) => action.recipientChatId !== message.chatId) : replay;
     return { eventId: message.eventId, duplicate: true, actions };
   }
+  // Where the bot takes orders, the team hears of every payment, also in a chat that the bot leaves unanswered.
+  const written = message.text?.trim() ?? "";
+  const { unopened } = message;
+  const mayPay =
+    deps.orders !== undefined && ((message.type === "image" && !message.fromVideo) || unopened === "photo" || unopened === "document" || saysPaid(written) || showsPayment(written) || saysDone(written));
   // Paused: the owner is chatting with this customer.
-  if (ingested.conversation.state === "human_active") return { eventId: message.eventId, duplicate: false, actions: [] };
+  const paused = ingested.conversation.state === "human_active";
+  if (paused && !mayPay) return { eventId: message.eventId, duplicate: false, actions: [] };
 
   const conversation = ingested.conversation;
   const turnStart = new Date(startedAt - 2_000).toISOString();
@@ -434,14 +465,18 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   // The owner may start typing while this turn is being prepared; then the bot must step back.
   const ownerTookOver = () => repository.ownerRepliedSince(conversation.id, turnStart).catch(() => false);
 
-  if ((ingested.recentInboundCount ?? 0) > MAX_MESSAGES_PER_MINUTE) {
+  const tooFast = (ingested.recentInboundCount ?? 0) > MAX_MESSAGES_PER_MINUTE;
+  if (tooFast && !mayPay) {
     run.outcome = "throttled";
     return finish([]);
   }
 
-  const text = message.text?.trim() ?? "";
   const contact = ingested.contact;
-  const [loaded, catalog] = await Promise.all([repository.loadRecentMessages(conversation.id, HISTORY_LIMIT), repository.loadCatalog()]);
+  const loadingOrders = deps.orders?.load(conversation.id);
+  const [saved, catalog, chatOrders] = await Promise.all([repository.loadRecentMessages(conversation.id, HISTORY_LIMIT), repository.loadCatalog(), loadingOrders?.catch(() => null)]);
+  // The name and address they sent for a parcel say nothing about pieces and sizes.
+  const parcels = [chatOrders?.open, ...(chatOrders?.earlier ?? [])].map((order) => order?.details);
+  const loaded = deps.orders ? withoutTheirDetails(saved, parcels) : saved;
   // Only what reached the customer: a reply that failed to send, or was never confirmed, is not in the model's history,
   // nor among the cards just sent or the pieces named lately (memory.ts).
   const rows = deliveredMessages(loaded);
@@ -453,44 +488,168 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
     const product = products.get(id);
     return product ? productLabel(product) : id;
   };
-  const history = historyFromMessages(rows, ingested.inboundMessageId);
+  const history = historyFromMessages(deps.orders ? withDetailsNamed(deliveredMessages(saved), parcels) : rows, ingested.inboundMessageId);
+  // Where they live and what their number is, the model never reads.
+  const detailsAsked = lastReplyMessages(rows).some((sent) => asksDetails(sent.text ?? ""));
+  const unnamed = (said: string) => (deps.orders ? withoutPrivate(said, parcels, detailsAsked) : said);
   const status = shopStatus(shop, now);
   const { sizeGuide } = shop.storefront;
   // An order from the website's button (site-order.ts): code answers it and tells the team. Its text was written by the
-  // page, so only `words`, what the customer typed with it, are read for anything else.
-  const site = readSiteOrder(text, catalog, sizeGuide);
-  const words = site ? site.words : text;
+  // page, so only `theirs`, what the customer typed with it, is read for anything else.
+  const site = readSiteOrder(written, catalog, sizeGuide);
+  const theirs = site ? site.words : written;
   // A message that doesn't show its language (a name and address, "ok") is answered in the chat's language. What our
   // website wrote into it is English whoever sends it.
-  const typed = withoutPageText(words);
+  const typed = withoutPageText(theirs);
   const recentCustomerText = rows
     .filter((row) => row.direction === "inbound" && row.id !== ingested.inboundMessageId)
     .slice(-3)
     .map((row) => withoutPageText(row.text ?? ""))
     .join(" ");
   const chatLanguage = contact?.preferredLanguage ?? clearLanguage(recentCustomerText);
-  const shownLanguage = clearLanguage(typed);
+  // Their bank writes English, whatever they speak.
+  const shownLanguage = chatLanguage && isBankMessage(typed) ? undefined : clearLanguage(typed);
   // Urdu in a voice note is written down in Latin letters, also for someone who types in Urdu script.
   const ownLanguage = message.spoken && shownLanguage === "roman_ur" && chatLanguage === "ur" ? undefined : shownLanguage;
   // A voice note nobody could make out, before anything else: most who send one speak Urdu.
   const detectedLanguage: Language = ownLanguage ?? chatLanguage ?? detectLanguage(typed, message.unopened === "voice" ? "roman_ur" : "en");
   const namesLanguage = NAMES_LANGUAGE.test(typed);
   const mixed = !shownLanguage && mixesLanguages(typed);
-  const wantsHuman = wantsPerson(words);
   const handoffPending = conversation.state === "handoff_requested";
   const openRequest = handoffPending ? await repository.openHandoff(conversation.id).catch(() => null) : null;
-  // Once it has their order (or they asked for a person), nobody asks them for a size and the team isn't called again.
-  const teamHasOrder = handoffPending && !ONLY_A_QUESTION.test(openRequest?.reason ?? "");
   const hasPhoto = message.type === "image" && Boolean(message.media);
   const fromVideo = hasPhoto && message.fromVideo === true;
-  // A voice note nobody could make out, a video or photo that didn't open (unopened.ts).
-  const { unopened } = message;
+
   // Re-delivered after an outage: say sorry for the wait, once — not when a reply already went out after they wrote
   // this (an earlier message of the same backlog got the apology).
   const sentAt = Date.parse(message.occurredAt);
   const waitedMs = now.getTime() - sentAt;
   const late = waitedMs > LATE_REPLY_AFTER_MS && !rows.some((row) => row.direction === "outbound" && row.source !== "system" && Date.parse(row.occurredAt) > sentAt);
   if (late) run.diagnostics = { ...run.diagnostics, lateMinutes: Math.round(waitedMs / 60_000) };
+  // The pieces of the message they replied to: "ye L mein hai?" on a card is about that one.
+  const quotes = site ? [] : (message.quoted ?? []).map(hidePrivate);
+  let theirPicture: Promise<InboundImage | null> | undefined;
+  const loadTheirPicture = () => (theirPicture ??= message.media && deps.loadImage ? deps.loadImage(message.media.objectPath).catch(() => null) : Promise.resolve(null));
+
+  // The alert and the reply go out even if a database step fails; the owner must hear about it.
+  const callTeamIn = async (reason: string, alertId: string, productIds: string[]) => {
+    try {
+      // Atomic pause + lead, then back to "requested": the bot keeps helping until the owner types.
+      await repository.beginHandoff(conversation.id, reason, alertId, productIds);
+      if (!paused && !(await ownerTookOver())) await repository.markHandoffPending(conversation.id);
+    } catch (error) {
+      console.error("Handoff bookkeeping failed; alert still sent", { conversationId: conversation.id, error });
+      run.errorCode ??= "handoff_db_failed";
+    }
+  };
+  const refreshSummary = () => {
+    if (!deps.agent || !shouldRefreshSummary(ingested.inboundTotal)) return;
+    const agent = deps.agent;
+    const defer = deps.defer ?? ((task: () => Promise<void>) => void task().catch(() => undefined));
+    defer(async () => {
+      // Only what reached the customer; this turn's reply is still pending, so it goes into the next summary instead.
+      const recent = deliveredMessages(await repository.loadRecentMessages(conversation.id, 30));
+      const summary = await summarizeConversation({
+        apiKey: agent.apiKey,
+        baseUrl: agent.baseUrl,
+        models: agent.summaryModels ?? agent.models,
+        previousSummary: conversation.summary,
+        lines: historyFromMessages(deps.orders ? withDetailsNamed(recent, parcels) : recent),
+        fetchImpl: agent.fetchImpl,
+      });
+      if (summary) await repository.saveSummary(conversation.id, summary);
+    });
+  };
+
+  // Where the bot takes orders itself, this message may be for the one that is open: a name and address, a change, "send
+  // the account again", the payment screenshot. Null when the orders can't be read: buyers then go to the team.
+  const inQuotes = quotes.flatMap((said) => productsInQuote(said, catalog));
+  const lastAccounts = saved.findLast((row) => row.direction === "outbound" && isAccountsMessage(row.text ?? ""));
+  const desk = deps.orders
+    ? await OrderDesk.at(
+        {
+          store: deps.orders,
+          conversationId: conversation.id,
+          shop,
+          siteUrl,
+          status,
+          now,
+          language: detectedLanguage,
+          catalog: products,
+          customer: { chatId: message.chatId, phoneNumber: message.phoneNumber, displayName: contact?.customerName ?? message.displayName },
+          replies: lastReplies(rows, 2).map((sent) => sent.map((row) => row.text ?? "")),
+          shownLast: quotes.length ? inQuotes : [...recentlyNamedProductIds(rows, catalog, 1)],
+          quoted: inQuotes,
+          earlier: saved.flatMap((row) => (row.direction === "inbound" && row.id !== ingested.inboundMessageId && row.text ? [row.text] : [])).reverse(),
+          chestAsked: rows.some((row) => row.direction === "outbound" && ASKS_CHEST_TOO.test(row.text ?? "")),
+          accountsFailed: lastAccounts !== undefined && !rows.some(({ id }) => id === lastAccounts.id),
+          ownerWrote: async (since) => saved.some((row) => row.source === "human" && Date.parse(row.occurredAt) > Date.parse(since)) || repository.ownerRepliedSince(conversation.id, since),
+          model: deps.agent && { apiKey: deps.agent.apiKey, baseUrl: deps.agent.baseUrl, models: deps.agent.summaryModels ?? deps.agent.models, fetchImpl: deps.agent.fetchImpl },
+          timeLeft: () => TURN_DEADLINE_MS - (Date.now() - startedAt) - 3_000,
+        },
+        loadingOrders,
+      )
+    : null;
+  // `unsent`: the customer got none of the messages, as the owner has taken over the chat.
+  const alertsOf = async (replies: readonly DeskReply[], unsent = false): Promise<OutboundAction[]> => {
+    const alerts: OutboundAction[] = [];
+    for (const [index, { alert, productIds }] of replies.entries()) {
+      // Of two about the same matter, the later one tells all of it.
+      if (!alert || replies.slice(index + 1).some((next) => next.alert?.quotes && next.alert.reason === alert.reason)) continue;
+      const action = textAction(deps.supportChatId, unsent ? alert.unsent : alert.text);
+      alerts.push(action);
+      if (alert.handoff) await callTeamIn(alert.reason, action.actionId, productIds);
+    }
+    return alerts;
+  };
+  // What our website wrote (its "ask about this piece" button) is about that piece, never about the open order.
+  const squeezed = (said: string) => said.replace(/\s+/g, " ").trim();
+  const toDesk = [written, hasPhoto && !fromVideo ? loadTheirPicture : undefined, !hasPhoto && (unopened === "photo" || unopened === "document") ? unopened : undefined] as const;
+  const unanswered = paused || tooFast;
+  const heard = desk && !site && squeezed(typed) === squeezed(theirs) ? await (unanswered ? desk.hearPayment(...toDesk) : desk.hear(...toDesk)) : null;
+  // With a sorry above for a late reply, and who answers below it for someone new.
+  const dressed = (messages: readonly string[], as: Language): string[] =>
+    messages.map((said, index) => [index === 0 && late && lateApology(as), said, index === messages.length - 1 && ingested.firstContact && disclosure(as)].filter(Boolean).join("\n\n"));
+  // An order taken with this message.
+  let took: DeskReply | null = null;
+  // Its answer has the whole order in it: of what the open one made of the message before, only what still counts stays.
+  const kept = ({ keep, ...reply }: DeskReply): DeskReply | null => (keep === true ? reply : keep?.length ? { ...reply, messages: keep, alert: undefined } : null);
+  const fromDesk = (): DeskReply[] => [heard && took ? kept(heard) : heard, took].filter((reply) => reply !== null);
+  const toldAtDesk = () => ({ name: took?.told?.name ?? heard?.told?.name, location: took?.told?.location ?? heard?.told?.location });
+  // The order's own messages are the whole answer.
+  const answerFromDesk = async (): Promise<BrainResponse> => {
+    const replies = fromDesk();
+    const takenOver = paused || (await ownerTookOver());
+    // The team hears of an order or a payment, also when it is writing to them right now.
+    const alerts = await alertsOf(replies, takenOver);
+    const { outcome, productIds } = replies.at(-1)!;
+    run.outcome = takenOver ? "owner_took_over" : outcome;
+    if (takenOver) return finish(alerts);
+    run.candidateProductIds = productIds;
+    const texts = dressed(replies.flatMap(({ messages }) => messages), detectedLanguage);
+    await repository.saveCustomerDetails(message.chatId, { ...toldAtDesk(), language: ownLanguage ?? (!chatLanguage && !site ? detectedLanguage : undefined) }).catch(() => undefined);
+    const ordered = took?.productIds.at(-1);
+    if (ordered && ordered !== conversation.activeProductId) await repository.rememberProduct(conversation.id, ordered).catch(() => undefined);
+    refreshSummary();
+    await desk!.sent();
+    return finish(capActions([...texts.map((said) => textAction(message.chatId, said)), ...alerts], message.chatId));
+  };
+  if (unanswered) {
+    if (heard) return answerFromDesk();
+    run.outcome = "throttled";
+    return paused ? { eventId: message.eventId, duplicate: false, actions: [] } : finish([]);
+  }
+  // A picture, a video or a voice note that came with it is still to be answered, unless it was the payment.
+  if (heard && heard.rest === undefined && (heard.seen || (!hasPhoto && !unopened))) return answerFromDesk();
+  // What is left of their message: neither what the open order took, nor a name and address sent before one.
+  const words = heard ? (heard.rest ?? "") : desk && (site || !desk.open) ? await desk.setAside(theirs) : theirs;
+  const sentDetails = desk !== null && !site && !heard && words !== theirs;
+  const text = site ? written : words;
+  const wantsHuman = wantsPerson(words);
+  // The team was called in for more than an answer: they asked for a person, or it was handed an order.
+  const teamsRequest = handoffPending && !ONLY_A_QUESTION.test(openRequest?.reason ?? "");
+  // Then nobody asks them for a size and the team isn't called again. Where the bot takes the orders, it goes on taking them.
+  const teamHasOrder = teamsRequest && !desk;
 
   // Deterministic retrieval first: most turns need no tool call at all. A link in the message (the website's chat
   // button adds the product's page) holds no product words; the product codes are read from the whole text.
@@ -500,8 +659,6 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   const isForKids = (product: CatalogItem) => traitsOf(product).age === "kids";
   const namesKids = (sent: string) => productsInBotText(sent, catalog).some((id) => products.has(id) && isForKids(products.get(id)!));
   const fit = chart ? customerFit(text, rows, chart, { currentId: ingested.inboundMessageId, summary: conversation.summary, wantsToOrder, forKids: namesKids }) : null;
-  // The pieces of the message they replied to: "ye L mein hai?" on a card is about that one.
-  const quotes = site ? [] : (message.quoted ?? []);
   // "2", "no 3 ki price?" after a numbered list (the one they replied to, else the last reply's) names a piece of it,
   // unless the bot had asked for a number itself. Below a list of kids' pieces stands a question for the age: "2" is
   // still a piece then, "8" the age (fit.ts).
@@ -518,7 +675,10 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   const videoCards = cardsInVideo(inVideo, picks.length ? [...recentCardProductIds(rows, cardNames, 1)].flatMap((id) => products.get(id) ?? []) : []);
   const pickedCards = picks.flatMap((called) => videoCards.get(called) ?? []);
   const unknownPicks = picks.filter((called) => !videoCards.has(called));
-  const wrote = unknownPicks.length ? unknownPicks.join(" aur ") : picks.length ? withoutPlace(words) : numbered ? withoutNumbers(words) : words;
+  // "32 waist 2 order kar dein": how many they want is no size of theirs. The 4 in "Jordan 4" belongs to a name.
+  const count = quantityIn(words);
+  const uncountedWords = count === undefined || catalog.some(({ name }) => tokenize(name).includes(String(count))) ? words : withoutCount(words);
+  const wrote = unknownPicks.length ? unknownPicks.join(" aur ") : picks.length ? withoutPlace(words) : numbered ? withoutNumbers(words) : uncountedWords;
   const productText = chart ? withoutChest(wrote) : wrote;
   const searchText = plainWords(productText);
   const productWords = withoutOrderWords(searchText);
@@ -656,7 +816,7 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   // "42" or "M kar dein", when the bot asked the size of their order from the website: the order goes on.
   const resumes = !site && !hasPhoto && !ofPicture && !wantsHuman && !byCode.length && !filters.category && !filters.color;
   const order = site
-    ? withKnownSize(site, fit, sizeGuide)
+    ? withKnownSize({ ...site, words }, fit, sizeGuide)
     : resumes
       ? resumeOrder({
           text,
@@ -672,7 +832,7 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   const coded = order ? order.pieces.map((piece) => piece.product) : byCode;
   // They ordered before, and now send the exact chest we recommended: the team gets it for that order.
   const goesByChest = (product: CatalogItem) => sizePicker(product, sizeGuide)?.measure === "chest";
-  const teamsOrder = teamHasOrder ? (openRequest?.reason ?? "").replace(CHEST_SENT, "$1") : "";
+  const teamsOrder = teamsRequest ? (openRequest?.reason ?? "").replace(CHEST_SENT, "$1") : "";
   const codedInOrder = teamsOrder ? productsByCode(teamsOrder, catalog) : [];
   const piecesOrdered = (codedInOrder.length || !teamsOrder ? codedInOrder : productsIn(teamsOrder, products.values())).slice(0, 3);
   const chestForOrder = !order && !wantsHuman && Boolean(fit?.chestSaid) && (WANTS_TO_ORDER_REASON.test(teamsOrder) || ON_THE_WEBSITE.test(teamsOrder)) && (!piecesOrdered.length || piecesOrdered.some(goesByChest));
@@ -865,13 +1025,13 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
     return repository.matchProducts(vector, 4, MIN_SEMANTIC_SIMILARITY);
   };
   // A product named by its code needs no guessing by meaning.
-  const semanticQuery = embeddings && !coded.length ? semanticQueryFor(searchText, filters, search) : null;
+  const semanticQuery = embeddings && !coded.length && unnamed(searchText) === searchText ? semanticQueryFor(searchText, filters, search) : null;
   const semanticStarted = Date.now();
   // The customer's photo: for the model to look at, and for photo search (which also works without the model).
   // A catalog without photos has nothing to match: no embedding call until the shop adds some.
   // Nor while the photo-search migration is known to be missing (the repository rechecks every 10 minutes).
   const photoSearch = hasPhoto && catalog.some((product) => product.imagePaths.length > 0) && (repository.photoSearchReady?.() ?? true) ? deps.photoSearch : undefined;
-  const imageLoad = hasPhoto && deps.loadImage && (deps.agent || photoSearch) ? deps.loadImage(message.media!.objectPath).catch(() => null) : Promise.resolve(null);
+  const imageLoad = hasPhoto && (deps.agent || photoSearch) ? loadTheirPicture() : Promise.resolve(null);
   // Which products the photo looks like (often it's a screenshot of the shop's own post). Similarity only ranks
   // candidates; the model compares their shop photos with the customer's before calling anything the same item.
   const findByPhoto = async (search: NonNullable<OrchestratorDependencies["photoSearch"]>): Promise<PhotoLookup> => {
@@ -1034,7 +1194,10 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   const withPrices = (pieces: readonly CatalogItem[]) => pieces.map((product) => `${refFor(refs, product)} (${formatPrice(product.pricePkr)})`).join(", ");
   const waitingForSize = (reason: string): CatalogItem[] => {
     if (!fit || wantsHuman || teamHasOrder || /\b(?:bulk|wholesale)\b/i.test(reason)) return [];
-    return orderedIn(reason).filter((product) => needsSize(product, fit)).slice(0, 3);
+    // An order taken here has the size of every piece that comes in some: the waist of jeans and a child's age as well.
+    const lacksSize = (product: CatalogItem) =>
+      desk !== null && !fit.settled && isInStock(product) && sizePicker(product, sizeGuide) !== null && !sizeFor(product) && !missingSize(product) && !(usesChart(product) && fit.chest !== undefined);
+    return orderedIn(reason).filter((product) => needsSize(product, fit) || lacksSize(product)).slice(0, 3);
   };
   // One piece, wanted in a size it doesn't have: they hear which sizes it has before the team is called in.
   const lackingOf = ([product, another]: readonly CatalogItem[]): { product: CatalogItem; size: string } | undefined => {
@@ -1048,21 +1211,143 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
     order && order.pieces.every((piece) => piece.status === "sold_out")
       ? suggestionFor({ language: detectedLanguage, cards: coded.slice(0, 1), catalog, exclude: new Set([...codedIds, ...recentCards]), styles, siteUrl })
       : null;
-  const orderReply =
-    order &&
-    [late && lateApology(detectedLanguage), siteOrderReply(order, detectedLanguage, status, similar !== null), ingested.firstContact && disclosure(detectedLanguage)].filter(Boolean).join("\n\n");
 
-  // An answer to the size asked before their order could go to the team: the order goes on.
-  const answersSize = Boolean(fit?.justAsked && !ofPicture && wantsToOrder(lastSaid) && !asksAboutOrder(lastSaid) && !filters.category && !filters.color && !coded.length);
+  // An answer to the size asked before their order could go on: the order goes on. The desk also remembers it over other
+  // questions in between, as long as each of our replies asked for the size again.
+  const timesAsked = desk && !desk.open ? lastReplies(rows, 3).findIndex((sent) => !asksSize(sent.map((row) => row.text ?? ""))) : 1;
+  // Their name and address were for a piece, too.
+  const sentAddress = desk !== null && holdsDetails(saved.findLast((row) => row.direction === "inbound" && row.id !== ingested.inboundMessageId)?.text ?? "");
+  const wantedIt = [...wroteBefore]
+    .reverse()
+    .slice(0, timesAsked < 0 ? 3 : Math.max(1, timesAsked))
+    .some((said, index) => (index === 0 || saysSize) && (wantsToOrder(said) || (index === 0 && sentAddress)) && !asksAboutOrder(said));
+  const sizeOpen = Boolean(fit?.justAsked && !ofPicture && wantedIt && !filters.category && !filters.color && !coded.length);
+  // "Delivery kab tak hogi?" first: the desk's order waits, and the size is asked again below the answer.
+  const sizeWaits = desk !== null && sizeOpen && !saysSize && !UNSURE.test(words) && followUp !== "no" && (asksBesides(words) || topics.length > 0 || shopTopicsIn(words).length > 0);
+  const answersSize = sizeOpen && !sizeWaits && !(desk && followUp === "no");
 
-  // "Order kaise karna hai?": the website is the answer, once its address is known.
-  const asksHow = Boolean(siteUrl) && asksHowToOrder(text);
+  // "Order kaise karna hai?": on the website, once its address is known, or right here where the bot takes orders.
+  const asksHow = (Boolean(siteUrl) || desk !== null) && asksHowToOrder(text, desk !== null);
   // A status question is never taken for wanting to order, nor is "bulk order ka rate?".
-  const orders = !order && !asksAboutOrder(text) && !asksHow && !pieceAnswer.unknown.includes("bulk") && (wantsToOrder(text) || answersSize);
+  // Where the bot takes the order, "order kitne din mein aata hai?" only asks.
+  const onlyAsks = desk !== null && asksBesides(text) && !decidesToOrder(text);
+  // A name and address, while one piece is talked about: the parcel is for that one.
+  const givesParcel = sentDetails && desk.toldParcel && !wantsHuman && (coded.length === 1 || (about.length === 1 && !namesOther));
+  const orders = !order && !asksAboutOrder(text) && !asksHow && !pieceAnswer.unknown.includes("bulk") && ((wantsToOrder(text) && !onlyAsks) || answersSize || givesParcel);
   const lacking = wantsHuman ? undefined : orders ? lackingOf(orderedIn(text)) : onlySize ? lackingOf(about) : undefined;
   // They want one piece and said their size for it before ("511 mein 32 hai?"): nothing is left to ask.
   const [toOrder, ...alsoToOrder] = orders && !lacking && !wantsHuman && !teamHasOrder && !isVague() ? orderedIn(text) : [];
   const sizeToOrder = toOrder && !alsoToOrder.length ? sizeFor(toOrder) : undefined;
+
+  // ---- An order that is taken here (orders/desk.ts).
+
+  // The colour they asked for, when it isn't recorded for one of these pieces: "Black hoodie hai?", then an order.
+  // What they said of another piece ("black jeans hai?") is no wish for this one.
+  const colourWanted = (pieces: readonly CatalogItem[]): string | undefined => {
+    if (!pieces.some(hasUnknownColour)) return undefined;
+    const kinds = pieces.flatMap((piece) => [...garmentsOf(piece), ...(isForKids(piece) ? ["kids"] : [])]);
+    const meant = ({ category }: SearchFilters) => !category || kinds.some((kind) => kind === category || sameFamily(CATEGORY_FAMILIES, kind, category));
+    const colourIn = (said: string): string | undefined => {
+      const named = productsIn(said, refs.byRef.values());
+      if (named.length && !named.some((piece) => pieces.includes(piece))) return undefined;
+      const parts = namedParts(productWordsOf(said));
+      return parts.length ? parts.find((part) => part.color && meant(part))?.color : extractFilters(productWordsOf(said)).color;
+    };
+    return firstWith(...[words, ...wroteBefore.slice(-4).reverse()].map((said) => () => [colourIn(said)].filter((colour) => colour !== undefined)))[0];
+  };
+  const goesByWaist = (product: CatalogItem): boolean => sizePicker(product, sizeGuide)?.measure === "waist";
+  // Jeans, and shoes.
+  const inNumbers = (product: CatalogItem): boolean => goesByWaist(product) || sizePicker(product, sizeGuide)?.kind === "waist";
+  // How the size of these is asked for, when that isn't by the chest.
+  const sizeAskedBy = ([piece, ...more]: readonly CatalogItem[]): SizeAskedBy =>
+    !piece || more.length || usesChart(piece) ? "chest" : isForKids(piece) ? "age" : goesByWaist(piece) ? "waist" : "size";
+  // The pieces whose order waits for the size.
+  const waitingFor = sizeWaits ? piecesMeant().pieces : [];
+  // They made up their mind: "order kar dein", or "L" when we asked for the size of their order.
+  const decides = decidesToOrder(words) || (answersSize && saysSize) || givesParcel;
+  // The sizes they want a piece in; [null] for one that comes in no sizes, none when they never said. One the model names
+  // counts only when the customer wrote it.
+  const sizesToTake = (product: CatalogItem, named: readonly string[]): (string | null)[] => {
+    if (!sizePicker(product, sizeGuide)) return [null];
+    if (named.length && named.every((size) => wroteSize(size, [words, ...wroteBefore]))) return [...named];
+    const known = sizeFor(product)?.label ?? (hasUnknownSizes(product) ? filters.size : undefined);
+    return known && named.length < 2 ? [known] : [];
+  };
+  // Their words for this order. After a numbered list "2 order kar dein" picks from it, unless it names its piece.
+  const counting = [words, ...(answersSize ? [lastSaid] : [])].map((said, before) => {
+    const lists = before ? lastReplyMessages(rows.slice(0, rows.findLastIndex((row) => row.direction === "inbound" && row.id !== ingested.inboundMessageId))).map((sent) => readCards(sent.text ?? "")) : listed;
+    return { said, alone: !lists.some((list) => list.numbered) || productsIn(said, refs.byRef.values()).length > 0 };
+  });
+  const countOf = (piece: CatalogItem, alone = true): number | undefined => counting.map((from) => quantityOf(from.said, piece, alone && from.alone)).find((number) => number !== undefined);
+  // One piece, although there is a number in it that nobody could place: they hear of it.
+  const uncounted = ([line, ...more]: readonly OrderLine[]): boolean => {
+    const piece = line && products.get(line.productId);
+    return !!piece && !more.length && line.quantity === 1 && countOf(piece) === undefined && counting.some(({ said, alone }) => alone && looseNumbersIn(said).some((number) => !isSizeOf(piece, number)));
+  };
+  // Of the pieces with one name and price, the one in view, else the first that can be had. The number they want stays in
+  // the line: the desk tells them when there are fewer.
+  const linesFor = ({ piece, sizes, quantity = 1 }: Wanted<CatalogItem>): OrderLine[] => {
+    const same = whichOf(piece);
+    const candidates = [...same.filter((other) => inView.includes(other)), ...same];
+    const wanted = sizesToTake(candidates[0]!, sizes);
+    // "L aur M, 2 piece": one of each. "L aur M, 5 piece" only they can tell.
+    const each = wanted.length < 2 ? quantity : quantity === 1 || quantity === wanted.length ? 1 : Number.POSITIVE_INFINITY;
+    const lines = each > MAX_QUANTITY ? [] : wanted.flatMap((size) => candidates.map((one) => lineFor(one, size, each, sizeGuide)).find((line) => line !== null) ?? []);
+    return lines.length === wanted.length ? lines.map((line) => ({ ...line, quantity: each })) : [];
+  };
+  // What an order in these words, or in the model's for it, is for. Null when code can't tell, or one of them can't be
+  // had: the model then asks, or the team hears of it.
+  const linesOf = (said: string, byModel: boolean): OrderLine[] | null => {
+    if (!desk || awaitsPiece || unknownPicks.length || isVague() || buysPicture(said) || /\b(?:bulk|wholesale)\b/i.test(`${said} ${words}`)) return null;
+    const namedIn = (part: string) => productsIn(part, refs.byRef.values());
+    const certain = firstWith(() => namedIn(said), () => coded, () => recognised);
+    const pieces = certain.length ? certain : hasPhoto || ofPicture ? [] : piecesMeant().pieces;
+    if (!pieces.length || pieces.length > MAX_LINES || (pieces.length > 1 && !certain.length && !wantsAll) || pieces.some((piece) => pricesDiffer(whichOf(piece)))) return null;
+    const [first] = pieces;
+    const inReason = byModel ? wantedIn(said, namedIn) : [];
+    if (!inReason) return null;
+    // "2 L aur 1 M": every size has a number of its own.
+    const counts = pieces.length === 1 && inReason.length < 2 && sizePicker(first!, sizeGuide) ? countsBySize(words) : null;
+    if (counts) {
+      const lines = counts.map(({ size, quantity }) => linesFor({ piece: first!, sizes: [size], quantity }));
+      return lines.every((some) => some.length === 1) ? lines.flat() : null;
+    }
+    // Their own number goes before the model's.
+    const counted = countOf(first!, sizesSaid(words, inNumbers(first!)).length < 2);
+    const wanted: Wanted<CatalogItem>[] =
+      inReason.length > 1 ? inReason : inReason.length ? [{ ...inReason[0]!, quantity: counted ?? inReason[0]!.quantity }] : pieces.map((piece) => ({ piece, sizes: [], quantity: pieces.length === 1 ? counted : undefined }));
+    if (!inReason.length) {
+      // "Dono", "ye 2 piece": one of each. Any other number for several pieces, or several sizes, only the model tells apart.
+      if (pieces.length > 1 && counted !== undefined && counted !== 1 && counted !== pieces.length) return null;
+      if (asks.length < 2 && sizesSaid(words, pieces.some(inNumbers)).length > 1) return null;
+    }
+    const lines = wanted.map(linesFor);
+    return lines.every((some) => some.length > 0) && lines.flat().length <= MAX_LINES ? lines.flat() : null;
+  };
+  const take = (lines: OrderLine[], chest = fit?.chest) =>
+    desk!.take(lines, { onTop: wantsOnTop(words), another: order !== null || answersSize || wantsNewOrder(words), chest, colour: colourWanted(lines.flatMap(({ productId }) => products.get(productId) ?? [])), uncounted: uncounted(lines) });
+
+  // From the website's button, or its size was just settled: the pieces that can go, all of them or none.
+  const ready = desk && order && !wantsHuman && !order.pieces.some((piece) => piece.status === "help") ? order.pieces.filter((piece) => piece.status === "ready" || piece.status === "check") : [];
+  if (ready.length) {
+    const lines = ready.flatMap(({ product, size }) => linesFor({ piece: product, sizes: size ? [size] : [], quantity: ready.length === 1 ? quantityOf(words, product) : undefined }));
+    if (lines.length === ready.length) took = await take(lines, ready.find((piece) => piece.chest !== undefined)?.chest ?? fit?.chest);
+  }
+  // The rest of it: a size to settle first, or sold out.
+  const notTaken = took ? order!.pieces.filter((piece) => !ready.includes(piece)) : (order?.pieces ?? []);
+  const left = order && notTaken.length ? { ...order, pieces: notTaken } : null;
+  const orderReply = left && dressed([siteOrderReply(left, detectedLanguage, status, similar !== null)], detectedLanguage)[0]!;
+  if (took && !left && !saysMore(order!) && !hasPhoto && !unopened) return answerFromDesk();
+
+  // "Ye L mein order kar dein" and nothing else to answer: the desk's messages say it all, without the model.
+  const onlyOrders =
+    desk !== null && orders && !lacking && !wantsHuman && !hasPhoto && !unopened && decides && !asksBesides(words) && !topics.length && !shopTopicsIn(words).length && !wantsPhoto &&
+    (coded.length > 0 || !namesOther || productsIn(words, refs.byRef.values()).length > 0);
+  const orderedNow = onlyOrders ? linesOf(words, false) : null;
+  if (orderedNow) took = await take(orderedNow);
+  if (orderedNow && took) return answerFromDesk();
+  // Only a name and address, and nobody knows yet what for: they are kept for the order (setAside).
+  const onlyDetails = desk !== null && !site && !heard && !words && theirs !== "" && !orders && !hasPhoto && !unopened;
 
   // Mostly a screenshot from one of the shop's videos: which piece is it, and what does it cost? (pictures.ts)
   const asksWhichPiece = !order && !coded.length && (unknownPicks.length > 0 || (hasPhoto && !photoMatch));
@@ -1070,15 +1355,25 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   const pictureTeamLine = (language: Language) => (handoffPending ? pictureTooLine(language, ofVideo) : teamTopicLine("picture", language, status));
   let agentResult: AgentResult | undefined;
   let rejected: AgentRejectedError | undefined;
-  if (deps.agent && !onlyUnopened && (!order || saysMore(order) || hasPhoto)) {
+  if (deps.agent && !onlyUnopened && !onlyDetails && (!order || saysMore(order) || hasPhoto)) {
     const notes: string[] = [];
     if (order)
       notes.push(
-        `They sent an order with the website's order button (${teamLines(order).join("; ")}). The shop's answer to it goes out right before yours: "${orderReply?.replace(/\s*\n+\s*/g, " / ")}". Their new message below is only what they typed along with it: answer just that, in one short message. Don't repeat the order or that the team will confirm it, don't call it placed or confirmed, don't ask for a size, send no cards unless they ask to see something, and leave handoff.requested = false unless they need the team for something else (the team is told about the order by itself).`,
+        `They sent an order with the website's order button (${teamLines(order).join("; ")}). ${[orderReply && `The shop's answer to it goes out right before yours: "${orderReply.replace(/\s*\n+\s*/g, " / ")}".`, took && "The system takes the order, right below your message."].filter(Boolean).join(" ")} Their new message below is only what they typed along with it: answer just that, in one short message. Don't repeat the order or that the team will confirm it, don't call it placed or confirmed, don't ask for a size, send no cards unless they ask to see something, and leave handoff.requested = false unless they need the team for something else (the team is told about the order by itself).`,
       );
-    if (ingested.firstContact && !order) notes.push("This is the customer's very first message: briefly mention you're the shop's automated assistant and that they can ask for a person anytime.");
+    if (heard) notes.push("Part of their message was for the order that is open: the system answers that part right below your message. The new message below is only what is left of it: answer just that, and say nothing about the other part.");
+    if (sentDetails)
+      notes.push(
+        `They also sent a name or address for the parcel: the system keeps it for their order. Don't repeat it and don't ask for it.${orders ? "" : " Which piece it is for isn't clear yet: ask for that in a few words, unless their message says so."}`,
+      );
+    const theirOrder = desk?.about();
+    if (theirOrder)
+      notes.push(
+        `THEIR ORDER: ${theirOrder}. When they ask about it, answer from this alone${desk!.settled ? `, naming it as #${desk!.settled}` : ""}${desk!.teamWrote ? ", and from what the owner has written to them in this chat since, which counts more" : ""}. Anything it doesn't say (a day, a change after paying, a problem) only the team knows: handoff.requested = true, reason "Asks about their order #${desk!.numbers[0]}". The system itself asks for what the order still needs: don't ask for it.`,
+      );
+    if (ingested.firstContact && !orderReply) notes.push("This is the customer's very first message: briefly mention you're the shop's automated assistant and that they can ask for a person anytime.");
     if (wantsHuman && !handoffPending) notes.push("The customer is asking for a person or a call. The team is being notified automatically: set handoff.requested=true, acknowledge it naturally, and still answer anything else they asked.");
-    if (late && !order) notes.push(`They sent this ${describeWait(waitedMs)} ago and are only now getting an answer (the assistant was offline): start your first message with a short apology for the late reply, in their language.`);
+    if (late && !orderReply) notes.push(`They sent this ${describeWait(waitedMs)} ago and are only now getting an answer (the assistant was offline): start your first message with a short apology for the late reply, in their language.`);
     if (quoted.length)
       notes.push(
         `Their new message is a WhatsApp reply to the message that showed ${quoted.map((product) => refFor(refs, product)).join(", ")}: "this one" or "ye wala" in it is ${quoted.length > 1 ? "among those" : "that piece"}. Answer about it.`,
@@ -1121,10 +1416,12 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
       notes.push(
         `They sent their exact chest (${fit!.chest} in) for the order the team already has: the system passes it on and adds it below your message. Thank them in a few words; don't ask for a size, and don't repeat the order.`,
       );
+    if (sizeWaits)
+      notes.push("They want to order a piece, you asked for their size, and they asked this first: answer it, then ask for the size once more, as your only question.");
     if (sizeToOrder && !sized.length) {
       const check = sizeToOrder.state === "check";
       notes.push(
-        `They want to order ${refFor(refs, toOrder!)} and already told you their size for it: ${sizeToOrder.label}. Don't ask for it again: hand the order over now (handoff.requested = true, reason "Wants to order: <item>, size ${sizeToOrder.label}${check ? " (check the size)" : ""}") and say the team will ${check ? "check the size and " : ""}confirm it with them in this chat.`,
+        `They want to order ${refFor(refs, toOrder!)} and already told you their size for it: ${sizeToOrder.label}. Don't ask for it again: hand the order over now (handoff.requested = true, reason "Wants to order: <item>, size ${sizeToOrder.label}${check ? " (check the size)" : ""}")${desk ? "" : ` and say the team will ${check ? "check the size and " : ""}confirm it with them in this chat`}.`,
       );
     }
     if (photoWanted.length)
@@ -1235,7 +1532,7 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
       photoRefs: referencePhotos.map((reference) => reference.ref),
       shop,
       // Another message they replied to (their own, the owner's, a status), so the model can tell what "this" is.
-      message: quotes.length && !quoted.length ? `(in reply to: "${quotes.join(" / ").slice(0, 300)}") ${words}` : words,
+      message: quotes.length && !quoted.length ? `(in reply to: "${quotes.map(unnamed).join(" / ").slice(0, 300)}") ${unnamed(words)}` : unnamed(words) || (words !== theirs ? DETAILS : ""),
       replyLanguage: namesLanguage ? undefined : { language: detectedLanguage, from: ownLanguage ? "message" : chatLanguage ? "chat" : "start", mixed },
       hasPhoto: Boolean(image),
       fromVideo,
@@ -1268,7 +1565,11 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
         customerText: words,
         siteUrl,
         sizeFor,
-        orderHandoff: (language) => teamTopicLine("order", language, status),
+        // The desk says itself how an order goes on.
+        orderHandoff: desk ? undefined : (language) => teamTopicLine("order", language, status),
+        takesOrders: desk !== null,
+        orderNumbers: desk ? [...desk.mayRepeat, ...trackingIn(history)] : undefined,
+        settledOrder: desk?.settled,
         styles,
         resend,
         requested,
@@ -1325,25 +1626,45 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
     }
   }
 
+  // An order the model made out in their message, or the rules in its place. Taken here, it needs nobody from the team.
+  let handoff = agentResult?.handoff ?? rejected?.handoff ?? { requested: false, reason: "" };
+  // A payment the model saw in their picture always reaches the team.
+  if (agentResult && hasPhoto && !handoff.requested && agentResult.compose.actions.some((action) => action.type === "text" && seesPayment(action.text))) handoff = { requested: true, reason: "Sent a payment screenshot" };
+  if (desk && !order && !took && !wantsHuman && !rejected?.askSize && !(await ownerTookOver())) {
+    const byModel = handoff.requested && WANTS_TO_ORDER_REASON.test(handoff.reason);
+    // A plain order counts also when the model let it go by.
+    const plain = !agentResult || (answersSize && saysSize) || givesParcel || plainlyOrders(words);
+    const lines = byModel ? linesOf(handoff.reason, true) : plain && orders && !lacking && decides ? linesOf(words, false) : null;
+    if (lines) took = await take(lines);
+    if (took && byModel && !MORE_THAN_AN_ORDER.test(handoff.reason)) handoff = { requested: false, reason: "" };
+  }
+
   // Without the model the rules still hand the team what only the team can do: a question about an order they placed
-  // (the bot can't see orders) and wanting to buy (only the team takes orders).
-  const asksStatus = !agentResult && !order && asksAboutOrder(text);
-  const buying = !agentResult && orders && !lacking;
-  const sizeWanted = rejected?.askSize || buying ? waitingForSize(text) : [];
-  const asksSizeFirst = !agentResult && Boolean(rejected?.askSize || sizeWanted.length);
+  // and wanting to buy, unless the desk took it. One they haven't paid yet waits for them, and the desk says for what.
+  const waitsFor = !agentResult && !order && !took && !wantsHuman && (asksAboutOrder(text) || ASKS_ABOUT_THEIRS.test(text)) && !complains(text) ? (desk?.waitsFor() ?? null) : null;
+  const asksStatus = !agentResult && !order && !took && !waitsFor && (asksAboutOrder(text) || Boolean(desk?.teamWrote && asksIfDone(text)));
+  const buying = !agentResult && orders && !lacking && !took;
+  const sizeWanted = !took && (rejected?.askSize || buying) ? waitingForSize(text) : [];
+  const asksSizeFirst = !agentResult && !took && Boolean(rejected?.askSize || sizeWanted.length);
   const orderForTeam = buying && !asksSizeFirst;
   // A question about the shop itself (delivery, returns…): the owner's own words, or the team when it isn't filled in.
   // Not when they name a piece by its code or send a photo: that piece comes first.
-  const asksShop = !agentResult && (Boolean(order) || (!asksStatus && !buying && !asksSizeFirst && !coded.length && !hasPhoto));
-  const shopAnswer = answerShopTopics(asksShop ? shopTopicsIn(words) : [], shop, deliveryCharge(shop));
+  const asksShop = !agentResult && (Boolean(order || took || waitsFor) || (!asksStatus && !buying && !asksSizeFirst && !coded.length && !hasPhoto));
+  // "Payment mil gayi?" isn't about ways to pay, nor "kab tak ayega?" of an order the team has about the charge. To "order
+  // kar dein, cash on delivery" the order itself is the answer.
+  const aboutTheShop = (topic: string) => (topic === "payment" ? !waitsFor && !(took && choosesCash(words)) : !waitsFor || topic !== "delivery" || Boolean(desk?.open || shop.delivery));
+  const shopAnswer = answerShopTopics(asksShop ? shopTopicsIn(words).filter(aboutTheShop) : [], shop, deliveryCharge(shop), words);
   const shopUnknown = shopAnswer.unknown.length > 0;
   const asksPiece = !agentResult && !order && !hasPhoto && !unknownPicks.length && !onlyUnopened && !asksStatus && !buying && !asksSizeFirst && !shopUnknown && forTeamOnly.length > 0;
   // Nobody can look at their picture without the AI, unless a shop photo is all but the same.
-  const asksPicture = !agentResult && asksWhichPiece && !wantsHuman && !asksStatus && !buying && !asksSizeFirst;
+  const asksPicture = !agentResult && asksWhichPiece && !took && !wantsHuman && !asksStatus && !buying && !asksSizeFirst;
+  // Something they wrote with their order that nobody read.
+  let restUnread = false;
   let composed: ComposeResult;
   let language: Language;
   if (agentResult) {
-    composed = agentResult.compose;
+    // "Order kar dein" and no more: the desk's messages are the answer.
+    composed = took && !order && !asksBesides(words) && !agentResult.compose.cardActionIds.length ? { ...agentResult.compose, actions: [], links: [], namedProductIds: [] } : agentResult.compose;
     language = agentResult.language;
     run.outcome = composed.shownProductIds.length ? "reply_products" : "reply";
   } else {
@@ -1360,10 +1681,11 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
       hasPhoto,
       fromVideo: ofVideo,
       // A handoff the model asked for still goes out when its reply was rejected, so the rules reply says so too.
-      wantsHuman: wantsHuman || asksStatus || orderForTeam || shopUnknown || asksPiece || asksPicture || Boolean(rejected?.handoff.requested),
+      wantsHuman: wantsHuman || asksStatus || orderForTeam || shopUnknown || asksPiece || asksPicture || handoff.requested,
       shopAnswers: [...shopAnswer.known, ...(buying || asksStatus ? [] : pieceAnswer.known)],
       teamTopic: wantsHuman ? undefined : asksStatus ? "order_status" : orderForTeam ? "order" : shopUnknown ? "shop_info" : asksPiece ? (photoWanted.length && forTeamOnly.length === 1 ? "photo" : "piece") : asksPicture ? "picture" : undefined,
       handoffAlreadyPending: handoffPending,
+      letsGo: desk?.unclear,
       unopened: Boolean(unopened),
       chestNoted: chestForOrder && ONLY_THEIR_CHEST.test(words),
       // "Last price?" has the price already.
@@ -1372,8 +1694,13 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
       noneForAge: noneForAge ? childsAge : undefined,
       photosToCome,
       sizeFirst: asksSizeFirst
-        ? { refs: sizeWanted.map((product) => refFor(refs, product)), kids: sizeWanted.length === 1 && !usesChart(sizeWanted[0]!), which: sizeWanted.length > 1 && !wantsAll && naming.length < 2 }
+        ? {
+            refs: sizeWanted.map((product) => refFor(refs, product)),
+            by: sizeAskedBy(sizeWanted),
+            which: sizeWanted.length > 1 && !wantsAll && naming.length < 2,
+          }
         : undefined,
+      sizeAgain: sizeWaits ? sizeAskedBy(waitingFor) : undefined,
       lacking: lacking && { ref: refFor(refs, lacking.product), size: lacking.size },
       askFit: fit ? (product) => usesChart(product) && needsSize(product, fit) : undefined,
       status,
@@ -1391,45 +1718,67 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
       suggestedRefs: suggestedIds.map((id) => refFor(refs, products.get(id)!)),
       askedFor,
       website: Boolean(siteUrl),
+      takesOrders: desk !== null,
+      orderWaits: desk?.open ? (desk.waitsFor() ?? undefined) : undefined,
       late,
     });
     // An order's reply is written already; the rules only add what the shop says about delivery, payment and the like, and
     // that the team reads the rest.
-    const teamReadsRest = order && saysMore(order) && (shopUnknown || (!shopAnswer.known.length && forTeam(order).length > 0));
-    const draft = order ? { language, messages: [...shopAnswer.known, ...(teamReadsRest ? [restForTeam(language)] : [])], showProducts: [] } : onlyUnopened ? { language, messages: [], showProducts: [] } : rulesDraft();
+    const known = [...shopAnswer.known, ...(took && !order ? pieceAnswer.known : [])];
+    const teamReadsRest = (order ? saysMore(order) : took !== null && asksBesides(words)) && (shopUnknown || asksPiece || (!known.length && (took !== null || (left !== null && forTeam(left).length > 0))));
+    restUnread = took !== null && teamReadsRest && !shopUnknown && !asksPiece;
+    const answers = [...known, ...(teamReadsRest ? [restForTeam(language)] : [])];
+    const draft: DraftReply =
+      order || took
+        ? { language, messages: orderReply ? answers : dressed(answers, language), showProducts: [] }
+        : onlyUnopened
+          ? { language, messages: [], showProducts: [] }
+          : onlyDetails || waitsFor
+            ? { language, messages: dressed(waitsFor ? [...known, ...(shopUnknown ? [teamTopicLine("shop_info", language, status)] : [])] : [detailsKept(language)], language), showProducts: [] }
+            : rulesDraft();
     composed = composeReply(
       { draft, chatId: message.chatId, refs, products, publicUrl, recentCards, customerText: words, siteUrl, sizeFor, styles, resend, requested, askedFor, allowedAmounts: policyAmountsOf(shop), allowedLinks: shopLinks(shop) },
       { sanitize: true },
     );
-    run.outcome = order || onlyUnopened ? "reply" : "fallback";
+    run.outcome = order || took || onlyUnopened || onlyDetails || waitsFor ? "reply" : "fallback";
   }
 
   if (await ownerTookOver()) {
-    // Built before the owner started typing: sending it now would talk over them.
+    // Built before the owner started typing: sending it now would talk over them. They still hear of an order or a payment.
     run.outcome = "owner_took_over";
-    return finish([]);
+    return finish(await alertsOf(fromDesk(), true));
   }
   const chartFor = namesOther && search ? search.matches.map((hit) => hit.product) : about;
   const actions = [orderReply, asksChart ? sizeGuideText(sizeGuide, language, chartFor) : undefined].flatMap((said) => (said ? [textAction(message.chatId, said)] : [])).concat(composed.actions);
   // Said by code, after what the model or the rules wrote. When that is nothing, this is also where they hear a sorry for
   // a late reply and, being new, who answers.
   const add = (...lines: string[]) => {
-    const alone = !actions.length;
+    const alone = !actions.some((action) => action.recipientChatId === message.chatId);
     actions.push(textAction(message.chatId, [alone && late && lateApology(language), ...lines, alone && ingested.firstContact && disclosure(language)].filter(Boolean).join("\n\n")));
   };
   const videoPieces = agentResult?.videoPieces;
   if (videoPieces) add(whichInVideo(videoPieces, language), ...(actions.length ? [] : [pictureTeamLine(language)]));
+  if (waitsFor) add(waitsFor);
+  // An address with a question, and nobody knows yet for which piece: the model asks, the rules do here.
+  if (sentDetails && !agentResult && !onlyDetails && !orders && !took) add(detailsKept(language));
   if (unopened) add(unopenedLine(unopened, language, status));
+  // The model leaves an order to the system, and this one couldn't be taken here.
+  if (desk && agentResult && !took && handoff.requested && WANTS_TO_ORDER_REASON.test(handoff.reason) && !awaitsPiece && !asksWhichPiece) add(teamTopicLine("order", language, status));
 
-  const teamOrder = order && forTeam(order).length ? order : null;
-  const handoffRequested = Boolean(teamOrder) || wantsHuman || asksStatus || orderForTeam || shopUnknown || asksPiece || asksPicture || chestForOrder || Boolean(unopened) || Boolean(agentResult?.handoff.requested) || Boolean(rejected?.handoff.requested);
+  const teamOrder = left && forTeam(left).length ? left : null;
+  const handoffRequested = Boolean(teamOrder) || wantsHuman || asksStatus || orderForTeam || shopUnknown || asksPiece || asksPicture || chestForOrder || restUnread || Boolean(unopened) || handoff.requested;
   // The team hears of every new order, even while it still has to answer this customer about something else.
   const newOrder = teamOrder !== null && !sentBefore(teamOrder, wroteBefore);
   // So does it of the first order in words after it was only asked a question.
-  const itsReason = agentResult?.handoff.reason ?? rejected?.handoff.reason ?? "";
-  const firstOrder = handoffPending && !teamHasOrder && (orderForTeam || WANTS_TO_ORDER_REASON.test(itsReason) || buysPicture(itsReason));
-  let alertDue = handoffRequested && (conversation.state === "bot_active" || newOrder || firstOrder || chestForOrder);
-  if (handoffRequested && handoffPending && !alertDue) {
+  const pendingReason = openRequest?.reason ?? "";
+  const firstOrder = handoffPending && !teamHasOrder && !(desk && WANTS_TO_ORDER_REASON.test(pendingReason)) && (orderForTeam || WANTS_TO_ORDER_REASON.test(handoff.reason) || buysPicture(handoff.reason));
+  // The desk's own alert about this message may quote all of it: that is enough.
+  const alreadyQuoted = !wantsHuman && !newOrder && !firstOrder && !chestForOrder && !unopened && fromDesk().some(({ alert }) => alert?.handoff && alert.quotes);
+  // A payment the model made out in a picture goes to the team, whatever it was called in for before.
+  const paysInPicture = desk !== null && PAYMENT_IN_PICTURE.test(handoff.reason) && !PAYMENT_IN_PICTURE.test(pendingReason);
+  // Nor does a payment it still has to check keep a question from it.
+  let alertDue = handoffRequested && !alreadyQuoted && (conversation.state === "bot_active" || newOrder || firstOrder || chestForOrder || paysInPicture || isDeskReason(pendingReason));
+  if (handoffRequested && handoffPending && !alertDue && !alreadyQuoted) {
     // Already notified; page again only if that alert failed or has gone unanswered for hours
     // (never just because the lookup failed — that would spam the owner).
     alertDue = Boolean(openRequest && (openRequest.notificationError || Date.now() - new Date(openRequest.requestedAt).getTime() > REALERT_AFTER_MS));
@@ -1451,8 +1800,10 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
                 ? `Sent a ${ofVideo ? "video" : "picture"}, which piece is it?${unknownPicks.length ? ` ${unknownPicks.join("; ")}` : ""} (AI unavailable)`
                 : unopened
                   ? UNOPENED_REASON[unopened]
-                  : "Customer asked for a person";
-    const agentReason = agentResult?.handoff.reason.trim() || rejected?.handoff.reason.trim() || "";
+                  : restUnread
+                    ? "Asks something along with their order (AI unavailable)"
+                    : "Customer asked for a person";
+    const agentReason = handoff.reason.trim();
     const withChest = chestForOrder && !WANTS_TO_ORDER_REASON.test(agentReason) ? chestSent(fit!.chest!, teamsOrder) : "";
     const reason = (teamOrder && orderReason(teamOrder)) || withChest || agentReason || rulesReason;
     // What they want: what the reason names; for an order that names nothing, the cards they answered; else what they're
@@ -1470,12 +1821,11 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
     const inFront = meant.length ? [] : firstWith(() => coded, () => recognised, () => itemsOf(composed.shownProductIds), () => (unknownPiece ? [] : inView));
     const interested = [...new Set([...meant.map(({ id }) => id), ...codedIds, ...composed.shownProductIds, ...shownIds])].slice(0, 5);
     // "Black hoodie hai?", then an order: the team looks for the black one.
-    const inQuestion = teamOrder ? coded : meant;
-    const colourAsked = inQuestion.some(hasUnknownColour) ? [words, ...wroteBefore.slice(-4).reverse()].map((said) => extractFilters(productWordsOf(said)).color).find(Boolean) : undefined;
+    const colourAsked = colourWanted(teamOrder ? coded : meant);
     // The size they take in it. One the reason names goes before what they said earlier.
     const inReason = [...reason.matchAll(/\bsize\s+([\w/.-]+(?:\s+years?)?)/gi)].map((match) => match[1]!);
     const sizeKnown = (product: CatalogItem): { size?: string; fits?: string } => {
-      const known = sizeFor(product);
+      const known = sizeIn(product, desk?.sizeOf(product.id)) ?? sizeFor(product);
       const named = inReason.flatMap((size) => sizeIn(product, size) ?? []);
       const choice = !inReason.length ? known : named.length === 1 ? named[0] : named.find(({ label }) => label === known?.label);
       const fits = choice && measuresOf(choice);
@@ -1504,23 +1854,16 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
         ...(inAlert.some(({ product }) => usesChart(product)) ? { chest: fit?.chest, chestSize: fit?.chartSize } : {}),
         heading: heading ?? (inFront.length > 1 ? "They were just shown:" : undefined),
         colour: colourAsked,
-        order: teamOrder ?? undefined,
+        // With an address they typed along, too.
+        order: teamOrder ? { ...teamOrder, words: site ? site.words : teamOrder.words } : undefined,
         picture: hasPhoto || unknownPicks.length > 0,
         fromVideo: ofVideo,
         spoken: message.spoken,
         unopened,
-        lastMessage: text,
+        lastMessage: written,
       }),
     );
-    // The alert and the reply go out even if a database step fails; the owner must hear about it.
-    try {
-      // Atomic pause + lead, then back to "requested": the bot keeps helping until the owner types.
-      await repository.beginHandoff(conversation.id, reason, alert.actionId, interested);
-      if (!(await ownerTookOver())) await repository.markHandoffPending(conversation.id);
-    } catch (error) {
-      console.error("Handoff bookkeeping failed; alert still sent", { conversationId: conversation.id, error });
-      run.errorCode ??= "handoff_db_failed";
-    }
+    await callTeamIn(reason, alert.actionId, interested);
     actions.push(alert);
     run.outcome = "handoff";
   }
@@ -1528,7 +1871,7 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   // They settled their size and the answer has no card or link: the piece's page with that size picked, so the order is
   // one tap away. Asked for the size of one of several pieces: each one's page, to pick it there.
   const unsized = asksSizeFirst && sizeWanted.length > 1 ? sizeWanted : [];
-  const linkless = siteUrl && !order && !handoffRequested && !composed.cardActionIds.length && !composed.links.length;
+  const linkless = siteUrl && !order && !took && !heard && !handoffRequested && !composed.cardActionIds.length && !composed.links.length;
   // "Mujhe ye chahiye", "available hai?" of one piece, no size said: its page, to pick it there.
   const [wantedPiece] = about.length === 1 && (wantsToOrder(words) || followUp === "this" || followUp === "sizes" || followUp === "fit") ? about : [];
   const replies = actions.flatMap((action) => (action.type === "text" ? [action.text] : []));
@@ -1561,7 +1904,7 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   const theirSize = newCards.length ? sizeFor(newCards[0]!)?.label : undefined;
   const lacksTheirSize = (product: CatalogItem) =>
     comesIn(product) === false || Boolean(theirSize && comesIn(product) === undefined && product.category === newCards[0]!.category && !hasUnknownSizes(product) && !hasSizeInStock(product, theirSize));
-  const suggestion = handoffRequested || order || videoPieces
+  const suggestion = handoffRequested || order || took || heard || videoPieces
     ? similar
     : suggestionFor({
         language,
@@ -1620,11 +1963,26 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   const lastWords = ours.at(-1);
   if (lastWords && measured.length) lastWords.text = `${lastWords.text}\n\n${measured.join("\n")}`;
 
+  // The order comes last, as it is what they do next: where the parcel goes, then the payment.
+  const deskReplies = fromDesk();
+  const beforeOrder = actions.length;
+  for (const said of deskReplies.flatMap(({ messages }) => messages)) add(ours.length ? withoutOpener(said) : said);
+  // One that still waits for something is brought up again below the answer to anything else.
+  const speaksOfIt = desk?.numbers.some((number) => ours.some(({ text: said }) => said.includes(`#${number}`)));
+  // Their question may have to wait for the team till morning: the order needn't.
+  const teamAnswersLater = !wantsHuman && !unopened && (shopUnknown || asksPiece || ONLY_A_QUESTION.test(handoff.reason));
+  const reminder = desk && !deskReplies.length && !order && (!handoffRequested || teamAnswersLater) && !question && !speaksOfIt ? desk.reminder() : null;
+  if (reminder) add(reminder);
+  const ofOrder = new Set(actions.slice(beforeOrder).map(({ actionId }) => actionId));
+  if (deskReplies.length) await desk!.sent();
+  actions.push(...(await alertsOf(deskReplies)));
+  if (deskReplies.length && run.outcome !== "handoff") run.outcome = deskReplies.at(-1)!.outcome;
+
   // Lead capture and memory. Never block the reply on these.
   await repository
     .saveCustomerDetails(message.chatId, {
-      name: agentResult?.customer.name ?? rejected?.customer.name ?? undefined,
-      location: agentResult?.customer.city ?? rejected?.customer.city ?? undefined,
+      name: toldAtDesk().name ?? agentResult?.customer.name ?? rejected?.customer.name ?? undefined,
+      location: toldAtDesk().location ?? agentResult?.customer.city ?? rejected?.customer.city ?? undefined,
       // Theirs, as far as they showed it; the first reply's until then. The page writes an order in English, whatever
       // the customer speaks.
       language: ownLanguage ?? (namesLanguage || (!chatLanguage && !order) ? language : undefined),
@@ -1632,27 +1990,10 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
     .catch(() => undefined);
   // The product now under discussion: the one the customer named by its code, else the first card sent, else the one they
   // picked from our cards or replied to.
-  const remembered = coded[0]?.id ?? composed.shownProductIds[0] ?? (placed.length === 1 ? placed[0]!.id : quoted[0]?.id);
+  const remembered = took?.productIds.at(-1) ?? coded[0]?.id ?? composed.shownProductIds[0] ?? (placed.length === 1 ? placed[0]!.id : quoted[0]?.id);
   if (remembered && remembered !== conversation.activeProductId) await repository.rememberProduct(conversation.id, remembered).catch(() => undefined);
-  run.candidateProductIds = composed.shownProductIds;
+  run.candidateProductIds = composed.shownProductIds.length ? composed.shownProductIds : (took?.productIds ?? []);
+  refreshSummary();
 
-  if (deps.agent && shouldRefreshSummary(ingested.inboundTotal)) {
-    const agent = deps.agent;
-    const defer = deps.defer ?? ((task: () => Promise<void>) => void task().catch(() => undefined));
-    defer(async () => {
-      // Only what reached the customer; this turn's reply is still pending, so it goes into the next summary instead.
-      const recent = deliveredMessages(await repository.loadRecentMessages(conversation.id, 30));
-      const summary = await summarizeConversation({
-        apiKey: agent.apiKey,
-        baseUrl: agent.baseUrl,
-        models: agent.summaryModels ?? agent.models,
-        previousSummary: conversation.summary,
-        lines: historyFromMessages(recent),
-        fetchImpl: agent.fetchImpl,
-      });
-      if (summary) await repository.saveSummary(conversation.id, summary);
-    });
-  }
-
-  return finish(capActions(actions, message.chatId, suggestionId));
+  return finish(capActions(actions, message.chatId, suggestionId, ofOrder));
 }

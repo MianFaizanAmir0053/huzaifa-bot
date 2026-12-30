@@ -7,6 +7,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { requireAdmin } from "@/auth/admin";
 import { countNeedingHuman } from "@/conversations/admin-queries";
+import { countWaitingOrders } from "@/orders/admin-queries";
 import { signOut } from "../login/actions";
 
 export const dynamic = "force-dynamic";
@@ -15,16 +16,16 @@ export const metadata: Metadata = { title: { default: "Today · Admin", template
 
 export default async function AdminLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   await requireAdmin();
-  const [waiting, cookieStore] = await Promise.all([countNeedingHuman().catch(() => 0), cookies()]);
+  const [customers, orders, cookieStore] = await Promise.all([countNeedingHuman().catch(() => 0), countWaitingOrders().catch(() => ({ new: 0, chats: 0 })), cookies()]);
   // The menu remembers whether it was made narrow.
   const defaultOpen = cookieStore.get("sidebar_state")?.value !== "false";
 
   return (
     <TooltipProvider>
       <SidebarProvider defaultOpen={defaultOpen}>
-        <AppSidebar counts={{ "/admin/conversations": waiting }} signOut={signOut} />
+        <AppSidebar counts={{ "/admin/orders": orders.new, "/admin/conversations": customers }} signOut={signOut} />
         <SidebarInset className="min-w-0">
-          <SiteHeader waiting={waiting} />
+          <SiteHeader customers={customers} orders={orders.new} waiting={customers + orders.chats} />
           {children}
         </SidebarInset>
         <Toaster />

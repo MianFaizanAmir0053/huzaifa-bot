@@ -114,6 +114,9 @@ describe("fact checker (review findings)", () => {
       composeReply({ draft: { language: "roman_ur", messages: [text], showProducts: [] }, chatId: "c", refs, products: new Map([[kurta.id, kurta]]), publicUrl: () => "", readBackNumbers }).issues.join(" | ");
     expect(issues("Aap ka order #1639 courier ke paas hai 👇")).toBe("");
     expect(issues("آپ کا آرڈر #1639 راستے میں ہے")).toBe("");
+    // As the team wrote it: "TCS tracking ID 1639".
+    expect(issues("TCS tracking ID: 1639")).toBe("");
+    expect(issues("Leopards tracking ID: 1640")).toContain("amount");
     for (const text of ["Order #1639 ka total Rs 1639 hai", "Order #1640 courier ke paas hai", "Ye kurta 1639 ka hai"]) {
       expect(issues(text), text).toContain("amount");
     }
@@ -260,6 +263,10 @@ describe("composeReply", () => {
     const result = compose(["{{product:P1}}: {{size:P1:small}}, {{size:p1:M}}, {{size:P1:XL}}"]);
     expect(result.issues).toEqual([]);
     expect(result.actions[0]).toMatchObject({ type: "text", text: "*Ruby Kurta*: S size available hai, M size abhi khatam hai, XL size nahi aata" });
+  });
+
+  it("says a size fact once, whatever the model writes after its tag", () => {
+    for (const after of [" hai.", " Hai.", " available hai.", " Available hai."]) expect(compose([`{{size:P1:S}}${after} Le lein?`]).actions[0]).toMatchObject({ text: "*Ruby Kurta* mein S size available hai. Le lein?" });
   });
 
   it("flags typed prices, discounts, quantities and unknown refs", () => {

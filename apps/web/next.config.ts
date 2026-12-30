@@ -37,10 +37,10 @@ const nextConfig: NextConfig = {
   },
   // The catalog lives on the front page now (filters keep their query string). Links to the pages that went with
   // online ordering, collections and influencer links, already shared or saved, open the catalog instead of a 404.
-  // Admin sections that were removed open Today instead: older WhatsApp alerts link to orders and open carts.
+  // Admin sections that were removed open Today instead.
   async redirects() {
     const retired = ["/checkout", "/track", "/saved", "/collections", "/collections/:slug", "/order/:token", "/r/:code"];
-    const retiredAdmin = ["orders", "customers", "team", "analytics", "landing-pages", "influencers"].map((section) => `/admin/${section}/:path*`);
+    const retiredAdmin = ["team", "landing-pages", "influencers"].map((section) => `/admin/${section}/:path*`);
     return [
       { source: "/shop", destination: "/", permanent: true },
       ...retired.map((source) => ({ source, destination: "/", permanent: false })),
