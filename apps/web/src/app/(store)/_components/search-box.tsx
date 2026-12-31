@@ -4,7 +4,7 @@ import { Search, X } from "lucide-react";
 import Form from "next/form";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { formatRs, titleCase, type SearchSuggestions } from "@/storefront/types";
+import { categoryName, EVERYTHING, formatRs, type SearchSuggestions } from "@/storefront/types";
 import { Garment } from "./garment";
 import { FormBusy, StoreLink } from "./store-link";
 
@@ -17,7 +17,7 @@ export function SearchBox({ onDone }: { onDone?: () => void }) {
   params.delete("q");
   params.delete("page");
   // Another search on the page puts its words in the box.
-  return <SearchField key={current} current={current} without={params.size ? `/?${params}` : "/"} onDone={onDone} />;
+  return <SearchField key={current} current={current} without={params.size ? `/?${params}` : EVERYTHING} onDone={onDone} />;
 }
 
 // `without`: the page as it is without the search.
@@ -84,7 +84,7 @@ function SearchField({ current, without, onDone }: { current: string; without: s
             setText(event.target.value);
             setOpen(true);
           }}
-          placeholder="Search nike hoodie, levis 501, LE49"
+          placeholder="Brand, piece or code"
           aria-label="Search products"
           maxLength={100}
           autoComplete="off"
@@ -105,7 +105,7 @@ function SearchField({ current, without, onDone }: { current: string; without: s
           {data.categories.length ? (
             <ul className="suggested-categories" aria-label="Categories">
               {data.categories.map((category) => (
-                <li key={category.label}><StoreLink href={category.href} onClick={done}>{titleCase(category.label)} <span className="facet-count">{category.count}</span></StoreLink></li>
+                <li key={category.label}><StoreLink href={category.href} onClick={done}>{categoryName(category.label)} <span className="facet-count">{category.count}</span></StoreLink></li>
               ))}
             </ul>
           ) : null}
