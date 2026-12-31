@@ -47,6 +47,8 @@ export async function saveShopSettingsAction(_previous: ActionState, formData: F
     takesOrders: formData.get("takesOrders") === "on",
     paymentAccounts: field("paymentAccounts"),
     checkSizeFirst: formData.get("checkSizeFirst") === "on",
+    cashOnDelivery: formData.get("cashOnDelivery") === "on",
+    codUpToPkr: optionalAmount(field("codUpToPkr")),
   });
   if (!parsed.success) {
     const issue = parsed.error.issues[0];

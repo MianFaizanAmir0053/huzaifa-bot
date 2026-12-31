@@ -1,8 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { proofLine, receivedLine, settledLine, theirWish, wishLine } from "./notes";
+import { courierOwes, proofLine, receivedLine, receivedPkr, settledLine, theirWish, wishLine } from "./notes";
 import { HELD, toRows, type SavedLine, type SavedOrder } from "./order";
-import { accept, cancel, changeDetails, changeSize, changeTracking, deliver, dispatch, MOVED_ON, saveTeamNote, settle, sizeIsThere, sizeStillOpen, takeUpAgain, trackingFrom, withReceipt } from "./steps";
+import { accept, cancel, changeDetails, changeSize, changeTracking, collect, deliver, dispatch, MOVED_ON, saveTeamNote, settle, sizeIsThere, sizeStillOpen, takeUpAgain, trackingFrom, withReceipt } from "./steps";
 import { adminOrder, at, CAP, HOODIE } from "./test-order";
 
 type Row = Record<string, unknown>;
@@ -50,6 +50,23 @@ const SIZES = [
 
 beforeEach(() => void vi.spyOn(console, "error").mockImplementation(() => {}));
 afterEach(() => vi.restoreAllMocks());
+
+describe("collect", () => {
+  it("notes the courier's money once, for a parcel that was paid at the door", async () => {
+    const order = adminOrder({ status: "delivered", cod: true });
+    const { client, row } = database(order);
+    expect(await collect(client, order, NOW)).toEqual({});
+    const now = { ...order, internalNote: row.internal_note as string };
+    expect(receivedPkr(now)).toBe(2_750);
+    expect(courierOwes(now)).toBe(false);
+    expect(row).not.toHaveProperty("payment_method");
+    expect(await collect(client, now, NOW)).toEqual({ error: MOVED_ON });
+    for (const more of [{ status: "shipped" as const, cod: true }, { status: "delivered" as const, cod: false }]) {
+      const other = adminOrder(more);
+      expect(await collect(database(other).client, other, NOW)).toEqual({ error: MOVED_ON });
+    }
+  });
+});
 
 describe("sizeIsThere", () => {
   const held = adminOrder({ status: "draft", placedAt: null, fingerprint: `${HELD}abc` });

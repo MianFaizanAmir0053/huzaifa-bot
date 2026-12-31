@@ -39,6 +39,11 @@ describe("what the shop has filled in", () => {
 
   it("leaves what's empty to the team", () => {
     expect(answerShopTopics(["delivery", "payment", "address"], { ...DEFAULT_SHOP_SETTINGS, payment: "Cash on delivery." }, "")).toEqual({ known: ["Cash on delivery."], unknown: ["delivery", "address"] });
+    // What the bot offers, unless the owner's own words say it.
+    const terms = (payment: string) => answerShopTopics(["payment"], { ...DEFAULT_SHOP_SETTINGS, payment }, "", "", "COD is fine.");
+    expect(terms("")).toEqual({ known: ["COD is fine."], unknown: [] });
+    expect(terms("Bank transfer.")).toEqual({ known: ["Bank transfer.\nCOD is fine."], unknown: [] });
+    expect(terms("Cash on delivery.")).toEqual({ known: ["Cash on delivery."], unknown: [] });
   });
 
   it("doesn't answer how many days with the charge alone", () => {

@@ -5,7 +5,7 @@ import { hasUnknownSizes, inStockSizes, type CatalogItem, type CatalogOverview, 
 import { isUnknownSize } from "../catalog/admin/validation";
 import { productLabel } from "../catalog/styles";
 import { traitsOf } from "../catalog/traits";
-import type { ShopSettings, ShopStatus } from "../shop/settings";
+import { offersCash, type ShopSettings, type ShopStatus } from "../shop/settings";
 import { chartLines, parseSizeChart, type SizeChart } from "./fit";
 import { unknownShopInfo } from "./shop-topics";
 
@@ -27,10 +27,10 @@ You: جی، یہ دیکھیں 👇 کون سا سائز چاہیے؟`;
 
 // The model finds products and answers questions. With `takesOrders` the system takes the order from the model's handoff
 // (orders/desk.ts); otherwise the team finishes every sale in the chat, and the bot can neither take an order nor see one.
-const ordersSection = (siteUrl: string | undefined, takesOrders: boolean) => `ORDERS
+const ordersSection = (siteUrl: string | undefined, takesOrders: boolean, cash: boolean) => `ORDERS
 ${
   takesOrders
-    ? `- Customers order right here in this chat, and the system takes the order. Right below your message it lists the pieces and asks for their name and address; then it sends the total with the shop's payment account and asks for a screenshot of the payment.
+    ? `- Customers order right here in this chat, and the system takes the order. Right below your message it lists the pieces and asks for their name and address; then it sends the total with the shop's payment account and asks for a screenshot of the payment.${cash ? " Who wants cash on delivery instead only has to say so: the system then asks them to confirm the order. Whether cash on delivery works is answered from SHOP INFO; never say that the team decides it." : ""}
 - When a customer wants to buy: settle which piece, and its size if it needs one (only sizes in stock, or their own size for an item marked SIZES NOT RECORDED; the waist in inches for jeans and trousers, the child's age for kids' pieces). Then set handoff.requested = true with reason "Wants to order: <item>, size <X>" and write at most one short, friendly line. Name every piece they want with its own size, one after the other with ";" between: "Wants to order: <item>, size <X>; <item>, size <Y>". When they want more than one of a piece, add the number: "Wants to order: <item>, size <X>, 2 pieces".
 - Everything else about the order is the system's: never ask for their name, address, phone number or payment, never write or announce an account number, never say that an order is noted, booked, placed, confirmed or paid, and never that the team will confirm it. When they ask how or where to pay, say that the account comes right here with the total, once they've told you the piece, its size and then their name and address.`
     : `- You can't take orders, payments or addresses here, and you can't see orders already placed. Never ask for their name, address, phone number or payment: the team does that.
@@ -138,7 +138,7 @@ PHOTOS
 - The colour you see is the photo's: an item with no colour recorded isn't "the green one" because their photo is green.
 - A photo of a payment (a bank app, Easypaisa, JazzCash, a receipt): never say that the money arrived or that an order is paid or confirmed. Say that the team will check it in this chat, and set handoff.requested = true, reason "Sent a payment screenshot", also when the team was notified of something else before.
 
-${ordersSection(siteUrl, takesOrders)}
+${ordersSection(siteUrl, takesOrders, takesOrders && offersCash(shop))}
 ${sizeSection(parseSizeChart(shop.storefront.sizeGuide))}${websiteSection(siteUrl, takesOrders)}
 PERSON / HANDOFF
 - Set handoff.requested = true when the customer asks for a person, the owner, a manager or a call; is upset; or needs something only the team can do (custom or bulk orders, complaints, payment problems, questions about an order they placed).
@@ -312,6 +312,7 @@ function shopInfo(shop: ShopSettings): string {
     ["Delivery", shop.delivery],
     ["Delivery charge", deliveryCharge(shop)],
     ["Payment", shop.payment],
+    ["Cash on delivery", offersCash(shop) ? `yes${shop.codUpToPkr === null ? "" : `, for orders up to ${formatPrice(shop.codUpToPkr)}, delivery included`}. The full amount is paid to the courier when the parcel arrives, nothing in advance` : ""],
     ["Returns/exchange", shop.returns],
     ["Other", shop.otherFaq],
   ].filter(([, value]) => value && value.trim());

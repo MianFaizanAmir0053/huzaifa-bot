@@ -58,6 +58,11 @@ export const ShopSettingsSchema = z.object({
   paymentAccounts: text(1000),
   // A piece whose sizes aren't recorded: the team looks for the size before the customer is told where to pay.
   checkSizeFirst: z.boolean().default(false),
+  // The bot offers cash on delivery beside the transfer: all of it is paid to the courier, nothing in advance. Off: who
+  // asks for it is told that the team decides.
+  cashOnDelivery: z.boolean().default(false),
+  // Orders that cost more than this, delivery included, have to be paid by transfer; null = no limit.
+  codUpToPkr: z.number().int().min(1).max(10_000_000).nullable().default(null),
   // The catalog website (edited in /admin/storefront). The policies above (delivery, payment, returns) show there too.
   storefront: StorefrontSettingsSchema.default(() => StorefrontSettingsSchema.parse({})),
 });
@@ -65,6 +70,12 @@ export type ShopSettings = z.infer<typeof ShopSettingsSchema>;
 
 // Only with accounts to send: the switch alone changes nothing.
 export const botTakesOrders = (shop: Pick<ShopSettings, "takesOrders" | "paymentAccounts">): boolean => shop.takesOrders && shop.paymentAccounts !== "";
+
+// The offer comes with the total, so only where the bot takes the orders.
+type CashTerms = Pick<ShopSettings, "takesOrders" | "paymentAccounts" | "cashOnDelivery" | "codUpToPkr">;
+export const offersCash = (shop: CashTerms): boolean => botTakesOrders(shop) && shop.cashOnDelivery;
+export const offersCashFor = (totalPkr: number, shop: CashTerms): boolean => offersCash(shop) && (shop.codUpToPkr === null || totalPkr <= shop.codUpToPkr);
+export const namesCash = (text: string): boolean => /\bcash\s+on\s+delivery\b|\bcod\b|کیش\s*آن/iu.test(text);
 
 export const DEFAULT_SHOP_SETTINGS: ShopSettings = ShopSettingsSchema.parse({
   shopName: "Huzaifa Collection",
@@ -102,9 +113,10 @@ export function settingsHints(shop: ShopSettings): string[] {
   const hours = (shop.closeHour - shop.openHour + 24) % 24;
   // "Closes: 10am", where 10pm was meant.
   if (hours > 16) hints.push(`The shop counts as open from ${hourLabel(shop.openHour)} to ${hourLabel(shop.closeHour)}, ${hours} hours a day: check "Closes".`);
-  if (!botTakesOrders(shop)) return hints;
+  if (!botTakesOrders(shop)) return shop.cashOnDelivery ? [...hints, "The bot offers cash on delivery only once it takes orders: tick that too."] : hints;
   if (shop.deliveryFeePkr === null) hints.push("No delivery charge is set: buyers read that your team will tell them.");
-  if (/\bcash\s+on\s+delivery\b|\bcod\b/i.test(shop.payment)) hints.push('Your "Payment" text mentions cash on delivery, but the bot asks buyers to pay first: check that the two fit.');
+  if (!shop.cashOnDelivery && namesCash(shop.payment)) hints.push('Your "Payment" text mentions cash on delivery, but the bot asks buyers to pay first: tick "Cash on delivery", or change the text.');
+  if (shop.cashOnDelivery && !namesCash(shop.payment)) hints.push('Your "Payment" text doesn\'t mention cash on delivery, so nobody reads of it on the website.');
   return hints;
 }
 

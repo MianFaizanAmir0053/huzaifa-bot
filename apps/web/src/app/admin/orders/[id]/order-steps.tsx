@@ -20,6 +20,8 @@ export type OrderStepsProps = {
   action: (state: StepState, formData: FormData) => Promise<StepState>;
   number: number;
   status: OrderStatus;
+  // They pay the courier.
+  cod: boolean;
   // The next step and what its button says; null when there is none, or something is missing for it.
   step: Exclude<Step, "tracking" | "cancel"> | null;
   button: string;
@@ -38,7 +40,7 @@ export type OrderStepsProps = {
 };
 
 // All steps of an order. It stays in its place while the order moves on, so the result of the last step stays in view.
-export function OrderSteps({ action, number, status, step, button, tracking, money, previews, seen, quiet, paid, waiting }: OrderStepsProps) {
+export function OrderSteps({ action, number, status, cod, step, button, tracking, money, previews, seen, quiet, paid, waiting }: OrderStepsProps) {
   const [state, formAction, pending] = useActionState(action, {});
   const form = { action: formAction, pending, seen };
   const variant = quiet || step === "reopen" ? "secondary" : "default";
@@ -55,7 +57,7 @@ export function OrderSteps({ action, number, status, step, button, tracking, mon
         </WrittenForm>
       ) : null}
       {step === "bill" ? <StepForm key={step} {...form} step={step} button={button} text={previews?.bill || null} tell="always" variant={variant} /> : null}
-      {step === "deliver" || step === "reopen" ? <StepForm key={step} {...form} step={step} button={button} text={(step === "deliver" && previews?.deliver) || null} tell={false} variant={variant} /> : null}
+      {step === "deliver" || step === "collect" || step === "reopen" ? <StepForm key={step} {...form} step={step} button={button} text={(step === "deliver" && previews?.deliver) || null} tell={false} variant={variant} /> : null}
       <StepResult state={state} />
       {step === "bill" ? (
         <Disclosure summary="They have paid already" className="bg-muted">
@@ -75,17 +77,17 @@ export function OrderSteps({ action, number, status, step, button, tracking, mon
       {open ? (
         <Disclosure summary={sent ? "The parcel came back" : "Cancel this order"} className="bg-muted">
           {paid ? <p className="max-w-[65ch]">Nothing here sends money back. If they paid, do that yourself.</p> : null}
-          {sent ? <p className="max-w-[65ch]">Its pieces go back into the stock. Book the return in Candela too, or the next stock update takes them off again.</p> : null}
+          {sent ? <p className="max-w-[65ch]">Its pieces go back into the stock. Book the return in Candela too, or the next stock update takes them off again.{cod ? " If this customer orders with cash on delivery again, you'll be warned." : ""}</p> : null}
           <WrittenForm
             key={status}
             {...form}
             step="cancel"
-            button="Cancel order"
+            button={sent ? "It came back" : "Cancel order"}
             field={sent ? { ...REASON, placeholder: "The courier couldn't deliver it." } : REASON}
             preview={previews?.cancel}
             tell={paid || waiting || status !== "draft"}
             variant="destructive"
-            confirm={{ title: `Cancel order #${number}?`, cancelLabel: "Keep it" }}
+            confirm={{ title: sent ? `Did the parcel of order #${number} come back?` : `Cancel order #${number}?`, cancelLabel: sent ? "No" : "Keep it" }}
           />
         </Disclosure>
       ) : null}

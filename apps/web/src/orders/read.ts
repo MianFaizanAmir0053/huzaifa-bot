@@ -119,6 +119,36 @@ export function choosesCash(text: string): boolean {
   return named !== null && !choosesTransfer(text) && !ASKS.test(text) && !ASKED_AFTER.test(text.slice(named.index! + named[0].length));
 }
 
+// "COD", "cash on delivery kar dein" and no more: plain without the AI.
+const ONLY_CASH = only(`${CASH}|${OK}|chah?i?ye|chaiye|chahye|w[ao]l[aie]|hi|kar(?:o|do|ein|dein|na)|kr(?:o|do|dein|na)|do|dein|den|dain|se|par|pe|ka|ke|ki|option|method|please|plz|pls|order|mera|mujhe|muje|چاہیے|کر\\s*دیں`);
+const wantsOnlyCash = (text: string): boolean => ONLY_CASH.test(text) && choosesCash(text);
+
+// ---- Their yes to an order with cash on delivery, once the bot has asked for it (texts.ts confirmCash).
+
+const CONFIRMS = words(String.raw`c[ao]nf[eio]?rm\w*|confrim\w*|kanfarm|final|pakk?a|book|کنفرم|فائنل|پکا`);
+const YES = words(String.raw`ok+|okay|okk|yes|yep|yeah|haan|han|hanji|ji|jee|theek|thik|done|sahi|bilkul|sure|ٹھیک|جی|ہاں|اوکے`);
+const THUMB = /👍|✅|👌/u;
+// A "nahi", a "kal", a size or anything else that isn't here makes it more than a yes.
+const ONLY_YES = only(
+  String.raw`${CONFIRMS.source}|${YES.source}|${CASH}|hai|he|h|kar(?:o|do|ein|dein|den|na|wana)?|kr(?:o|do|dein|den|na|wana)?|do|dein|den|dain|de|dijiye|orders?|parcel|mera|meri|mere|my|the|this|it|i|ye|yeh|isko|isay|ise|bhai|sir|please|plz|pls|bh[ei]j\w*|send|dispatch|deliver|jaldi|asap|bas|acha|achha|accha|great|good|perfect|shukriya|shukria|thanks|thank|you|jazakallah|آرڈر|پارسل|میرا|یہ|ہے|کر|دیں|دو|کریں|بھیج|جلدی|شکریہ|اچھا`,
+);
+export type Agreement = { how: "confirm" | "yes"; rest: string };
+function agrees(text: string): Agreement["how"] | null {
+  if (QUESTION.test(text)) return null;
+  if (!/[\p{L}\p{N}]/u.test(text)) return THUMB.test(text) ? "yes" : null;
+  return !ONLY_YES.test(text) ? null : CONFIRMS.test(text) ? "confirm" : YES.test(text) || THUMB.test(text) ? "yes" : null;
+}
+// `how`: "ok" may answer something else, "confirm" can't. `rest`: a question beside it that has nothing to do with what
+// they order: "confirm, kab tak aayega?". With anything else in it, it is no plain yes.
+export function agreement(text: string): Agreement | null {
+  const whole = agrees(text);
+  if (whole) return { how: whole, rest: "" };
+  const parts = text.split(/(?<=[.!?؟۔\n,،])/u).map((part) => part.trim()).filter((part) => /[\p{L}\p{N}]/u.test(part));
+  const others = parts.filter((part) => agrees(part) !== "confirm");
+  if (others.length === parts.length || !others.every((part) => isElsewhere(part, []))) return null;
+  return { how: "confirm", rest: others.filter((part) => !GREETS.test(part)).join(" ") };
+}
+
 const tokens = (text: string): string[] => asciiDigits(text).toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
 
 // Plainly about something else: a greeting, a question or a search, and no word in it that an order could turn on.
@@ -254,6 +284,7 @@ export function readByRules(text: string, asked: readonly Missing[]): Reading & 
   const none = { told: {}, changes: [], rest: "" };
   if (ONLY_CANCEL.test(text) && CANCEL.test(text) && !NOT_CANCEL.test(text) && !QUESTION.test(text)) return { ...none, wants: "cancel", sure: true };
   if ((ONLY_OK.test(text) && !saysPaid(text) && !(QUESTION.test(text) && LATER.test(text))) || saysLater(text) || SKIPS_CHEST.test(text)) return { ...none, wants: "ok", sure: true };
+  if (wantsOnlyCash(text)) return { ...none, wants: "cash_on_delivery", sure: true };
   if (NOT_CANCEL.test(text)) {
     const left = text.replace(EVERY_NOT_CANCEL, " ");
     const plain = !holdsDetails(text) && ONLY_KEPT.test(left);

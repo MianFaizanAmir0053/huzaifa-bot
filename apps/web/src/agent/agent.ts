@@ -13,7 +13,7 @@ import { claimsOrderPlaced, promisesAccount } from "./order-claims";
 import { ABOUT_PICTURE, differentPieces, namedInPicture, pictureReason, saysHasNot, unsureReply, withoutSizeQuestion, type SeenPicture } from "./pictures";
 import { asksWhich, WHICH } from "./places";
 import { agentResponseSchema, buildSystemInstruction, describeFilters, LANGUAGE_NAMES, pictureResponseSchema, productLine, videoResponseSchema } from "./prompt";
-import type { ShopSettings } from "../shop/settings";
+import { offersCash, type ShopSettings } from "../shop/settings";
 
 export type InboundImage = { base64: string; mimeType: string };
 
@@ -217,7 +217,7 @@ function namedOrderNumbers(text: string): string[] {
 }
 
 export const policyAmountsOf = (shop: ShopSettings) =>
-  amountsIn([shop.delivery, shop.payment, shop.returns, shop.otherFaq, String(shop.deliveryFeePkr ?? ""), String(shop.freeDeliveryFromPkr ?? "")].join(" "));
+  amountsIn([shop.delivery, shop.payment, shop.returns, shop.otherFaq, String(shop.deliveryFeePkr ?? ""), String(shop.freeDeliveryFromPkr ?? ""), String((offersCash(shop) && shop.codUpToPkr) || "")].join(" "));
 export const shopLinks = (shop: ShopSettings) => publishedLinks([shop.about, shop.address, shop.delivery, shop.payment, shop.returns, shop.otherFaq].join(" "));
 
 // The tags of a reply, written into a reason: "{{product:P1}}, size {{size:P1:L}}", or a name inside one.

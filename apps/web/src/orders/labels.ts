@@ -1,5 +1,5 @@
-import { claimedPaid, hasFailed, hasProof, lastWish, paysAfterAll } from "./notes";
-import { isHeld, missingDetails, type SavedOrder } from "./order";
+import { claimedPaid, courierOwes, hasFailed, hasProof, lastWish, paysAfterAll } from "./notes";
+import { awaitsYes, isHeld, missingDetails, type SavedOrder } from "./order";
 
 // How the admin names where an order stands.
 
@@ -7,7 +7,7 @@ export const ORDER_TABS = { new: "New", send: "To send", sent: "On the way", del
 export type OrderTab = keyof typeof ORDER_TABS;
 export const isOrderTab = (value: unknown): value is OrderTab => typeof value === "string" && Object.hasOwn(ORDER_TABS, value);
 
-type Standing = Pick<SavedOrder, "status" | "cod" | "internalNote" | "fingerprint" | "details">;
+type Standing = Pick<SavedOrder, "status" | "cod" | "internalNote" | "fingerprint" | "details" | "lines" | "deliveryFeePkr">;
 
 // "default" is the yellow one: only for what waits for the team.
 export function labelOf(order: Standing): { text: string; variant: "default" | "secondary" | "outline" | "ghost" } {
@@ -15,6 +15,7 @@ export function labelOf(order: Standing): { text: string; variant: "default" | "
   switch (order.status) {
     case "draft":
       if (hasProof(order)) return missingDetails(order.details).length ? { text: "Details missing", variant: "default" } : toCheck;
+      if (awaitsYes(order) && !claimedPaid(order)) return { text: "Not confirmed yet", variant: "outline" };
       return isHeld(order) ? { text: "Check the size", variant: "default" } : { text: "Not paid yet", variant: "outline" };
     case "placed":
       return order.cod && !paysAfterAll(order) ? { text: "Cash on delivery", variant: "default" } : toCheck;
@@ -24,7 +25,7 @@ export function labelOf(order: Standing): { text: string; variant: "default" | "
     case "shipped":
       return { text: "On the way", variant: "ghost" };
     case "delivered":
-      return { text: "Delivered", variant: "ghost" };
+      return courierOwes(order) ? { text: "Cash with the courier", variant: "secondary" } : { text: "Delivered", variant: "ghost" };
     case "cancelled":
       return { text: "Cancelled", variant: "outline" };
   }

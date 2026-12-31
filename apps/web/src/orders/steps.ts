@@ -1,7 +1,7 @@
 import type { PostgrestError, SupabaseClient } from "@supabase/supabase-js";
 import { listed } from "../lib/listed";
 import { sizeIn } from "./holds";
-import { claimedPaid, receivedLine, receivedPkr, settledLine, TAKEN_UP_AGAIN, unchecked, withNote, withTeamNote } from "./notes";
+import { claimedPaid, courierOwes, receivedLine, receivedPkr, settledLine, TAKEN_UP_AGAIN, unchecked, withNote, withTeamNote } from "./notes";
 import { cleanText, HELD, missingDetails, orderTotal, toRows, type OrderDetails, type OrderLine, type OrderStatus, type SavedOrder } from "./order";
 import { SupabaseOrderStore } from "./store";
 
@@ -109,6 +109,11 @@ async function count(client: SupabaseClient, order: SavedOrder, how: "lowered" |
 export const changeTracking = (client: SupabaseClient, orderId: string, tracking: string): Promise<Outcome> => move(client, orderId, ["shipped"], { tracking_number: tracking });
 
 export const deliver = (client: SupabaseClient, orderId: string, now: Date): Promise<Outcome> => move(client, orderId, ["shipped"], { status: "delivered", delivered_at: now.toISOString() });
+
+// A parcel with cash on delivery: what the courier was paid is with the shop now. `payment_method` stays, as that is how it
+// was paid.
+export const collect = (client: SupabaseClient, order: SavedOrder, now: Date): Promise<Outcome> =>
+  courierOwes(order) ? move(client, order.id, ["delivered"], { internal_note: withNote(order, receivedLine(orderTotal(order), now)) }, order.updatedAt) : Promise.resolve({ error: MOVED_ON });
 
 export async function cancel(client: SupabaseClient, order: SavedOrder, reason: string, now: Date): Promise<Outcome> {
   const from = order.status === "delivered" || order.status === "cancelled" ? [] : [order.status];

@@ -14,12 +14,12 @@ import { getOrder, loadPieces } from "@/orders/admin-queries";
 import { rupeesFrom } from "@/orders/money";
 import { STEPS, UPDATES, type Step } from "@/orders/next";
 import { teamNote } from "@/orders/notes";
-import { cleanText, isHeld, MAX_NOTE } from "@/orders/order";
-import { accept, cancel, changeDetails, changeSize, changeTracking, deliver, dispatch, MOVED_ON, saveTeamNote, settle, sizeIsThere, sizeStillOpen, takeUpAgain, trackingFrom, withReceipt, type Outcome } from "@/orders/steps";
+import { cleanText, isHeld, MAX_NOTE, orderTotal } from "@/orders/order";
+import { accept, cancel, changeDetails, changeSize, changeTracking, collect, deliver, dispatch, MOVED_ON, saveTeamNote, settle, sizeIsThere, sizeStillOpen, takeUpAgain, trackingFrom, withReceipt, type Outcome } from "@/orders/steps";
 import { settleRequest, tellThem, type Told } from "@/orders/tell";
 import { sizeFound } from "@/orders/texts";
 import { updateFor, withNewSize, type Notice } from "@/orders/updates";
-import { shopStatus } from "@/shop/settings";
+import { offersCashFor, shopStatus } from "@/shop/settings";
 import { loadShopSettings } from "@/shop/settings-store";
 import { forgetStoreCatalog } from "@/storefront/catalog";
 
@@ -51,6 +51,7 @@ const DONE: Record<Exclude<Step, "bill" | "accept">, string> = {
   dispatch: "Marked as dispatched.",
   tracking: "Tracking ID saved.",
   deliver: "Marked as delivered.",
+  collect: "Noted: you have the cash.",
   cancel: "Order cancelled.",
   reopen: "Taken up again.",
 };
@@ -96,6 +97,7 @@ export async function moveOrder(orderId: string, _previous: StepState, formData:
     dispatch: () => dispatch(client, order, tracking!, now),
     tracking: () => changeTracking(client, order.id, tracking!),
     deliver: () => deliver(client, order.id, now),
+    collect: () => collect(client, order, now),
     cancel: () => cancel(client, order, reason, now),
     reopen: () => takeUpAgain(client, order, now),
   };
@@ -108,8 +110,10 @@ export async function moveOrder(orderId: string, _previous: StepState, formData:
 
   // What they read goes by the order as it is now.
   const after = step === "accept" ? withReceipt(order, received!, now) : { ...order, tracking: tracking ?? order.tracking };
-  const text = step === "reopen" || formData.get("notify") !== "on" ? null : updateFor(UPDATES[step], after, order.language, reason);
-  const told = step === "reopen" || !text ? null : await tell(order, UPDATES[step], text);
+  // Of these two the customer hears nothing.
+  const quiet = step === "reopen" || step === "collect";
+  const text = quiet || formData.get("notify") !== "on" ? null : updateFor(UPDATES[step], after, order.language, reason);
+  const told = quiet || !text ? null : await tell(order, UPDATES[step], text);
   refresh(order);
   return result(order, step === "accept" ? accepted(after, order.status) : DONE[step], text, told, remark);
 }
@@ -120,7 +124,7 @@ async function sendAccounts(order: AdminOrder): Promise<StepState> {
   if (!shop.paymentAccounts) return { error: "Write your account numbers under Shop info first." };
   const client = await createSupabaseServerClient();
   const { error } = isHeld(order) ? await sizeIsThere(client, order) : { error: MOVED_ON };
-  const told = error ? null : await tell(order, "billed", sizeFound(order, shop.paymentAccounts, order.language, shopStatus(shop, new Date())));
+  const told = error ? null : await tell(order, "billed", sizeFound(order, shop.paymentAccounts, order.language, shopStatus(shop, new Date()), offersCashFor(orderTotal(order), shop)));
   // When nobody knows whether they have arrived, the page doesn't offer to send them twice.
   if (told?.sent === false && !told.unsure) await sizeStillOpen(client, order);
   refresh(order);

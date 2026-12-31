@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { botTakesOrders, DEFAULT_SHOP_SETTINGS, karachiDayStart, parseShopSettings, settingsHints } from "./settings";
+import { botTakesOrders, DEFAULT_SHOP_SETTINGS, karachiDayStart, offersCash, offersCashFor, parseShopSettings, settingsHints, ShopSettingsSchema } from "./settings";
 
 describe("shop settings", () => {
   it("starts the day at midnight Pakistan time", () => {
@@ -26,6 +26,28 @@ describe("shop settings", () => {
     expect(botTakesOrders({ takesOrders: true, paymentAccounts: "" })).toBe(false);
     expect(botTakesOrders({ takesOrders: false, paymentAccounts: "Test Bank" })).toBe(false);
     expect(botTakesOrders({ takesOrders: true, paymentAccounts: "Test Bank" })).toBe(true);
+  });
+
+  it("offers cash on delivery only when it is ticked, the bot takes orders, and the order isn't too dear", () => {
+    const taking = { ...DEFAULT_SHOP_SETTINGS, takesOrders: true, paymentAccounts: "Test Bank" };
+    // Settings saved before there was a tick for it.
+    expect(parseShopSettings({ takesOrders: true, paymentAccounts: "Test Bank" })).toMatchObject({ cashOnDelivery: false, codUpToPkr: null });
+    expect(offersCash(taking)).toBe(false);
+    expect(offersCash({ ...taking, cashOnDelivery: true })).toBe(true);
+    expect(offersCash({ ...DEFAULT_SHOP_SETTINGS, cashOnDelivery: true })).toBe(false);
+    expect(offersCashFor(1_000_000, { ...taking, cashOnDelivery: true })).toBe(true);
+    expect(offersCashFor(5_000, { ...taking, cashOnDelivery: true, codUpToPkr: 5_000 })).toBe(true);
+    expect(offersCashFor(5_001, { ...taking, cashOnDelivery: true, codUpToPkr: 5_000 })).toBe(false);
+    expect(offersCashFor(100, { ...taking, codUpToPkr: 5_000 })).toBe(false);
+    for (const wrong of [0, -5, Number.NaN]) expect(ShopSettingsSchema.safeParse({ codUpToPkr: wrong }).success).toBe(false);
+  });
+
+  it("points out where the settings on cash on delivery don't fit", () => {
+    const cash = { ...DEFAULT_SHOP_SETTINGS, cashOnDelivery: true };
+    expect(settingsHints(cash)).toEqual(["The bot offers cash on delivery only once it takes orders: tick that too."]);
+    const taking = { ...cash, takesOrders: true, paymentAccounts: "Test Bank", deliveryFeePkr: 250 };
+    expect(settingsHints({ ...taking, payment: "Bank transfer or COD" })).toEqual([]);
+    expect(settingsHints({ ...taking, payment: "Bank transfer" })).toEqual([expect.stringContaining("doesn't mention cash on delivery")]);
   });
 
   it("points out what doesn't fit together", () => {

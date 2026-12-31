@@ -1,8 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isUnknownSize, sizeKey } from "../catalog/admin/validation";
 import type { CatalogItem } from "../catalog/search";
-import { listed } from "../lib/listed";
-import { hasProof, PROOF_FILTER, proofTimes, settlements, TAKEN_UP_AGAIN } from "./notes";
+import { hasProof, onlyRepeats, PROOF_FILTER, proofTimes, settlements, TAKEN_UP_AGAIN } from "./notes";
 import { fromRow, type OrderLine, type OrderStatus, type SavedOrder } from "./order";
 
 // Pieces that are as good as sold though the till still counts them: somebody paid for them in the chat, or ordered them
@@ -21,8 +20,11 @@ type Wanted = Pick<OrderLine, "size" | "variant">;
 export type Holds = ReadonlyMap<string, readonly (Hold & Wanted)[]>;
 
 const WITH_THE_TEAM: readonly OrderStatus[] = ["placed", "confirmed", "packed"];
+export const isWithTheTeam = ({ status }: Pick<SavedOrder, "status">): boolean => WITH_THE_TEAM.includes(status);
 // From the payment proof until the parcel leaves. One that has sent the proof and not the address yet has paid as well.
-export const holdsPieces = (order: Pick<SavedOrder, "status" | "internalNote">): boolean => WITH_THE_TEAM.includes(order.status) || (order.status === "draft" && hasProof(order));
+// Who only shows the payment of another order keeps nobody else from buying, until the team has taken it.
+export const holdsPieces = (order: Pick<SavedOrder, "status" | "internalNote">): boolean =>
+  ["confirmed", "packed"].includes(order.status) || ((order.status === "placed" || (order.status === "draft" && hasProof(order))) && !onlyRepeats(order));
 
 // The size of a product that a piece of an order is taken from. The shop may have recorded the sizes since somebody
 // ordered one that it didn't know: then it is the one they asked for.
@@ -97,8 +99,6 @@ export function aheadOf(product: Stocked, line: Wanted, orderId: string): number
   return (turn < 0 ? orders : orders.slice(0, turn)).map(({ number }) => number);
 }
 
-// "order #1037", "orders #1037 and #1038"
-export const ordersNamed = (numbers: readonly number[]): string => `order${numbers.length > 1 ? "s" : ""} ${listed(numbers.map((number) => `#${number}`))}`;
 
 type Row = {
   id: string;

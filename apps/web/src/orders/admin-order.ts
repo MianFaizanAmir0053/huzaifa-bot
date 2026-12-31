@@ -1,17 +1,16 @@
 import type { Language } from "@huzaifa/contracts";
 import { sizeKey } from "../catalog/admin/validation";
 import type { CatalogItem } from "../catalog/search";
-import { aheadOf, forOrder, holdsPieces, isSetAside, ordersNamed, sizeIn } from "./holds";
+import { aheadOf, forOrder, holdsPieces, isSetAside, sizeIn } from "./holds";
 import { formatPrice } from "../agent/compose";
 import { formatPhone } from "../lib/phone";
-import { courierCollects } from "./notes";
+import { courierCollects, ordersNamed } from "./notes";
 import { fullAddress, lineFor, needsSizeCheck, orderTotal, type SavedLine, type SavedOrder } from "./order";
 import { ORDER_COLUMNS, orderFrom, type OrderRow } from "./store";
 import { sizePicker } from "../storefront/sizes";
 
 // An order as the admin shows it: with who it is from, where to write to them, and when each step was taken.
 export type AdminOrder = SavedOrder & {
-  createdAt: string;
   confirmedAt: string | null;
   shippedAt: string | null;
   deliveredAt: string | null;
@@ -27,10 +26,10 @@ export type AdminOrder = SavedOrder & {
   customer: string;
 };
 
-export const ADMIN_ORDER_COLUMNS = `${ORDER_COLUMNS}, conversation_id, created_at, cancelled_at, cancel_reason, contacts(whatsapp_chat_id, display_name, customer_name, phone_number, preferred_language)`;
+export const ADMIN_ORDER_COLUMNS = `${ORDER_COLUMNS}, conversation_id, cancelled_at, cancel_reason, contacts(whatsapp_chat_id, display_name, customer_name, phone_number, preferred_language)`;
 
 type Contact = { whatsapp_chat_id: string; display_name: string | null; customer_name: string | null; phone_number: string | null; preferred_language: string | null };
-export type AdminOrderRow = OrderRow & { conversation_id: string | null; created_at: string; cancelled_at: string | null; cancel_reason: string | null; contacts: Contact | null };
+export type AdminOrderRow = OrderRow & { conversation_id: string | null; cancelled_at: string | null; cancel_reason: string | null; contacts: Contact | null };
 
 export function adminOrderFrom(row: AdminOrderRow): AdminOrder {
   const { contacts: contact } = row;
@@ -38,7 +37,6 @@ export function adminOrderFrom(row: AdminOrderRow): AdminOrder {
   const language = contact?.preferred_language;
   return {
     ...orderFrom(row),
-    createdAt: row.created_at,
     confirmedAt: row.confirmed_at,
     shippedAt: row.shipped_at,
     deliveredAt: row.delivered_at,

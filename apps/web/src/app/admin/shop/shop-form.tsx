@@ -107,7 +107,7 @@ export function ShopForm({ settings, action }: { settings: ShopSettings; action:
           <Field>
             <FieldLabel htmlFor="shop-payment">Payment</FieldLabel>
             <Textarea id="shop-payment" name="payment" defaultValue={settings.payment} rows={2} maxLength={800} placeholder="Cash on delivery? Bank transfer, JazzCash, Easypaisa?" aria-describedby="shop-payment-help" />
-            <FieldDescription id="shop-payment-help">Shown on the website and quoted by the bot. If the bot takes orders (below), buyers pay before you dispatch, so say the same here. No account numbers in this box.</FieldDescription>
+            <FieldDescription id="shop-payment-help">Shown on the website and quoted by the bot. If the bot takes orders (below), say here what it does: buyers pay before you dispatch, or the courier if you allow cash on delivery. No account numbers in this box.</FieldDescription>
           </Field>
           <Field>
             <FieldLabel htmlFor="shop-returns">Returns / exchange</FieldLabel>
@@ -137,6 +137,16 @@ export function ShopForm({ settings, action }: { settings: ShopSettings; action:
           <Field orientation="horizontal">
             <NativeCheckbox id="shop-check-size" name="checkSizeFirst" defaultChecked={settings.checkSizeFirst} />
             <FieldLabel htmlFor="shop-check-size" className="font-normal">If a piece has no size recorded, my team checks it before the customer pays</FieldLabel>
+          </Field>
+          <Field orientation="horizontal">
+            <NativeCheckbox id="shop-cod" name="cashOnDelivery" defaultChecked={settings.cashOnDelivery} aria-describedby="shop-cod-help" />
+            <FieldLabel htmlFor="shop-cod" className="font-normal">Cash on delivery: buyers may pay the courier the full amount when the parcel arrives</FieldLabel>
+          </Field>
+          <FieldDescription id="shop-cod-help">The bot offers it with the total and asks the buyer to confirm the order. You still confirm it before it goes out. If this is off, the bot tells buyers that your team decides.</FieldDescription>
+          <Field className="max-w-md">
+            <FieldLabel htmlFor="shop-cod-up-to">Cash on delivery up to (Rs, optional)</FieldLabel>
+            <Input id="shop-cod-up-to" name="codUpToPkr" inputMode="numeric" defaultValue={settings.codUpToPkr ?? ""} placeholder="e.g. 10000" aria-describedby="shop-cod-up-to-help" />
+            <FieldDescription id="shop-cod-up-to-help">Orders that cost more, delivery included, are paid by transfer first. Empty means no limit.</FieldDescription>
           </Field>
         </FieldGroup>
       </Section>

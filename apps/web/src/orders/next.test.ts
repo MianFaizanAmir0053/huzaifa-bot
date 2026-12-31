@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { moneyOf, nextFor, previewsOf, TYPED } from "./next";
-import { failedLine, proofLine, receivedLine, saysPaidLine, settledLine, wishLine } from "./notes";
-import { HELD } from "./order";
+import { doubtLine, failedLine, proofLine, receivedLine, repeatedLine, saysPaidLine, settledLine, WANTS_CASH, wishLine, withTeamNote } from "./notes";
+import { HELD, ON_DELIVERY } from "./order";
 import type { Proof } from "./proof";
 import { adminOrder, at } from "./test-order";
 
 const NOW = new Date(at("16:00"));
-const PROOF: Proof = { isProof: true, amountPkr: 2_750, reference: "TX123", paidTo: "", paidAt: "", state: "completed" };
+const PROOF: Proof = { isProof: true, amountPkr: 2_750, reference: "TX123", paidTo: "", paidAt: "", paidOn: null, state: "completed" };
 const proof = (amountPkr: number | null = 2_750) => proofLine({ ...PROOF, amountPkr }, "screenshot", "", NOW);
 const note = (...lines: string[]) => lines.join("\n");
 const NO_ADDRESS = { name: "Ayesha", phone: "920000000001", address: null, city: null, note: null };
@@ -16,6 +16,29 @@ describe("nextFor", () => {
     const next = nextFor(adminOrder({ internalNote: proof() }));
     expect(next).toEqual({ title: "Check your account for Rs 2,750", about: ["They have sent a payment proof for it: Rs 2,750, completed, ref TX123."], warning: null, step: "accept", button: "", wish: null });
     expect(nextFor(adminOrder({ internalNote: saysPaidLine("kar di") })).about).toEqual(["They say they have paid for it.", "They haven't sent a screenshot of it."]);
+  });
+
+  it("follows an order that is paid at the door", () => {
+    const agreed = { cod: true, fingerprint: `${ON_DELIVERY}abc` };
+    const draft = nextFor(adminOrder({ ...agreed, status: "draft", placedAt: null }));
+    expect(draft.title).toBe("Waiting for them to confirm it");
+    expect(nextFor(adminOrder({ ...agreed, internalNote: WANTS_CASH })).about).toContain("They have confirmed the order in the chat.");
+    // Asked, and never answered: they sent something else.
+    expect(nextFor(adminOrder(agreed)).about).not.toContain("They have confirmed the order in the chat.");
+    const delivered = { cod: true, status: "delivered" as const, deliveredAt: at("17:00") };
+    expect(nextFor(adminOrder(delivered))).toMatchObject({ step: "collect", button: "I have the cash", about: ["The courier collected Rs 2,750. Press the button once you have that money from them."] });
+    expect(nextFor(adminOrder({ ...delivered, internalNote: receivedLine(2_750, NOW) }))).toMatchObject({ step: null });
+    expect(nextFor(adminOrder({ ...delivered, cod: false }))).toMatchObject({ step: null });
+  });
+
+  it("warns of parcels that came back, while the order can still be stopped", () => {
+    const warning = (more: Parameters<typeof adminOrder>[0], ...numbers: number[]) => nextFor(adminOrder({ cod: true, ...more }), numbers).warning;
+    expect(warning({}, 990)).toBe("Order #990 with cash on delivery came back from this customer before. Better call them before you send this one.");
+    expect(warning({ status: "confirmed" }, 990, 995)).toContain("Orders #990 and #995 with");
+    expect(warning({})).toBeNull();
+    expect(warning({ status: "shipped" }, 990)).toBeNull();
+    expect(warning({ cod: false }, 990)).toBeNull();
+    expect(nextFor(adminOrder({ cod: true, status: "cancelled", shippedAt: at("17:00"), cancelledAt: at("18:00") })).title).toMatch(/^The parcel came back, /);
   });
 
   it("says when the screenshot isn't about the total", () => {
@@ -31,6 +54,16 @@ describe("nextFor", () => {
     expect(nextFor(adminOrder({ status: "confirmed", internalNote: proof(2_000) })).warning).toBeNull();
     expect(nextFor(adminOrder({ cod: true, internalNote: proof(500) })).warning).toBeNull();
     expect(nextFor(adminOrder({ status: "cancelled", internalNote: note(proof(2_000), receivedLine(2_000, NOW)) })).warning).toBeNull();
+  });
+
+  it("shows what speaks against a screenshot, until the team has looked at its account", () => {
+    const doubt = doubtLine(repeatedLine("TX123", [1007]), NOW);
+    const said = "Its transaction ID TX123 stands on the payment for order #1007 already.";
+    expect(nextFor(adminOrder({ internalNote: note(proof(), doubt, doubt) })).warning).toBe(said);
+    expect(nextFor(adminOrder({ internalNote: note(proof(2_000), doubt) })).warning).toBe(`Their screenshot says Rs 2,000, but the order costs Rs 2,750. ${said}`);
+    expect(nextFor(adminOrder({ status: "confirmed", internalNote: note(proof(), doubt, receivedLine(2_750, NOW)) })).warning).toBeNull();
+    // The team's own words never take it away.
+    expect(withTeamNote({ internalNote: note(proof(), doubt) }, "Asked them")).toContain(said);
   });
 
   it("looks for whatever somebody has sent who wanted to pay the courier", () => {
