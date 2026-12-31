@@ -34,14 +34,14 @@ export function SortSelect({ value, options }: { value: string; options: { value
   );
 }
 
-// `total`: the items the filters leave.
-export function FilterSheet({ total, children }: { total: number; children: React.ReactNode }) {
+// `total`: the items the filters leave. `picked`: how many filters are on.
+export function FilterSheet({ total, picked, children }: { total: number; picked: number; children: React.ReactNode }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const close = () => dialog.current?.close();
   return (
     <>
       <button type="button" className="button filter-button" onClick={() => dialog.current?.showModal()}>
-        <SlidersHorizontal size={18} strokeWidth={1.75} aria-hidden="true" /> Filter
+        <SlidersHorizontal size={18} strokeWidth={1.75} aria-hidden="true" /> Filter{picked ? <span className="filter-count">{picked}<span className="sr-only"> on</span></span> : null}
       </button>
       <dialog ref={dialog} className="side-sheet" aria-label="Filters" onClick={(event) => event.target === event.currentTarget && close()}>
         <div className="sheet-body">

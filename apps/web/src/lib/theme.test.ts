@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { applyTheme, switchTheme, THEME_SCRIPT } from "./theme";
 
 // A browser with a stored choice (or storage that refuses) on a device set to light or dark.
-function browser({ stored = null as string | null, device = "dark", blocked = false } = {}) {
+function browser({ stored = null as string | null, device = "dark", blocked = false, path = "/admin/orders" } = {}) {
   const store = new Map<string, string>(stored ? [["theme", stored]] : []);
   const refuse = () => {
     throw new Error("blocked");
@@ -14,6 +14,7 @@ function browser({ stored = null as string | null, device = "dark", blocked = fa
     setItem: (key: string, value: string) => (blocked ? refuse() : store.set(key, value)),
     removeItem: (key: string) => (blocked ? refuse() : store.delete(key)),
   });
+  vi.stubGlobal("location", { pathname: path });
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes(`: ${device}`) }));
   vi.stubGlobal("document", {
     documentElement: { classList: { contains: (name: string) => classes.has(name), toggle: (name: string, on: boolean) => (on ? classes.add(name) : classes.delete(name)) } },
@@ -42,6 +43,14 @@ describe("light or dark", () => {
       applyTheme();
       applyTheme();
       expect(page.look(), JSON.stringify(settings)).toBe(look);
+    }
+  });
+
+  it("has the browser's bar in white on the shop's website, which is on white in light mode", () => {
+    for (const [path, light] of [["/", "#ffffff"], ["/product/le49", "#ffffff"], ["/login", "#dbdbdb"], ["/photos/abc", "#dbdbdb"]] as const) {
+      const page = browser({ device: "light", path });
+      applyTheme();
+      expect(page.look(), path).toBe(`light ${light}`);
     }
   });
 

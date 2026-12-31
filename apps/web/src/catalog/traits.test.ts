@@ -77,7 +77,7 @@ describe("the website's filters", () => {
 
   it("keeps them in the address, and drops values it doesn't know", () => {
     expect(shopHref(parseShopQuery({ season: "winter,all", age: "kids" }))).toBe("/?season=winter%2Call&age=kids");
-    expect(shopHref(parseShopQuery({ season: "monsoon,toString", age: "constructor" }))).toBe("/");
+    expect(shopHref(parseShopQuery({ season: "monsoon,toString", age: "constructor" }))).toBe("/?view=all");
   });
 });
 

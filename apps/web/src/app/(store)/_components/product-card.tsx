@@ -3,7 +3,7 @@ import type { Colorway } from "@/storefront/catalog";
 import { productChatHref, productOrderHref } from "@/storefront/chat";
 import { swatch } from "@/storefront/colors";
 import { isSize, sizeName, sizeValue } from "@/storefront/sizes";
-import { discountPercent, formatRs, type StoreProduct } from "@/storefront/types";
+import { formatRs, type StoreProduct } from "@/storefront/types";
 import { Garment } from "./garment";
 import { StoreLink } from "./store-link";
 import { WhatsAppIcon } from "./whatsapp-icon";
@@ -22,7 +22,6 @@ type Props = { product: StoreProduct; colorways?: Colorway[]; eager?: boolean; w
 // One thing to tap under each piece: its sizes, which open its page with that size picked, or the order itself for a
 // piece that comes in one size.
 export function ProductCard({ product, colorways = [], eager = false, whatsapp, size = null }: Props) {
-  const off = discountPercent(product);
   const picks = product.inStock && product.needsSize;
   const withSize = (href: string, value = picks ? size : null) => (value ? `${href}?size=${encodeURIComponent(value)}` : href);
   // The colour on the card first.
@@ -35,14 +34,11 @@ export function ProductCard({ product, colorways = [], eager = false, whatsapp, 
           {product.images[0] ? <Image src={product.images[0]} alt="" width={600} height={800} sizes={CARD_SIZES} loading={eager ? "eager" : "lazy"} /> : <Garment drawing={product.drawing} />}
           {product.images[1] ? <Image src={product.images[1]} alt="" width={600} height={800} sizes={CARD_SIZES} className="card-back" /> : null}
         </StoreLink>
-        {!product.inStock ? <span className="tag">Sold out</span> : off >= 1 ? <span className="tag sale">{off}% off</span> : null}
+        {product.inStock ? null : <span className="tag">Sold out</span>}
       </div>
       <div className="card-text">
         <h3><StoreLink href={withSize(product.href)}>{product.name}</StoreLink></h3>
-        <p className="card-price">
-          <span>{formatRs(product.pricePkr)}</span>
-          {product.wasPkr ? <s><span className="sr-only">was </span>{formatRs(product.wasPkr)}</s> : null}
-        </p>
+        <p className="card-price">{formatRs(product.pricePkr)}</p>
       </div>
       <div className="card-action">
         {colours.length > 1 ? (
@@ -69,13 +65,13 @@ export function ProductCard({ product, colorways = [], eager = false, whatsapp, 
           </ul>
         ) : picks ? (
           // Under a photo the sizes are below the first screen; under a drawing they're in view.
-          <StoreLink href={size || !product.images[0] ? withSize(product.href) : `${product.href}#sizes`} className="button wide" aria-label={size ? `${product.name}, ${sizeName(size)}` : `Choose a size for ${product.name}`}>{size ? sizeName(size) : "Choose size"}</StoreLink>
+          <StoreLink href={size || !product.images[0] ? withSize(product.href) : `${product.href}#sizes`} className="button" aria-label={size ? `${product.name}, ${sizeName(size)}` : `Choose a size for ${product.name}`}>{size ? sizeName(size) : "Choose size"}</StoreLink>
         ) : !whatsapp.number ? null : product.inStock ? (
-          <a href={productOrderHref(whatsapp.number, product, null, whatsapp.origin) ?? undefined} className="button wide" target="_blank" rel="noreferrer" aria-label={`Order ${product.name} on WhatsApp`}>
+          <a href={productOrderHref(whatsapp.number, product, null, whatsapp.origin) ?? undefined} className="button" target="_blank" rel="noreferrer" aria-label={`Order ${product.name} on WhatsApp`}>
             <WhatsAppIcon size={17} /> Order
           </a>
         ) : (
-          <a href={productChatHref(whatsapp.number, product, whatsapp.origin) ?? undefined} className="button wide" target="_blank" rel="noreferrer" aria-label={`Ask when ${product.name} is back`}>Ask when it&apos;s back</a>
+          <a href={productChatHref(whatsapp.number, product, whatsapp.origin) ?? undefined} className="button" target="_blank" rel="noreferrer" aria-label={`Ask when ${product.name} is back`}>Ask when it&apos;s back</a>
         )}
       </div>
     </article>

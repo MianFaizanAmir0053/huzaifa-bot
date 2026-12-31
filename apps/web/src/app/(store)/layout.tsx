@@ -1,12 +1,20 @@
 import type { Metadata } from "next";
+import { Bodoni_Moda } from "next/font/google";
 import { getAppBaseUrl } from "@/config/env";
+import { productImagePublicUrl } from "@/lib/supabase/service";
 import { getShop, loadStoreItems } from "@/storefront/catalog";
 import { shopChatHref } from "@/storefront/chat";
 import { categoryTiles, hasNewArrivals, isOnSale } from "@/storefront/filter";
-import { formatRs, shopCategoryHref, titleCase } from "@/storefront/types";
-import { StoreHeader } from "./_components/store-header";
+import { drawingOf } from "@/storefront/garments";
+import { homeOf } from "@/storefront/home";
+import { categoryName, formatRs, shopCategoryHref } from "@/storefront/types";
+import { StoreHeader, type MenuTile } from "./_components/store-header";
 import { StoreLink } from "./_components/store-link";
+import { WhatsAppIcon } from "./_components/whatsapp-icon";
 import "./store.css";
+
+// Headings and the shop's name; everything else is in Archivo (app/layout.tsx).
+const bodoni = Bodoni_Moda({ subsets: ["latin"], style: ["normal", "italic"], axes: ["opsz"], variable: "--font-bodoni", display: "swap" });
 
 // Prices and stock are always current.
 export const dynamic = "force-dynamic";
@@ -27,9 +35,14 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function StoreLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   const [shop, items] = await Promise.all([getShop(), loadStoreItems().catch(() => [])]);
   const categories = categoryTiles(items);
+  const { season, kids, brands } = homeOf(items);
   const { storefront } = shop;
   const name = shop.shopName || "Shop";
   const chat = shopChatHref(storefront.whatsappNumber);
+  const announcement = storefront.announcement || (chat ? "Pick your size, order on WhatsApp" : "");
+  const tiles: MenuTile[] = [];
+  if (season) tiles.push({ label: season.value === "winter" ? "Winter" : "Summer", href: season.href, count: season.count, piece: { image: season.cover?.imagePaths[0] ? productImagePublicUrl(season.cover.imagePaths[0]) : null, drawing: season.cover ? drawingOf(season.cover) : { garment: "tee", cloth: null, pale: false } } });
+  if (kids) tiles.push({ label: "Kids", href: kids.href, count: kids.count, piece: { image: null, drawing: { garment: "tee", cloth: null, pale: false } } });
   const socials = [
     { label: "Instagram", href: storefront.instagramUrl },
     { label: "Facebook", href: storefront.facebookUrl },
@@ -37,12 +50,15 @@ export default async function StoreLayout({ children }: Readonly<{ children: Rea
   ].filter((social) => social.href);
 
   return (
-    <div className="store">
+    <div className={`store ${bodoni.variable}`}>
       <a className="skip-link" href="#content">Skip to content</a>
-      {storefront.announcement ? <p className="announcement">{storefront.announcement}</p> : null}
+      {announcement ? <p className="announcement">{chat ? <a href={chat} target="_blank" rel="noreferrer"><WhatsAppIcon size={18} />{announcement}</a> : announcement}</p> : null}
       <StoreHeader
         shopName={name}
-        categories={categories.map((category) => ({ label: titleCase(category.value), href: shopCategoryHref(category.value), count: category.count }))}
+        categories={categories.map((category) => ({ label: categoryName(category.value), href: shopCategoryHref(category.value), count: category.count }))}
+        tiles={tiles}
+        brands={brands.map((brand) => ({ label: brand.name, href: brand.href }))}
+        total={items.length}
         hasNew={hasNewArrivals(items)}
         hasSale={items.some(isOnSale)}
         chatHref={chat}

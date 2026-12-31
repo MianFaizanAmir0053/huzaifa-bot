@@ -4,12 +4,14 @@ import { notFound } from "next/navigation";
 import { cache } from "react";
 import { siteOrigin } from "@/lib/site-origin";
 import { colorwaysOf, getShop, loadStoreItems, toStoreProduct } from "@/storefront/catalog";
+import { productChatHref } from "@/storefront/chat";
 import { relatedItems, type StoreItem } from "@/storefront/filter";
 import { sizeKey } from "@/catalog/admin/validation";
 import { chestSizes, choiceFor, guideFor, sizePicker, sizeToOpen } from "@/storefront/sizes";
-import { discountPercent, formatRs, shopCategoryHref, titleCase } from "@/storefront/types";
+import { categoryName, formatRs, shopCategoryHref, titleCase } from "@/storefront/types";
 import { Garment } from "../../_components/garment";
 import { ProductCard } from "../../_components/product-card";
+import { SlidingShelf } from "../../_components/home-parts";
 import { SlidingRow } from "../../_components/shop-controls";
 import { SizeGuide } from "../../_components/size-guide";
 import { StoreLink } from "../../_components/store-link";
@@ -18,6 +20,8 @@ import { OrderBox } from "./order-box";
 import { ColourLink, ProductLayout, SizeTag } from "./size-choice";
 
 type Props = { params: Promise<{ sku: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> };
+
+const RELATED = 10;
 
 const findItem = cache(async (param: string) => {
   let sku: string;
@@ -55,9 +59,10 @@ export default async function ProductPage({ params, searchParams }: Props) {
   const [shop, origin, { size: wanted }] = await Promise.all([getShop(), siteOrigin(), searchParams]);
   const product = toStoreProduct(item);
   const colorways = colorwaysOf(items, item);
-  const related = relatedItems(items, item);
-  const off = discountPercent(product);
+  // The closest ones, those with a photo first.
+  const related = relatedItems(items, item, RELATED).sort((a, b) => Number(b.imagePaths.length > 0) - Number(a.imagePaths.length > 0));
   const { whatsappNumber, sizeGuide } = shop.storefront;
+  const askHref = productChatHref(whatsappNumber, product, origin);
   const picker = sizePicker(item, sizeGuide);
   const guide = guideFor([item], sizeGuide);
   // ?size=L: the bot's links carry the customer's own size.
@@ -99,16 +104,12 @@ export default async function ProductPage({ params, searchParams }: Props) {
         <div className="product-info">
           <div className="product-title">
             <nav className="crumbs" aria-label="Breadcrumb">
-              <StoreLink href="/">Catalog</StoreLink>
+              <StoreLink href="/">Home</StoreLink>
               <span aria-hidden="true">/</span>
-              <StoreLink href={shopCategoryHref(product.category)}>{titleCase(product.category)}</StoreLink>
+              <StoreLink href={shopCategoryHref(product.category)}>{categoryName(product.category)}</StoreLink>
             </nav>
             <h1>{product.name}</h1>
-            <p className="product-price">
-              <span>{formatRs(product.pricePkr)}</span>
-              {product.wasPkr ? <s><span className="sr-only">was </span>{formatRs(product.wasPkr)}</s> : null}
-              {off >= 1 ? <span className="off">{off}% off</span> : null}
-            </p>
+            <p className="product-price">{formatRs(product.pricePkr)}</p>
           </div>
 
           {colorways.length ? (
@@ -144,7 +145,7 @@ export default async function ProductPage({ params, searchParams }: Props) {
                 <>
                   <div className="size-head">
                     <h2>Sizes</h2>
-                    {guide.length ? <a href="#size-guide" className="size-guide-link">Size guide</a> : null}
+                    {guide.length ? <a href="#size-guide" className="size-guide-link">Size chart</a> : null}
                   </div>
                   <ul className="size-tiles" data-count={product.sizes.length}>
                     {product.sizes.map((size) => (
@@ -168,7 +169,8 @@ export default async function ProductPage({ params, searchParams }: Props) {
           </dl>
 
           <div className="folds">
-            {guide.length ? <details id="size-guide"><summary>Size guide</summary><SizeGuide blocks={guide} /></details> : null}
+            {guide.length ? <details id="size-guide"><summary>Size chart</summary><SizeGuide blocks={guide} /></details> : null}
+            {shop.payment ? <details><summary>Payment</summary><p className="pre">{shop.payment}</p></details> : null}
             {shop.delivery || shop.deliveryFeePkr !== null ? (
               <details>
                 <summary>Delivery</summary>
@@ -177,16 +179,18 @@ export default async function ProductPage({ params, searchParams }: Props) {
               </details>
             ) : null}
             {shop.returns ? <details><summary>Returns and exchange</summary><p className="pre">{shop.returns}</p></details> : null}
+            {askHref && !shop.delivery && shop.deliveryFeePkr === null && !shop.returns ? (
+              <details><summary>Delivery and returns</summary><p><a href={askHref} target="_blank" rel="noreferrer">Ask us on WhatsApp</a> and we&apos;ll tell you.</p></details>
+            ) : null}
           </div>
         </div>
       </ProductLayout>
 
       {related.length ? (
-        <section className="related">
-          <div className="row-head wrap"><h2>You may also like</h2><StoreLink href={shopCategoryHref(product.category)}>All {titleCase(product.category)}</StoreLink></div>
-          <div className="card-grid">
+        <section className="related wrap">
+          <SlidingShelf title={<h2>You may <em>also like</em></h2>} link={<StoreLink href={shopCategoryHref(product.category)} className="more-link">All {categoryName(product.category).toLowerCase()}</StoreLink>}>
             {related.map((other) => <ProductCard key={other.id} product={toStoreProduct(other)} colorways={colorwaysOf(items, other)} size={sizeToOpen(other, size)} whatsapp={{ number: whatsappNumber, origin }} />)}
-          </div>
+          </SlidingShelf>
         </section>
       ) : null}
     </main>

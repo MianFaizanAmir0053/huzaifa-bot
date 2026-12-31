@@ -5,7 +5,7 @@ import { AGES, sameWearer, SEASONS, traitsOf, type Age, type Season } from "../c
 import { colorOf, tokenize } from "../catalog/vocabulary";
 import { isGenericTerm, nameHas, readWords, termIsNear, termScore, type Term } from "../catalog/words";
 import { ageSize, sizesOffered } from "./sizes";
-import { formatRs } from "./types";
+import { EVERYTHING, formatRs } from "./types";
 
 // The shop page: what the address bar asks for, applied to the live catalog. Search understands the same English,
 // Roman Urdu and Urdu words as the WhatsApp bot ("laal kameez"), because it uses the same search.
@@ -17,6 +17,7 @@ export type StoreItem = CatalogItem & {
 };
 
 export const SORTS = {
+  photos: "Photos first",
   stock: "Most in stock",
   featured: "Featured",
   newest: "Newest",
@@ -24,7 +25,7 @@ export const SORTS = {
   "price-desc": "Price: high to low",
 } as const;
 export type Sort = keyof typeof SORTS;
-export const DEFAULT_SORT: Sort = "stock";
+export const DEFAULT_SORT: Sort = "photos";
 
 export type ShopQuery = {
   q: string;
@@ -74,9 +75,8 @@ export type ShopResult = {
     prices: Facet[];
     priceMin: number;
     priceMax: number;
-    // How many are sold out or on sale: a filter that changes nothing isn't offered.
+    // How many are sold out: a filter that changes nothing isn't offered.
     soldOut: number;
-    onSale: number;
   };
 };
 
@@ -134,7 +134,7 @@ export function shopHref(query: ShopQuery, change: Partial<ShopQuery> = {}): str
   if (next.sort !== DEFAULT_SORT) params.set("sort", next.sort);
   if (next.page > 1) params.set("page", String(next.page));
   const text = params.toString();
-  return text ? `/?${text}` : "/";
+  return text ? `/?${text}` : EVERYTHING;
 }
 
 export function hasFilters(query: ShopQuery): boolean {
@@ -352,13 +352,12 @@ export function applyShopQuery(all: readonly StoreItem[], query: ShopQuery, page
   if (query.sort === "newest") items.sort((a, b) => stockFirst(a, b) || newest(a, b));
   else if (query.sort === "price-asc") items.sort((a, b) => stockFirst(a, b) || a.pricePkr - b.pricePkr || newest(a, b));
   else if (query.sort === "price-desc") items.sort((a, b) => stockFirst(a, b) || b.pricePkr - a.pricePkr || newest(a, b));
-  // A search keeps its best-match order.
-  else if (!query.q) {
-    if (query.sort === "featured") items.sort((a, b) => stockFirst(a, b) || Number(b.featured) - Number(a.featured) || newest(a, b));
-    else items.sort((a, b) => byStock(a, b) || newest(a, b));
-  }
+  else if (query.sort === "featured") items.sort((a, b) => stockFirst(a, b) || Number(b.featured) - Number(a.featured) || newest(a, b));
+  else if (query.sort === "stock") items.sort((a, b) => byStock(a, b) || newest(a, b));
+  // Most pieces have no photo yet: what can be seen comes first. A search keeps its best-match order.
+  else if (!query.q) items.sort((a, b) => stockFirst(a, b) || Number(b.imagePaths.length > 0) - Number(a.imagePaths.length > 0) || byStock(a, b) || newest(a, b));
   // What's known to be in stock in their size comes before what has to be checked, unless they sorted by price or date.
-  if (query.sizes.length && (query.sort === "stock" || query.sort === "featured")) {
+  if (query.sizes.length && ["photos", "stock", "featured"].includes(query.sort)) {
     const known = (item: StoreItem) => Number(comesInSize(item, query.sizes) === "in");
     items.sort((a, b) => known(b) - known(a));
   }
@@ -399,7 +398,6 @@ export function applyShopQuery(all: readonly StoreItem[], query: ShopQuery, page
       priceMin: prices.length ? Math.min(...prices) : 0,
       priceMax: prices.length ? Math.max(...prices) : 0,
       soldOut: base.filter((item) => !isInStock(item) && passes(item, query, "stock")).length,
-      onSale: base.filter((item) => isOnSale(item) && passes(item, query, "sale")).length,
     },
   };
 }

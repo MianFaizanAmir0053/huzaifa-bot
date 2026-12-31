@@ -2,15 +2,27 @@
 
 import { Menu, Search, X } from "lucide-react";
 import { usePathname, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useRef, useState } from "react";
-import { flushSync } from "react-dom";
+import { Suspense, useEffect, useRef } from "react";
 import { ThemeIcon, ThemeLabel } from "@/components/theme-switch";
 import { switchTheme } from "@/lib/theme";
+import { EVERYTHING } from "@/storefront/types";
+import { Picture, type Piece } from "./home-parts";
 import { SearchBox } from "./search-box";
 import { StoreLink } from "./store-link";
 import { WhatsAppIcon } from "./whatsapp-icon";
 
 type NavItem = { label: string; href: string; count: number };
+export type MenuTile = NavItem & { piece: Pick<Piece, "image" | "drawing"> };
+
+// The links a wide screen shows in the header, the one of this page underlined.
+function MainLinks({ links }: { links: Pick<NavItem, "label" | "href">[] }) {
+  const here = `${usePathname()}?${useSearchParams()}`;
+  return (
+    <ul>
+      {links.map((link) => <li key={link.href}><StoreLink href={link.href} aria-current={here === link.href ? "page" : undefined}>{link.label}</StoreLink></li>)}
+    </ul>
+  );
+}
 
 // Closes the menu whenever the page changes, including a filter on the same page.
 function CloseOnNavigate({ onNavigate }: { onNavigate: () => void }) {
@@ -33,24 +45,27 @@ function ThemeButton({ className }: { className: string }) {
   );
 }
 
-type Props = { shopName: string; categories: NavItem[]; hasNew: boolean; hasSale: boolean; chatHref: string | null };
+type Props = { shopName: string; categories: NavItem[]; tiles: MenuTile[]; brands: Pick<NavItem, "label" | "href">[]; total: number; hasNew: boolean; hasSale: boolean; chatHref: string | null };
+
+// How many kinds of clothing fit beside the name; the others are in the menu and on the home page.
+const IN_HEADER = 5;
 
 // `chatHref`: a WhatsApp chat with the shop's number, where the bot answers; null hides the link.
-export function StoreHeader({ shopName, categories, hasNew, hasSale, chatHref }: Props) {
+export function StoreHeader({ shopName, categories, tiles, brands, total, hasNew, hasSale, chatHref }: Props) {
   const menu = useRef<HTMLDialogElement>(null);
-  const search = useRef<HTMLDivElement>(null);
-  // For phones only: wider screens always show the search box.
-  const [searching, setSearching] = useState(false);
-
-  const toggleSearch = () => {
-    // While the catalog's own search box is on the screen, a second one would only be in the way.
-    const own = searching ? null : document.querySelector<HTMLInputElement>(".page-search input");
-    const place = own?.getBoundingClientRect();
-    if (own && place && place.top >= (search.current?.closest("header")?.getBoundingClientRect().bottom ?? 0) && place.bottom <= window.innerHeight) return own.focus();
-    // Shown first and focused inside the same tap, or a phone won't open its keyboard.
-    flushSync(() => setSearching((open) => !open));
-    if (!searching) search.current?.querySelector("input")?.focus();
+  const search = useRef<HTMLDialogElement>(null);
+  const close = () => {
+    menu.current?.close();
+    search.current?.close();
   };
+  const openSearch = () => {
+    menu.current?.close();
+    search.current?.showModal();
+    // Inside the same tap, or a phone won't open its keyboard.
+    search.current?.querySelector("input")?.focus();
+  };
+  const kids = tiles.find(({ href }) => href === "/?age=kids");
+  const links = [...categories.slice(0, IN_HEADER), ...(kids ? [kids] : []), { label: "Everything", href: EVERYTHING }];
 
   return (
     <header className="store-header">
@@ -59,39 +74,53 @@ export function StoreHeader({ shopName, categories, hasNew, hasSale, chatHref }:
           <Menu size={24} strokeWidth={1.75} />
         </button>
         <StoreLink href="/" className="wordmark">{shopName}</StoreLink>
-        <div ref={search} id="header-search" className={`header-search${searching ? " open" : ""}`}>
-          <Suspense>
-            <SearchBox onDone={() => setSearching(false)} />
-          </Suspense>
-        </div>
+        <nav className="header-nav" aria-label="Main">
+          <Suspense><MainLinks links={links} /></Suspense>
+        </nav>
         <div className="header-tools">
-          <button type="button" className="icon-plain search-button" aria-expanded={searching} aria-controls="header-search" aria-label="Search" onClick={toggleSearch}>
-            {searching ? <X size={23} strokeWidth={1.75} /> : <Search size={23} strokeWidth={1.75} />}
-          </button>
-          <StoreLink href="/help" className="header-help">Help</StoreLink>
+          <button type="button" className="icon-plain" aria-label="Search" onClick={openSearch}><Search size={23} strokeWidth={1.75} /></button>
           <ThemeButton className="header-theme" />
-          {chatHref ? (
-            <a href={chatHref} className="header-chat" target="_blank" rel="noreferrer" aria-label="Chat on WhatsApp">
-              <WhatsAppIcon size={22} />
-              <span>WhatsApp</span>
-            </a>
-          ) : null}
+          {chatHref ? <a href={chatHref} className="icon-plain" target="_blank" rel="noreferrer" aria-label="Chat on WhatsApp"><WhatsAppIcon size={22} /></a> : null}
         </div>
       </div>
+      <Suspense><CloseOnNavigate onNavigate={close} /></Suspense>
 
-      <dialog ref={menu} className="side-sheet" aria-label="Menu" onClick={(event) => event.target === event.currentTarget && menu.current?.close()}>
+      <dialog ref={search} className="search-sheet" aria-label="Search" onClick={(event) => event.target === event.currentTarget && close()}>
+        <div className="search-body wrap">
+          <div className="search-head">
+            <h2>Search</h2>
+            <button type="button" className="icon-plain" onClick={close} aria-label="Close search"><X size={24} strokeWidth={1.75} /></button>
+          </div>
+          <Suspense><SearchBox onDone={close} /></Suspense>
+          <ul className="search-tries" aria-label="Often looked for">
+            {[...tiles, ...brands].map((link) => <li key={link.href}><StoreLink href={link.href}>{link.label}</StoreLink></li>)}
+          </ul>
+        </div>
+      </dialog>
+
+      <dialog ref={menu} className="side-sheet menu-sheet" aria-label="Menu" onClick={(event) => event.target === event.currentTarget && close()}>
         <div className="sheet-body">
           <div className="sheet-head">
             <p className="wordmark">{shopName}</p>
             <ThemeButton className="sheet-theme" />
-            <button type="button" className="icon-plain" onClick={() => menu.current?.close()} aria-label="Close menu"><X size={24} strokeWidth={1.75} /></button>
+            <button type="button" className="icon-plain" onClick={close} aria-label="Close menu"><X size={24} strokeWidth={1.75} /></button>
           </div>
-          <Suspense>
-            <CloseOnNavigate onNavigate={() => menu.current?.close()} />
-          </Suspense>
+          <button type="button" className="menu-search" onClick={openSearch}><Search size={19} strokeWidth={1.75} aria-hidden="true" /> Search</button>
+          {tiles.length ? (
+            <ul className="menu-tiles">
+              {tiles.map((tile) => (
+                <li key={tile.href}>
+                  <StoreLink href={tile.href}>
+                    <Picture piece={tile.piece} sizes="200px" />
+                    <span className="tile-name"><span>{tile.label}</span><span className="facet-count">{tile.count}</span></span>
+                  </StoreLink>
+                </li>
+              ))}
+            </ul>
+          ) : null}
           <nav aria-label="Categories">
             <ul className="sheet-nav">
-              <li><StoreLink href="/">Everything</StoreLink></li>
+              <li><StoreLink href={EVERYTHING}>Everything <span className="facet-count">{total}</span></StoreLink></li>
               {hasNew ? <li><StoreLink href="/?sort=newest">New in</StoreLink></li> : null}
               {hasSale ? <li><StoreLink href="/?sale=1">Sale</StoreLink></li> : null}
               {categories.map((item) => (
@@ -99,10 +128,11 @@ export function StoreHeader({ shopName, categories, hasNew, hasSale, chatHref }:
               ))}
             </ul>
           </nav>
+          {brands.length ? <ul className="menu-brands" aria-label="Brands">{brands.map((brand) => <li key={brand.href}><StoreLink href={brand.href}>{brand.label}</StoreLink></li>)}</ul> : null}
           <ul className="sheet-help">
             <li><StoreLink href="/help">Delivery, returns and contact</StoreLink></li>
-            {chatHref ? <li><a href={chatHref} target="_blank" rel="noreferrer">Chat with us on WhatsApp</a></li> : null}
           </ul>
+          {chatHref ? <a href={chatHref} className="button go wide" target="_blank" rel="noreferrer"><WhatsAppIcon size={20} /> Chat on WhatsApp</a> : null}
         </div>
       </dialog>
     </header>
