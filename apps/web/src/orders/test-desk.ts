@@ -12,7 +12,7 @@ import { MemoryOrderStore } from "./test-store";
 
 export const NOW = new Date("2026-09-28T16:00:00Z");
 export const OPEN: ShopStatus = { open: true, nowLabel: "mon 16:00", hoursLabel: "11am to 10pm", nextOpenLabel: null };
-export const ACCOUNTS = "Test Bank\nAccount: 0000-TEST-0000";
+export const ACCOUNTS = "Test Bank\nTitle: Made Up Shop\nAccount: 0000-TEST-0000";
 export const cap = item("66666666-6666-4666-8666-666666666666", "NY Cap", "cap", ["Free size"]);
 export const CATALOG = [hoodie, jeans, plainHoodie, cap];
 export const SHOP: ShopSettings = {
@@ -57,8 +57,8 @@ export const setup = (options: Options = {}) => {
 };
 export const M = lineFor(hoodie, "M", 1, GUIDE)!;
 export const picture = async (): Promise<Picture> => ({ base64: "AAAA", mimeType: "image/jpeg" });
-export const seen = (proof: Partial<{ is_payment: boolean; amount: number; reference: string; paid_to: string; paid_at: string; state: Proof["state"] }>) => ({
-  is_payment: true, amount: 2_750, reference: "TX123", paid_to: "Made Up Shop", paid_at: "28 Sep 2026, 8:55 PM", state: "completed", ...proof,
+export const seen = (proof: Partial<{ is_payment: boolean; amount: number; reference: string; paid_to: string; paid_at: string; paid_on: string; state: Proof["state"] }>) => ({
+  is_payment: true, amount: 2_750, reference: "TX123", paid_to: "Made Up Shop", paid_at: "28 Sep 2026, 8:55 PM", paid_on: "2026-09-28", state: "completed", ...proof,
 });
 export const reading = (json: object) => ({ name: "", phone: "", address: "", city: "", note: "", wants: "none", changes: [], rest: "", ...json });
 

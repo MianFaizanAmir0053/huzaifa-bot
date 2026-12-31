@@ -2,21 +2,23 @@ import type { Language } from "@huzaifa/contracts";
 import { formatPrice } from "../agent/compose";
 import { asksSize, parseSizeChart, sizeForChest } from "../agent/fit";
 import { letterSize, sizeKey } from "../catalog/admin/validation";
+import { codeKey } from "../catalog/codes";
 import type { CatalogItem } from "../catalog/search";
 import { productLabel } from "../catalog/styles";
-import type { ShopSettings, ShopStatus } from "../shop/settings";
+import { offersCash, offersCashFor, type ShopSettings, type ShopStatus } from "../shop/settings";
 import { sizePicker } from "../storefront/sizes";
 import { isWhole, onTopOf, saysKnown } from "./address";
 import { apartFromDetails, ASKS, holdsDetails, readDetails, splitChest, toldOnly, wantsSomething, withoutAddressCodes, type Told } from "./details";
-import { aheadOf, forOrder, isSetAside, ordersNamed } from "./holds";
-import { CHEST, claimedPaid, describeProof, failedLine, hasFailed, hasProof, isAsked, lastWish, paidSoFar, paysAfterAll, proofLine, receivedPkr, saysPaidLine, WANTS_CASH, WISHED, wishLine, withNote, withNoted, type WishKind } from "./notes";
+import { doubtsAbout } from "./doubts";
+import { aheadOf, forOrder, isSetAside, sizeIn } from "./holds";
+import { cameBackLine, CHEST, claimedPaid, describeProof, doubtLine, doubtsIn, failedLine, hasFailed, hasProof, isAsked, lastWish, onlyRepeats, ordersNamed, paidSoFar, paysAfterAll, proofLine, receivedPkr, saidYes, saysPaidLine, WANTS_CASH, WISHED, wishLine, withNote, withNoted, type WishKind } from "./notes";
 import {
-  deliveryFeeFor, fitsOf, HELD, isHeld, itemsTotal, lineFor, missingDetails, needsSizeCheck, NO_DETAILS, noteWith, orderFingerprint, orderTotal, sameLines, wasBilled, wishesIn, withLines, type Missing, type OrderDetails, type OrderLine, type SavedLine, type SavedOrder,
+  awaitsYes, deliveryFeeFor, fitsOf, HELD, isHeld, itemsTotal, lineFor, missingDetails, needsSizeCheck, NO_DETAILS, noteWith, ON_DELIVERY, orderFingerprint, orderTotal, sameLines, wasBilled, wishesIn, withLines, type Missing, type OrderDetails, type OrderLine, type SavedLine, type SavedOrder,
 } from "./order";
-import { lacksScreenshot, notYetPaid, onlyDone, saysDone, saysPaid, showsPayment, withoutPaid, withoutPayers, withoutShops } from "./paying";
+import { lacksScreenshot, notYetPaid, onlyDone, referenceIn, saysDone, saysPaid, showsPayment, withoutPaid, withoutPayers, withoutShops } from "./paying";
 import { readProof, type Proof } from "./proof";
 import {
-  asksIfDone, beyondNewAddress, choosesCash, choosesTransfer, demandsMoneyBack, dropsPieces, isElsewhere, namesOneThing, namesOrder, namesPiece, onlyChange, readByRules, readForm, readWithAi, repeatsBesides, repeatsOrder, saysCancel, swapsSize, wantsMoneyBack, wantsNewAddress, wantsOtherSize, wishAfterwards, wondersIfCancelled, type Again, type Change, type Model, type Reading, type Wish,
+  agreement, asksIfDone, beyondNewAddress, choosesCash, choosesTransfer, demandsMoneyBack, dropsPieces, isElsewhere, namesOneThing, namesOrder, namesPiece, onlyChange, readByRules, readForm, readWithAi, repeatsBesides, repeatsOrder, saysCancel, swapsSize, wantsMoneyBack, wantsNewAddress, wantsOtherSize, wishAfterwards, wondersIfCancelled, type Again, type Change, type Model, type Reading, type Wish,
 } from "./read";
 import { REASON } from "./reasons";
 import type { ChatOrders, OrderStore } from "./store";
@@ -24,7 +26,7 @@ import { nextComesTheParcel, onItsWay } from "./updates";
 import { sizesSaid } from "./wanted";
 import { asksBesides, asksForAccounts, complains, decidesToOrder } from "./words";
 import {
-  anotherProof, asksDetails, asksForPayment, askForProof, cashOnDelivery, chestNoted, chestSaysOther, chestWanted, dontPay, fewerPieces, howToCancel, isAboutOrder, noSuchSize, notCancelled, onePieceSoFar, orderCancelled, orderForOwner, orderOneMore, orderOpening, orderSummary, paidBefore,
+  anotherProof, asksDetails, asksForPayment, asksForYes, askForProof, cashOnDelivery, cashOnlyUpTo, chestNoted, chestSaysOther, chestWanted, confirmCash, confirmToSend, dontPay, fewerPieces, howToCancel, isAboutOrder, lastOfIt, newTotalFirst, newTotalNow, noSuchSize, notCancelled, onePieceSoFar, orderCancelled, orderForOwner, orderOnDelivery, orderOneMore, orderOpening, orderSummary, paidBefore,
   passedOn, paymentReminder, proofFailed, proofForPast, proofReceived, sentAfterPayment, sizeCheckFirst, speaksOfOrder, stillMissing, takenOut, thanksForProof, waitingForPayment, whereToPay, whichSize, wholeAddress, withTheTeam, type Customer, type ProofKind,
 } from "./texts";
 
@@ -129,6 +131,8 @@ type Step = {
   onlyChest?: boolean;
   // The team has looked for the size.
   checked?: boolean;
+  // They have confirmed an order with cash on delivery, after they read its total.
+  agreed?: boolean;
 };
 
 export class OrderDesk {
@@ -284,7 +288,7 @@ export class OrderDesk {
       if (stale) {
         // One they say they have paid is for the team to look into.
         if (claimedPaid(stale)) await this.context.store.place(stale.id, paymentOf(stale), stale.internalNote ?? "");
-        else await this.context.store.cancel(stale.id, "No payment within 7 days");
+        else await this.context.store.cancel(stale.id, awaitsYes(stale) ? "Not confirmed within 7 days" : "No payment within 7 days");
         this.stale = null;
       }
       const open = this.order;
@@ -355,6 +359,7 @@ export class OrderDesk {
       if (missing.length) return `not complete, we still need their ${missing.join(", ")}${paid ? ". They say they have paid, and the team checks that" : ""}`;
       if (paid) return "they say they have paid. The team checks that, and we asked them for a screenshot. Until then nothing is sent";
       if (isHeld(order)) return "the team checks their size first, then sends them the payment account here";
+      if (awaitsYes(order)) return 'they want cash on delivery and have the total, and we wait for them to write "confirm". Until then nothing is sent';
       return wasBilled(order) ? "they have the total and the payment account, and we wait for a screenshot of their payment. Until then nothing is sent" : "complete, but not paid yet. Until then nothing is sent";
     }
     const wish = lastWish(order);
@@ -369,6 +374,7 @@ export class OrderDesk {
     if (order !== this.placed) return `with the team since ${DAY.format(new Date(order.placedAt!))}. What became of it after that only the team knows${wished}`;
     if (hasProof(order)) return `their payment screenshot is with the team. In working hours it checks the payment, dispatches the order and sends the tracking ID in this chat${wished}`;
     if (claimedPaid(order)) return `they say they have paid, and the team checks that and answers them in this chat${wished}`;
+    if (saidYes(order)) return `they have confirmed it, and pay the courier the full amount when the parcel arrives. In working hours the team dispatches the order and sends the tracking ID in this chat${wished}`;
     return order.cod ? `they want cash on delivery, and the team confirms that with them in this chat${wished}` : `with the team${wished}`;
   }
 
@@ -382,7 +388,39 @@ export class OrderDesk {
     if (replies.slice(0, 2).flat().some((text) => speaksOfOrder(text, order.number))) return null;
     const missing = this.missingFrom(order);
     if (missing.length) return stillMissing(order.number, missing, language, true);
-    return wasBilled(order) && !claimedPaid(order) ? paymentReminder(order.number, language) : null;
+    if (awaitsYes(order) && !claimedPaid(order)) return this.soldSince(order) ?? confirmToSend(order.number, language);
+    return wasBilled(order) && !claimedPaid(order) ? (this.soldSince(order) ?? paymentReminder(order.number, language)) : null;
+  }
+
+  // Somebody else has bought what they were about to pay for: nobody may ask them for that money any more. Null while
+  // all of it can still be had.
+  private soldSince(order: SavedOrder): string | null {
+    const { language } = this.context;
+    const short = this.shortOf(order);
+    if (!short.length) return null;
+    const none = short.length === order.lines.length && short.every(({ left }) => !left);
+    // Who pays the courier has no account to send it to.
+    const next = awaitsYes(order) ? (none ? [] : [newTotalNow(order.number, language)]) : [none ? dontPay(order.number, language) : newTotalFirst(order.number, language)];
+    return [...short.map(({ line, left }) => (left ? fewerPieces({ ...line, quantity: left }, language) : takenOut(line, language))), ...next].join("\n");
+  }
+
+  // The pieces of which there are fewer now than they ordered.
+  private shortOf(order: SavedOrder): { line: SavedLine; left: number }[] {
+    const guide = this.context.shop.storefront.sizeGuide;
+    return order.lines.flatMap((line) => {
+      const product = this.pieceOf(line, order);
+      const left = (product && lineFor(product, line.size, line.quantity, guide)?.quantity) ?? 0;
+      return left < line.quantity ? [{ line, left }] : [];
+    });
+  }
+
+  // The pieces of which nothing is left for anybody else once they have theirs.
+  private lastOnes(order: SavedOrder): SavedLine[] {
+    return order.lines.filter((line) => {
+      const product = this.pieceOf(line, order);
+      const size = product && sizeIn(product.variants, line);
+      return size !== undefined && size.stockQty > 0 && size.stockQty <= line.quantity;
+    });
   }
 
   // "Mera order kab aayega?", without the AI: what it waits for, which the bot can tell them by itself.
@@ -394,7 +432,8 @@ export class OrderDesk {
       const missing = this.missingFrom(order);
       if (missing.length) return stillMissing(order.number, missing, language, true);
       if (claimedPaid(order)) return askForProof(language);
-      return isHeld(order) ? sizeCheckFirst(language, status) : sentAfterPayment(order.number, language);
+      if (awaitsYes(order)) return this.soldSince(order) ?? confirmToSend(order.number, language);
+      return isHeld(order) ? sizeCheckFirst(language, status) : (this.soldSince(order) ?? sentAfterPayment(order.number, language));
     }
     if (!followed) return null;
     // They have paid something since the team agreed to cash on delivery: it looks at its account once more.
@@ -402,6 +441,7 @@ export class OrderDesk {
     if (followed.status !== "placed" && checked) return this.movedOn(followed);
     if (hasProof(followed)) return withTheTeam(followed.number, language, status);
     if (claimedPaid(followed)) return passedOn(followed.number, "paid", language, status);
+    if (saidYes(followed)) return orderOnDelivery(followed, language, status);
     return followed.cod ? cashOnDelivery(followed.number, language, status) : null;
   }
 
@@ -556,6 +596,8 @@ export class OrderDesk {
     const { language, status } = this.context;
     const missing = this.missingFrom(open);
     const elsewhere = this.shownBesides(open);
+    const yes = !missing.length && !elsewhere.length ? this.theirYes(open, message) : null;
+    if (yes) return { ...(await this.goOn(open.lines, open.details, { cod: true, agreed: true })), ...(yes.rest ? { rest: yes.rest } : {}) };
     const { chest, text } = this.chestFor(open, message, elsewhere);
     const sizes = chest === undefined && wantsOtherSize(text) && !elsewhere.length ? this.sizesFor(open) : null;
     if (sizes) return { messages: [sizes], productIds: productsOf(open), outcome: "order_size_asked", keep: true };
@@ -612,6 +654,11 @@ export class OrderDesk {
       if (this.ownerSince) return wants === "accounts_again" ? { ...(await this.goOn(lines, details, { cod, checked: true })), ...rest } : null;
       return wants === "none" ? null : reply([sizeCheckFirst(language, status)], "order_size_check");
     }
+    if (awaitsYes(order) && !claimedPaid(order)) {
+      // "Ok, kal bataunga", or "COD" once more: only a plain yes places it. The total is looked at anew.
+      const asks = wants === "cash_on_delivery" || (wants === "ok" && !this.ownerSince);
+      return asks ? { ...(await this.goOn(lines, details, { cod: true })), ...rest } : null;
+    }
     // "Ok" may answer what the team wrote.
     if (!["accounts_again", "paid", "ok"].includes(wants) || (this.ownerSince && wants === "ok")) return null;
     // Before they pay: can it still be had, and at that price?
@@ -619,6 +666,16 @@ export class OrderDesk {
     if (now.outcome !== "order_unchanged") return { ...now, ...rest };
     if (wants === "accounts_again") return reply([this.whereToPay(order)], "order_accounts");
     return reply([claimedPaid(order) || onlyDone(text) ? askForProof(language) : waitingForPayment(language)], "order_waits_for_payment");
+  }
+
+  // They confirm the order with cash on delivery that we asked them about. "Ok" counts only right below that question:
+  // after another answer of ours, or the team's, it may be about that.
+  private theirYes(order: SavedOrder, message: string) {
+    if (!awaitsYes(order) || claimedPaid(order)) return null;
+    const yes = agreement(message.replace(new RegExp(String.raw`#?\s*${order.number}(?!\d)`), " "));
+    const [last = []] = this.context.replies ?? [];
+    const asked = !this.ownerSince && last.some((said) => asksForYes(said, order.number));
+    return yes && (yes.how === "confirm" || asked) ? yes : null;
   }
 
   // Null when the message has nothing to do with the order.
@@ -939,7 +996,7 @@ export class OrderDesk {
 
   // ---- The order as it is now: saved, and the next step.
 
-  private async goOn(wanted: readonly OrderLine[], details: OrderDetails, { cod, taken = false, chest, onlyChest = false, checked = false }: Step): Promise<DeskReply> {
+  private async goOn(wanted: readonly OrderLine[], details: OrderDetails, { cod: wantsCash, taken = false, chest, onlyChest = false, checked = false, agreed = false }: Step): Promise<DeskReply> {
     const { catalog, language, shop, status, store } = this.context;
     const before = this.order;
     const paid = before !== null && claimedPaid(before);
@@ -959,16 +1016,25 @@ export class OrderDesk {
     });
     if (!lines.length) return this.soldOut(before, asOne(notes));
 
+    const deliveryFeePkr = deliveryFeeFor(itemsTotal(lines), shop);
+    const total = orderTotal({ lines, deliveryFeePkr });
+    const offered = offersCash(shop);
+    const allowed = offersCashFor(total, shop);
+    // Where the shop doesn't offer it, the team decides. What they have paid of it, the team has to look at as well.
+    const cod = wantsCash && (!offered || allowed || paid);
+    if (wantsCash && !cod) notes.push(cashOnlyUpTo(shop.codUpToPkr!, language));
+    const asksYes = cod && offered && !paid;
     const keep = asOne(notes);
     const missing = this.missingFrom({ details, fingerprint: before?.details.address === details.address ? before?.fingerprint : null });
-    const deliveryFeePkr = deliveryFeeFor(itemsTotal(lines), shop);
     // Once they have the accounts for these pieces, nobody looks for the size again.
     const looked = checked || paid || (before !== null && wasBilled(before) && sameLines(before.lines, lines));
     const held = shop.checkSizeFirst && !cod && !looked && lines.some(needsSizeCheck);
-    const fingerprint = missing.length ? null : `${held ? HELD : ""}${orderFingerprint(lines, details, deliveryFeePkr)}`;
+    const fingerprint = missing.length ? null : `${held ? HELD : asksYes ? ON_DELIVERY : ""}${orderFingerprint(lines, details, deliveryFeePkr)}`;
     // "Order confirm kar do", with the accounts in front of them.
-    if (before && fingerprint && before.fingerprint === fingerprint && !cod && !this.telling) {
-      const waits = held ? sizeCheckFirst(language, status) : paid ? askForProof(language) : waitingForPayment(language);
+    if (before && fingerprint && before.fingerprint === fingerprint && (!cod || asksYes) && !this.telling) {
+      // They have read this very order, with this total.
+      if (asksYes && agreed) return this.onDelivery(before, keep, true);
+      const waits = asksYes ? confirmToSend(before.number, language) : held ? sizeCheckFirst(language, status) : paid ? askForProof(language) : waitingForPayment(language);
       return { messages: keep.length ? keep : [waits], keep, productIds: productsOf(before), outcome: "order_unchanged" };
     }
     const kept = await store.save(this.context.conversationId, { lines, details, deliveryFeePkr, cod }, before?.id ?? null);
@@ -986,13 +1052,13 @@ export class OrderDesk {
 
     if (missing.length) {
       const opens = !paid && (taken || !before);
-      const text = opens ? orderOpening(order.lines, missing, language, { usesChatNumber: details.phone !== null && details.phone === this.chatNumber(), chestToo, colour: wishes.colour, cash: cod }) : stillMissing(order.number, missing, language);
+      const text = opens ? orderOpening(order.lines, missing, language, { usesChatNumber: details.phone !== null && details.phone === this.chatNumber(), chestToo, colour: wishes.colour, cash: cod, offered: allowed }) : stillMissing(order.number, missing, language);
       return { messages: [...keep, text, ...aboutChest], keep, productIds, outcome: before ? "order_details" : "order_opened" };
     }
     // The accounts stand above already, and nothing on them changes with it.
-    if (onlyChest && !cod && before?.fingerprint) {
+    if (onlyChest && before?.fingerprint && (asksYes ? awaitsYes(before) : !cod)) {
       return {
-        messages: [...keep, [chestNoted(order.number, chest!, language), ...aboutChest].join("\n\n")],
+        messages: [...keep, [chestNoted(order.number, chest!, language), ...aboutChest, ...(asksYes ? [confirmToSend(order.number, language)] : [])].join("\n\n")],
         // The team is looking for the size right now.
         ...(held ? { alert: this.notice(order, { heading: `🛒 Order #${order.number}: they sent their chest measurement`, about: this.toCheck(order) }) } : {}),
         keep,
@@ -1001,30 +1067,32 @@ export class OrderDesk {
       };
     }
 
-    const summary = orderSummary(order, language, [...aboutChest, ...(chestToo ? [chestWanted[language]] : [])]);
+    const lastOnes = (cod && !asksYes) || paid ? [] : this.lastOnes(order).map((line) => lastOfIt(line, language, asksYes));
+    const summary = orderSummary(order, language, [...lastOnes, ...aboutChest, ...(chestToo ? [chestWanted[language]] : [])]);
     // Who pays the courier has nothing to show first.
     if (paid && (!cod || hasProof(order))) return this.changedAfterPaying(before, order, [...keep, summary]);
-    if (cod) {
-      const { order: placed, unsaved } = await this.toTheTeam(this.noted(order, WANTS_CASH));
-      return {
-        messages: [...keep, summary, cashOnDelivery(order.number, language, status)],
-        alert: this.notice(placed, {
-          heading: `🛒 Order #${order.number}: they want cash on delivery`,
-          // "500 advance bhej dun, baqi cash on delivery?"
-          about: [...this.toCheck(order), ...this.quoted(), ...paidSoFar(order), ...unsaved],
-          next: "If that works, confirm it in the admin under Orders and the bot tells them. Otherwise please answer them in that chat.",
-          reason: REASON.cod(order.number),
-          handoff: true,
-          quotes: this.quotesAll,
-        }),
-        keep: true,
-        productIds,
-        outcome: "order_cod",
-      };
-    }
+    if (cod && !asksYes) return this.onDelivery(order, [...keep, summary]);
     // Once: later changes come with the payment.
     const first = !before?.fingerprint || this.announced;
     this.announced = first;
+    if (asksYes) {
+      return {
+        messages: [...keep, summary, confirmCash(order, language)],
+        ...(first
+          ? {
+              alert: this.notice(order, {
+                heading: `🛒 New order #${order.number} with cash on delivery, not confirmed yet`,
+                about: this.toCheck(order),
+                next: 'The bot sent them the total and asked them to write "confirm". Nothing to do yet.',
+                instead: "Please send them the total there, and ask them to confirm it.",
+              }),
+            }
+          : {}),
+        keep,
+        productIds,
+        outcome: "order_to_confirm",
+      };
+    }
     if (held) {
       return {
         messages: [...keep, summary, sizeCheckFirst(language, status)],
@@ -1055,6 +1123,29 @@ export class OrderDesk {
       keep,
       productIds,
       outcome: "order_accounts",
+    };
+  }
+
+  // The team gets an order that is paid at the door. `agreed`: the shop offers that, and they have confirmed the order;
+  // otherwise the team says whether it works.
+  private async onDelivery(before: SavedOrder, messages: string[], agreed = false): Promise<DeskReply> {
+    const { language, status, store, conversationId } = this.context;
+    const { order, unsaved } = await this.toTheTeam(this.noted(before, WANTS_CASH));
+    const cameBack = (await this.safely("looking for parcels that came back", () => store.cameBack(order.details.phone, conversationId, order.id))) ?? [];
+    return {
+      messages: [...messages, agreed ? orderOnDelivery(order, language, status) : cashOnDelivery(order.number, language, status)],
+      alert: this.notice(order, {
+        heading: `🛒 Order #${order.number}: ${agreed ? "confirmed by the customer, cash on delivery" : "they want cash on delivery"}`,
+        // "500 advance bhej dun, baqi cash on delivery?"
+        about: [...(cameBack.length ? [`⚠️ ${cameBackLine(cameBack)} Better call them first.`] : []), ...this.toCheck(order), ...this.quoted(), ...paidSoFar(order), ...unsaved],
+        next: `${agreed ? "If it's fine with you," : "If that works,"} confirm it in the admin under Orders and the bot tells them. Otherwise please answer them in that chat.`,
+        reason: REASON.cod(order.number),
+        handoff: true,
+        quotes: this.quotesAll,
+      }),
+      keep: true,
+      productIds: productsOf(order),
+      outcome: "order_cod",
     };
   }
 
@@ -1138,7 +1229,10 @@ export class OrderDesk {
   }
 
   private whereToPay(order: SavedOrder): string {
-    return whereToPay(order, this.context.shop.paymentAccounts, this.context.language, this.context.status);
+    const { language, shop, status } = this.context;
+    // Once the team has it, or they have paid, there is nothing left to choose.
+    const orCash = order.status === "draft" && !claimedPaid(order) && offersCashFor(orderTotal(order), shop);
+    return whereToPay(order, shop.paymentAccounts, language, status, orCash);
   }
 
   // ---- A payment. The team hears of every one: of a screenshot, of a file nobody here can open, and of words alone.
@@ -1169,7 +1263,8 @@ export class OrderDesk {
     const first = !hasProof(before);
     const told = claimedPaid(before);
     const again = told || hasFailed(before) || lacksScreenshot(text);
-    const order = this.noted(before, shown ? proofLine(proof, kind, text, now) : saysPaidLine(text));
+    const doubts = (shown && (await this.safely("checking a payment", () => this.doubts(before, proof, kind === "details" ? referenceIn(text) : (proof?.reference ?? null))))) || [];
+    const order = this.noted(before, shown ? proofLine(proof, kind, text, now) : saysPaidLine(text), ...doubts.map((doubt) => doubtLine(doubt, now)));
     // The rest of the message may be about the order as well: where it goes, another size, "cancel kar dein". Words under
     // a picture are about the picture, unless we wait for their address.
     const left = only ? "" : withoutPaid(this.clean(text));
@@ -1181,6 +1276,20 @@ export class OrderDesk {
     const current = order.status === "draft" && this.order ? this.order : order;
     const reply = shown ? await this.received(current, { proof, kind, unopened, first, more }) : await this.claim(current, again, told, more);
     return { ...reply, ...(rest ? { rest } : {}), ...(said?.told ? { told: said.told } : {}) };
+  }
+
+  // What the team should know before it believes the screenshot. Without the database nobody knows of other orders.
+  private async doubts(order: SavedOrder, proof: Proof | null, reference: string | null): Promise<string[]> {
+    const { now, shop, store } = this.context;
+    const usedFor = reference && codeKey(reference).length >= SHORTEST_ID ? await this.safely("looking for the same payment", () => store.paidWith(reference, order.id)) : null;
+    return doubtsAbout(proof, { reference, accounts: shop.paymentAccounts, madeAt: order.createdAt, now, usedFor: usedFor ?? [] });
+  }
+
+  // Others who have the accounts for the last piece that this customer has just paid for: they'd pay for nothing.
+  private async othersPaying(order: SavedOrder): Promise<string[]> {
+    const last = onlyRepeats(order) ? [] : this.lastOnes(order);
+    const others = last.length ? await this.safely("looking for others who are about to pay", () => this.context.store.aboutToPay(last, order.id)) : null;
+    return others?.length ? [`⚠️ That was the last of ${last.map(({ name, size }) => `${name}${size ? `, size ${size}` : ""}`).join(" and ")}, and ${ordersNamed(others)} ${others.length > 1 ? "have" : "has"} your account numbers for it. Please tell them in their chat not to pay.`] : [];
   }
 
   // The orders a payment may be for, the likeliest first: the open one, then those they got the accounts for, also when
@@ -1213,6 +1322,7 @@ export class OrderDesk {
     const old = draft ? order === this.stale : order !== this.placed || !["placed", "confirmed"].includes(order.status);
     const missing = draft && !old ? this.missingFrom(order) : [];
     const unsaved = draft && !missing.length ? (await this.toTheTeam(order)).unsaved : await this.keepNote(order);
+    const others = old ? [] : await this.othersPaying(order);
     const answer = old ? proofForPast(number, language, kind) : first ? proofReceived(number, language, status, kind) : anotherProof(number, language);
     return {
       messages: missing.length ? [thanksForProof(language, kind), ...(more.length ? more : [stillMissing(number, missing, language)])] : [answer],
@@ -1221,6 +1331,7 @@ export class OrderDesk {
         about: [
           ...(old && !this.within(order, PLACED_FOR_MS) ? [`⚠️ The order is from ${DAY.format(new Date(order.placedAt ?? order.updatedAt))}.`] : []),
           ...this.whatItSays(order, proof, kind, unopened),
+          ...others,
           ...wantedCash(order),
           ...this.quoted(),
           ...stillAsked(missing),
@@ -1305,7 +1416,7 @@ export class OrderDesk {
     if (!model) return null;
     try {
       const image = await picture();
-      return image && (await readProof({ image, model }));
+      return image && (await readProof({ image, model, now: this.context.now }));
     } catch (error) {
       console.error("Nobody could look at the payment screenshot", { conversationId: this.context.conversationId, error });
       return null;
@@ -1314,22 +1425,21 @@ export class OrderDesk {
 
   // What the owner should look at before the parcel goes out.
   private whatItSays(order: SavedOrder, proof: Proof | null, kind: ProofKind, unopened?: Unopened): string[] {
-    const { shop } = this.context;
     const total = orderTotal(order);
     const amount = proof?.amountPkr ?? null;
     // Who pays the courier may send any part of it before.
     const differs = !order.cod && amount !== null && (order.deliveryFeePkr === null ? amount < total : amount !== total);
-    const gone = order.lines.flatMap((line) => {
-      const product = this.pieceOf(line, order);
-      if (product && (lineFor(product, line.size, line.quantity, shop.storefront.sizeGuide)?.quantity ?? 0) >= line.quantity) return [];
-      const ahead = product ? aheadOf(this.context.catalog.get(line.productId)!, line, order.id) : [];
-      return [`⚠️ ${line.name}${line.size ? `, size ${line.size}` : ""} ${ahead.length ? `is taken: ${ordersNamed(ahead)} came first` : "is no longer in stock by our records"}.`];
+    const gone = this.shortOf(order).map(({ line }) => {
+      const product = this.context.catalog.get(line.productId);
+      const ahead = product ? aheadOf(product, line, order.id) : [];
+      return `⚠️ ${line.name}${line.size ? `, size ${line.size}` : ""} ${ahead.length ? `is taken: ${ordersNamed(ahead)} came first` : "is no longer in stock by our records"}.`;
     });
     const where = unopened ? "It is only in the chat on the bot's phone." : "The picture is in the chat on the bot's phone, or in the admin under Orders.";
     return [
       kind === "details" ? "They wrote its details, there is no screenshot." : proof ? `The screenshot says: ${describeProof(proof) || "nothing the bot could read"}.` : `${NOT_SEEN[unopened ?? "picture"]} Please check that it is a payment.`,
       ...(differs ? [`⚠️ It says ${formatPrice(amount)}, the order is ${formatPrice(total)}.`] : []),
       ...(proof?.state === "pending" ? ["⚠️ It says the payment is still pending."] : []),
+      ...doubtsIn(order).map((doubt) => `⚠️ ${doubt}`),
       ...gone,
       ...(kind === "details" ? [] : [where]),
     ];
@@ -1349,6 +1459,8 @@ const named = ({ number, status }: Pick<SavedOrder, "number" | "status">): strin
 const withTheirChest = (chest: number | undefined, rest: string): string => [chest !== undefined && `chest ${chest} in`, rest].filter(Boolean).join(", ");
 
 const MAX_QUOTE = 500;
+// A transaction ID shorter than this may stand on two payments by chance, or was cut off.
+const SHORTEST_ID = 6;
 const CHECK_ACCOUNT = "Please check your account, then write in the admin under Orders how much has arrived: the bot tells them, and sends them the tracking ID once you type it in there.";
 const CHECK_AND_TELL = "Please check your account, and tell them in that chat what happens now.";
 const STEPS_BACK = "The bot keeps helping until you reply in that chat; once you reply it steps back. Resume it from the admin when done.";

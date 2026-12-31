@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { GUIDE, hoodie, plainHoodie } from "../agent/test-chat";
+import { holdsPieces } from "./holds";
 import { HELD, isHeld, lineFor } from "./order";
 import { ACCOUNTS, cap, DETAILS, M, NOW, OPEN, picture, reading, seen, setup, waiting, type Options } from "./test-desk";
 import type { MemoryOrderStore } from "./test-store";
@@ -50,7 +51,7 @@ describe("a payment in words", () => {
     const paid = await (await at(store)).hear("payment kar di hai, TID 12345678901");
     expect(paid!.messages[0]).toContain("Payment ki details mil gayi hain, shukriya! 🙏 Order #1001 ab team ke paas hai.");
     expect(paid!.alert!.text).toContain('They wrote its details, there is no screenshot.\nThey wrote: "payment kar di hai, TID 12345678901"');
-    expect(store.orders[0]).toMatchObject({ status: "placed", internalNote: 'Payment proof, 2026-09-28 21:00: in their words ("payment kar di hai, TID 12345678901")' });
+    expect(store.orders[0]).toMatchObject({ status: "placed", internalNote: 'Payment proof, 2026-09-28 21:00: in their words, ref 12345678901 ("payment kar di hai, TID 12345678901")' });
     // Said once more, they hear what becomes of it.
     const again = await (await at(store)).hear("payment kar di hai, delivery kab tak hogi?");
     expect(again).toMatchObject({ outcome: "order_unchanged", rest: "delivery kab tak hogi?" });
@@ -427,5 +428,134 @@ describe("when the database is down", () => {
     expect(await late.hear(DETAILS)).toBeNull();
     expect(late.reminder()).toBeNull();
     quiet.mockRestore();
+  });
+});
+
+describe("a payment that something speaks against", () => {
+  const other = async (options: Options = {}) => {
+    // Another customer has paid with TX123456.
+    const first = await waiting({ ...options, answers: [seen({ reference: "TX123456" })] });
+    await (await first.desk()).hear("", picture);
+    const mine = await waiting(options);
+    mine.store.others = first.store.orders.map((order) => ({ ...order, id: "other", number: 990 }));
+    return mine.store;
+  };
+
+  it("reaches the team with a warning when another order was paid with it, and keeps the piece from nobody", async () => {
+    const store = await other();
+    const paid = await (await at(store, { answers: [seen({ reference: "tx123456" })] })).hear("", picture);
+    expect(paid!.alert!.text).toContain("⚠️ Its transaction ID tx123456 stands on the payment for order #990 already.");
+    // The customer hears what everybody hears: only the account knows.
+    expect(paid!.messages).toHaveLength(1);
+    expect(paid!.messages[0]).toContain("Order #1001 ab team ke paas hai.");
+    expect(store.orders[0]!.status).toBe("placed");
+    expect(holdsPieces(store.orders[0]!)).toBe(false);
+    // Once the team has taken it, it does.
+    expect(holdsPieces({ ...store.orders[0]!, status: "confirmed" })).toBe(true);
+    // Another screenshot, of a payment of its own.
+    await (await at(store, { answers: [seen({ reference: "TX999999" })] })).hear("", picture);
+    expect(holdsPieces(store.orders[0]!)).toBe(true);
+  });
+
+  it("is known by its number however it is written, read or typed", async () => {
+    for (const reference of ["TX 123-456", "tx123456"]) {
+      const store = await other();
+      const paid = await (await at(store, { answers: [seen({ reference })] })).hear("ye raha", picture);
+      expect(paid!.alert!.text, reference).toContain("stands on the payment for order #990 already.");
+      // The same picture once more, read a little differently.
+      await (await at(store, { answers: [seen({ reference: "TX123456", paid_at: "28/09/2026" })] })).hear("", picture);
+      expect(holdsPieces(store.orders[0]!), reference).toBe(false);
+    }
+    // In words only, on either side.
+    const typed = await other();
+    typed.others[0]!.internalNote = 'Payment proof, 2026-09-28 20:00: in their words, ref 12345678901 ("TID 12345678901")';
+    const paid = await (await at(typed)).hear("payment kar di hai, TID 1234-5678901");
+    expect(paid!.alert!.text).toContain("⚠️ Its transaction ID 1234-5678901 stands on the payment for order #990 already.");
+    expect(holdsPieces(typed.orders[0]!)).toBe(false);
+  });
+
+  it("isn't doubted for being sent twice for the same order, nor for a number too short to tell", async () => {
+    const { store } = await waiting();
+    for (let times = 0; times < 2; times++) {
+      const paid = await (await at(store, { answers: [seen({ reference: "TX123456" })] })).hear("", picture);
+      expect(paid!.alert!.text).not.toContain("⚠️");
+    }
+    const short = await other();
+    short.others[0]!.internalNote = short.others[0]!.internalNote!.replace("TX123456", "1234");
+    expect((await (await at(short, { answers: [seen({ reference: "1234" })] })).hear("", picture))!.alert!.text).not.toContain("⚠️");
+  });
+
+  it("went to somebody else, or was made before the order", async () => {
+    const { store } = await waiting();
+    const paid = await (await at(store, { answers: [seen({ paid_to: "Sana Traders", paid_on: "2026-09-12" })] })).hear("", picture);
+    expect(paid!.alert!.text).toContain("⚠️ It says the money went to Sana Traders, which doesn't look like your account.\n⚠️ It is from 12 September 2026, before this order was made.");
+    expect(store.orders[0]!.internalNote).toContain("Check this payment, 2026-09-28 21:00: It is from 12 September 2026");
+    expect(paid!.messages.join()).not.toMatch(/Sana|September/);
+    expect(holdsPieces(store.orders[0]!)).toBe(true);
+  });
+
+  it("still reaches the team when nobody can look for other orders", async () => {
+    const { store } = await waiting();
+    store.paidWith = async () => Promise.reject(new Error("The database is down"));
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const paid = await (await at(store, { answers: [seen({ reference: "TX123456" })] })).hear("", picture);
+    expect(paid!.alert!.text).toContain("💰 Payment proof for order #1001");
+    expect(store.orders[0]!.status).toBe("placed");
+    // Nor when the check itself goes wrong.
+    const broken = await waiting();
+    const desk = await at(broken.store, { answers: [seen({ reference: "TX123456" })] });
+    Object.assign(desk, { doubts: () => { throw new Error("A mistake in the check"); } });
+    expect((await desk.hear("", picture))!.alert!.text).toContain("💰 Payment proof for order #1001");
+    expect(broken.store.orders[0]!.status).toBe("placed");
+    errors.mockRestore();
+  });
+});
+
+describe("the last piece", () => {
+  const one = { ...hoodie, variants: hoodie.variants.map((variant) => ({ ...variant, stockQty: 1 })) };
+  const catalog = [one, cap];
+  const FIRST = "jis ki payment pehle aayegi, usi ko milega";
+
+  it("goes to who pays first, and both buyers read that with the total", async () => {
+    const { store, desk } = setup({ catalog });
+    await (await desk()).take([M]);
+    const total = await (await at(store, { catalog })).hear(DETAILS);
+    expect(total!.messages[0]).toContain(FIRST);
+    expect(total!.messages.at(-1)).toContain(ACCOUNTS);
+    // There are three of it.
+    const plenty = setup();
+    await (await plenty.desk()).take([M]);
+    expect((await (await at(plenty.store)).hear(DETAILS))!.messages.join()).not.toContain(FIRST);
+  });
+
+  it("is no longer to be paid for by the others once somebody has", async () => {
+    const mine = await waiting({ catalog });
+    const theirs = await waiting({ catalog });
+    theirs.store.others = mine.store.orders.map((order) => ({ ...order, id: "other", number: 990 }));
+    const paid = await (await at(theirs.store, { catalog, answers: [seen({})] })).hear("", picture);
+    expect(paid!.alert!.text).toContain("⚠️ That was the last of BDG Hoodie, size M, and order #990 has your account numbers for it. Please tell them in their chat not to pay.");
+
+    mine.store.others = theirs.store.orders.map((order) => ({ ...order, id: "paid", number: 991 }));
+    const desk = await at(mine.store, { catalog });
+    for (const said of [desk.reminder(), desk.waitsFor()]) {
+      expect(said).toContain("*BDG Hoodie*, size M abhi khatam ho gaya hai");
+      expect(said).toContain("Order #1001 ki payment ab na karein.");
+      expect(said).not.toContain("payment karke screenshot");
+    }
+  });
+
+  it("leaves the rest of an order to be paid, once they have the new total", async () => {
+    const mine = setup({ catalog });
+    await (await mine.desk()).take([M, lineFor(cap, null, 1, GUIDE)!]);
+    await (await at(mine.store, { catalog })).hear(DETAILS);
+    const theirs = await waiting({ catalog, answers: [seen({})] });
+    await (await theirs.desk()).hear("", picture);
+    mine.store.others = theirs.store.orders.map((order) => ({ ...order, id: "paid", number: 991 }));
+    const said = (await at(mine.store, { catalog })).reminder();
+    expect(said).toContain("Order #1001 ka purana total ab na bhejein.");
+    const now = await (await at(mine.store, { catalog, replies: [[said!]] })).hear("ok");
+    expect(now!.outcome).toBe("order_accounts");
+    expect(now!.messages.join("\n")).toContain("*Total: Rs 2,750*");
+    expect(mine.store.orders[0]!.lines.map(({ name }) => name)).toEqual(["NY Cap"]);
   });
 });

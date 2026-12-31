@@ -1,7 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isUnknownSize } from "../catalog/admin/validation";
-import { withNoted } from "./notes";
-import { fromRow, toRows, type OrderDetails, type OrderLine, type OrderStatus, type SavedOrder } from "./order";
+import { codeKey } from "../catalog/codes";
+import { hasProof, isPaidWith, withNoted } from "./notes";
+import { fromRow, HELD, ON_DELIVERY, toRows, type OrderDetails, type OrderLine, type OrderStatus, type SavedOrder } from "./order";
 
 // Orders made in the chat, in the database (supabase/migrations/202609290003_orders.sql). One is open per chat, as a
 // draft, until its payment screenshot comes in; nothing is ever deleted.
@@ -32,10 +33,35 @@ export interface OrderStore {
   cancel(orderId: string, reason: string): Promise<boolean>;
   // Here and in `place`, what the team has written in the note since it was read stays.
   setNote(orderId: string, note: string): Promise<void>;
+  // The numbers of all other orders, of any customer, that were paid with this transaction ID.
+  paidWith(reference: string, orderId: string): Promise<number[]>;
+  // The open orders of other customers who have the accounts, and no payment shown yet, for one of these pieces.
+  aboutToPay(lines: readonly OrderLine[], orderId: string): Promise<number[]>;
+  // The orders with cash on delivery whose parcels came back from this chat, or from this phone number.
+  cameBack(phone: string | null, conversationId: string, orderId: string): Promise<number[]>;
+}
+
+// For the bot and for the admin, each with its own rights.
+export async function parcelsBack(client: SupabaseClient, phone: string | null, conversationId: string | null, orderId: string): Promise<number[]> {
+  const theirs = [...(conversationId ? [`conversation_id.eq.${conversationId}`] : []), ...(phone && /^\d+$/.test(phone) ? [`phone.eq.${phone}`] : [])];
+  if (!theirs.length) return [];
+  const { data, error } = await client
+    .from("orders")
+    .select("order_number")
+    .eq("status", "cancelled")
+    .eq("payment_method", "cod")
+    .not("shipped_at", "is", null)
+    .neq("id", orderId)
+    .or(theirs.join(","))
+    .order("order_number")
+    .limit(20)
+    .returns<{ order_number: number }[]>();
+  if (error) throw error;
+  return data.map((row) => row.order_number);
 }
 
 export const ORDER_COLUMNS =
-  "id, order_number, status, customer_name, phone, address, city, customer_note, delivery_fee_pkr, summary_fingerprint, internal_note, payment_method, placed_at, confirmed_at, packed_at, shipped_at, delivered_at, tracking_number, updated_at, order_items(product_id, product_name, sku, size_label, normalized_size, quantity, unit_price_pkr, line_number)";
+  "id, order_number, status, customer_name, phone, address, city, customer_note, delivery_fee_pkr, summary_fingerprint, internal_note, payment_method, placed_at, confirmed_at, packed_at, shipped_at, delivered_at, tracking_number, created_at, updated_at, order_items(product_id, product_name, sku, size_label, normalized_size, quantity, unit_price_pkr, line_number)";
 
 export type OrderRow = {
   id: string;
@@ -56,6 +82,7 @@ export type OrderRow = {
   shipped_at: string | null;
   delivered_at: string | null;
   tracking_number: string | null;
+  created_at: string;
   updated_at: string;
   order_items: { product_id: string | null; product_name: string; sku: string; size_label: string; normalized_size: string; quantity: number; unit_price_pkr: number; line_number: number }[];
 };
@@ -75,6 +102,7 @@ export function orderFrom(row: OrderRow): SavedOrder {
     fingerprint: row.summary_fingerprint,
     cod: row.payment_method === "cod",
     internalNote: row.internal_note,
+    createdAt: row.created_at,
     updatedAt: row.updated_at,
     placedAt: row.placed_at,
     movedAt: row.delivered_at ?? row.shipped_at ?? row.packed_at ?? row.confirmed_at,
@@ -83,6 +111,8 @@ export function orderFrom(row: OrderRow): SavedOrder {
 }
 
 const MAX_REASON = 300;
+// After so long an order that nobody paid is left behind (desk.ts, OPEN_FOR_MS).
+const ABOUT_TO_PAY_MS = 7 * 24 * 60 * 60_000;
 
 // The order itself is saved by then: a request that got lost is worth another try.
 async function twice<T extends { error: unknown }>(request: () => PromiseLike<T>): Promise<T> {
@@ -160,6 +190,36 @@ export class SupabaseOrderStore implements OrderStore {
 
   async setNote(orderId: string, note: string): Promise<void> {
     await this.note(orderId, note);
+  }
+
+  async paidWith(reference: string, orderId: string): Promise<number[]> {
+    // With anything between its characters. The pattern finds too many at worst: which have this very ID is looked at here.
+    const pattern = `%ref %${[...codeKey(reference)].join("%")}%`;
+    const { data, error } = await this.client.from("orders").select("order_number, internal_note").ilike("internal_note", pattern).neq("id", orderId).order("order_number").limit(50).returns<{ order_number: number; internal_note: string }[]>();
+    if (error) throw error;
+    return data.filter((row) => isPaidWith({ internalNote: row.internal_note }, reference)).map((row) => row.order_number);
+  }
+
+  async aboutToPay(lines: readonly OrderLine[], orderId: string): Promise<number[]> {
+    const { data, error } = await this.client
+      .from("orders")
+      .select("order_number, internal_note, order_items!inner(product_id, normalized_size)")
+      .eq("status", "draft")
+      .neq("id", orderId)
+      .not("summary_fingerprint", "is", null)
+      .not("summary_fingerprint", "like", `${HELD}%`)
+      .not("summary_fingerprint", "like", `${ON_DELIVERY}%`)
+      .gte("updated_at", new Date(Date.now() - ABOUT_TO_PAY_MS).toISOString())
+      .in("order_items.product_id", [...new Set(lines.map(({ productId }) => productId))])
+      .order("order_number")
+      .limit(50)
+      .returns<{ order_number: number; internal_note: string | null; order_items: { product_id: string; normalized_size: string }[] }[]>();
+    if (error) throw error;
+    return data.filter((row) => !hasProof({ internalNote: row.internal_note }) && row.order_items.some((item) => lines.some(({ productId, variant }) => productId === item.product_id && variant === item.normalized_size))).map((row) => row.order_number);
+  }
+
+  cameBack(phone: string | null, conversationId: string, orderId: string): Promise<number[]> {
+    return parcelsBack(this.client, phone, conversationId, orderId);
   }
 
   // Adds what is new in the note to the one in the table, unless that changes in the same moment: then once more.

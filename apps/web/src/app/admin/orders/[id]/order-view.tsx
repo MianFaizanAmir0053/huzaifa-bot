@@ -14,7 +14,7 @@ import type { Piece } from "@/orders/admin-queries";
 import { historyOf, type OrderEvent } from "@/orders/events";
 import { labelOf } from "@/orders/labels";
 import { moneyOf, nextFor, previewsOf, TYPED } from "@/orders/next";
-import { chatLog, claimedPaid, MAX_TEAM_NOTE, proofTimes, receivedPkr, teamNote } from "@/orders/notes";
+import { chatLog, claimedPaid, courierCollects, MAX_TEAM_NOTE, proofTimes, receivedPkr, teamNote } from "@/orders/notes";
 import { itemsTotal, missingDetails, orderTotal } from "@/orders/order";
 import { withNewSize } from "@/orders/updates";
 import { ConversationActionButton } from "../../conversations/action-button";
@@ -34,6 +34,8 @@ export type OrderViewProps = {
   pictures: readonly { url: string; at: string }[];
   // The message with the account numbers, when they get it only once the team has found their size.
   accounts: string | null;
+  // Their earlier orders with cash on delivery whose parcels came back.
+  cameBack: readonly number[];
   actions: {
     move: (state: StepState, formData: FormData) => Promise<StepState>;
     changeSize: (state: StepState, formData: FormData) => Promise<StepState>;
@@ -45,8 +47,8 @@ export type OrderViewProps = {
 
 const LINK = "font-medium text-foreground underline underline-offset-4 hover:text-signal";
 
-export function OrderView({ order, events, pieces, pictures, accounts, actions }: OrderViewProps) {
-  const next = nextFor(order);
+export function OrderView({ order, events, pieces, pictures, accounts, cameBack, actions }: OrderViewProps) {
+  const next = nextFor(order, cameBack);
   const label = labelOf(order);
   const { details, cod, conversationId, whatsapp } = order;
   const fromChat = chatLog(order);
@@ -111,6 +113,7 @@ export function OrderView({ order, events, pieces, pictures, accounts, actions }
             action={actions.move}
             number={order.number}
             status={order.status}
+            cod={cod}
             step={next.step}
             button={next.button}
             tracking={order.tracking}
@@ -178,7 +181,7 @@ export function OrderView({ order, events, pieces, pictures, accounts, actions }
                   <dd>{formatPrice(received)}</dd>
                 </>
               ) : null}
-              {received && cod ? (
+              {received && courierCollects(order) ? (
                 <>
                   <dt>Courier collects</dt>
                   <dd>{collectedOf(order)}</dd>

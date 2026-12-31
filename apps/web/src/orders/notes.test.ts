@@ -7,7 +7,7 @@ import type { Proof } from "./proof";
 import { adminOrder } from "./test-order";
 
 const NOW = new Date("2026-09-28T16:00:00Z");
-const PROOF: Proof = { isProof: true, amountPkr: 2_750, reference: "TX123", paidTo: "Made Up Shop", paidAt: "9:00 PM", state: "completed" };
+const PROOF: Proof = { isProof: true, amountPkr: 2_750, reference: "TX123", paidTo: "Made Up Shop", paidAt: "9:00 PM", paidOn: null, state: "completed" };
 const noted = (...lines: string[]) => ({ internalNote: lines.join("\n") });
 
 describe("an order's note", () => {
@@ -30,8 +30,8 @@ describe("an order's note", () => {
   it("says so when nobody has read the proof", () => {
     expect(proofLine(null, "screenshot", "", NOW)).toBe("Payment proof, 2026-09-28 21:00: a picture nobody has read yet");
     expect(proofLine(null, "file", "", NOW)).toContain("a file the bot can't open");
-    expect(proofLine(null, "details", "TID 12345678901", NOW)).toContain('in their words ("TID 12345678901")');
-    expect(proofLine({ isProof: true, amountPkr: null, reference: "", paidTo: "", paidAt: "", state: "unclear" }, "screenshot", "", NOW)).toContain("nothing readable");
+    expect(proofLine(null, "details", "TID 12345678901", NOW)).toContain('in their words, ref 12345678901 ("TID 12345678901")');
+    expect(proofLine({ isProof: true, amountPkr: null, reference: "", paidTo: "", paidAt: "", paidOn: null, state: "unclear" }, "screenshot", "", NOW)).toContain("nothing readable");
     expect(describeProof(PROOF)).toContain("ref TX123");
   });
 

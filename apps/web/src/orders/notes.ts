@@ -1,6 +1,9 @@
 import { formatPrice } from "../agent/compose";
+import { codeKey } from "../catalog/codes";
+import { listed } from "../lib/listed";
 import { moment } from "../lib/time-ago";
-import { orderTotal, type SavedOrder } from "./order";
+import { askedToConfirm, orderTotal, type SavedOrder } from "./order";
+import { referenceIn } from "./paying";
 import type { Proof } from "./proof";
 import type { ProofKind } from "./texts";
 
@@ -20,11 +23,12 @@ export type WishKind = keyof typeof WISHED;
 // account, or has settled what they wanted.
 const PROOF = "Payment proof";
 const FAILED = "Failed payment screenshot";
+const DOUBT = "Check this payment";
 const RECEIVED = "Payment received";
 const SETTLED = "Settled";
-type Stamped = typeof PROOF | typeof FAILED | typeof RECEIVED | typeof SETTLED;
+type Stamped = typeof PROOF | typeof FAILED | typeof DOUBT | typeof RECEIVED | typeof SETTLED;
 const pattern = (kind: Stamped) => new RegExp(`^${kind}, (\\d{4}-\\d\\d-\\d\\d) (\\d\\d:\\d\\d): (.*)$`);
-const PATTERNS: Record<Stamped, RegExp> = { [PROOF]: pattern(PROOF), [FAILED]: pattern(FAILED), [RECEIVED]: pattern(RECEIVED), [SETTLED]: pattern(SETTLED) };
+const PATTERNS: Record<Stamped, RegExp> = { [PROOF]: pattern(PROOF), [FAILED]: pattern(FAILED), [DOUBT]: pattern(DOUBT), [RECEIVED]: pattern(RECEIVED), [SETTLED]: pattern(SETTLED) };
 
 type Noted = Pick<SavedOrder, "internalNote">;
 const linesOf = (order: Noted): string[] => (order.internalNote ?? "").split("\n");
@@ -57,6 +61,10 @@ export const receipts = (order: Noted): { at: number; amountPkr: number }[] => s
 export const receivedPkr = (order: Noted): number | null => receipts(order).at(-1)?.amountPkr ?? null;
 // What the parcel costs at the door: what hasn't arrived in the account.
 export const courierCollects = (order: Noted & Pick<SavedOrder, "cod" | "lines" | "deliveryFeePkr">): number => (order.cod ? Math.max(0, orderTotal(order) - (receivedPkr(order) ?? 0)) : 0);
+// They have confirmed an order with cash on delivery in the chat. Who sent a payment instead never wrote that.
+export const saidYes = (order: Noted & Pick<SavedOrder, "cod" | "fingerprint" | "placedAt">): boolean => order.cod && order.placedAt !== null && askedToConfirm(order) && linesOf(order).includes(WANTS_CASH);
+// Delivered, and what the courier was paid for it hasn't been written down yet.
+export const courierOwes = (order: Parameters<typeof courierCollects>[0] & Pick<SavedOrder, "status">): boolean => order.status === "delivered" && courierCollects(order) > 0;
 // They pay the courier, and have sent or written of a payment all the same that the team hasn't looked at yet.
 export const paysAfterAll = (order: Noted & Pick<SavedOrder, "cod">): boolean => order.cod && claimedPaid(unchecked(order));
 
@@ -82,6 +90,25 @@ export function newAmounts(order: Noted): number[] {
   const known = shownIn({ internalNote: linesOf(order).slice(0, -linesOf(news).length).join("\n") });
   return amountsIn(shownIn(news).filter((payment) => !known.includes(payment)));
 }
+
+// What speaks against the screenshots that came since the team last looked at its account (doubts.ts).
+export const doubtsIn = (order: Noted): string[] => [...new Set(stamped(unchecked(order), DOUBT).map(({ text }) => text))];
+// "order #1037", "orders #1037 and #1038"
+export const ordersNamed = (numbers: readonly number[]): string => `order${numbers.length > 1 ? "s" : ""} ${listed(numbers.map((number) => `#${number}`))}`;
+// Parcels that weren't taken at the door: orders with cash on delivery that were cancelled after they had been sent.
+export const cameBackLine = (numbers: readonly number[]): string => `${ordersNamed(numbers).replace("o", "O")} with cash on delivery came back from this customer before.`;
+const REPEATED = "Its transaction ID";
+const REPEATS = new RegExp(`^${REPEATED} (.+) stands on `);
+export const repeatedLine = (reference: string, usedFor: readonly number[]): string => `${REPEATED} ${reference} stands on the payment for ${ordersNamed(usedFor)} already.`;
+// All they have shown is what another order was paid with, and the team hasn't said yet that it is fine.
+export function onlyRepeats(order: Noted): boolean {
+  const repeated = new Set(doubtsIn(order).flatMap((doubt) => REPEATS.exec(doubt)?.[1] ?? []).map(codeKey));
+  return repeated.size > 0 && receivedPkr(order) === null && !linesOf(order).includes(WANTS_CASH) && shownIn(order).every((text) => repeated.has(codeKey(referenceOf(text) ?? "")));
+}
+// The transaction ID of a payment they have shown, on a screenshot or in their words.
+const referenceOf = (text: string): string | undefined => text.match(/(?:^|, )ref (.+)$/)?.[1];
+// However it is written: "TX 123-456" is TX123456.
+export const isPaidWith = (order: Noted, reference: string): boolean => shownIn(order).some((text) => codeKey(referenceOf(text) ?? "") === codeKey(reference));
 
 // When their payment screenshots came, to the minute. `failed`: also those of a payment that didn't go through.
 export const proofTimes = (order: Noted, { failed = false } = {}): number[] => [...stamped(order, PROOF), ...(failed ? stamped(order, FAILED) : [])].map(({ at }) => at);
@@ -119,9 +146,10 @@ export const saysPaidLine = (words: string): string => `${SAYS_PAID}: ${theirWor
 export const failedLine = (proof: Proof, now: Date): string => stamp(FAILED, now, describeProof(proof));
 export function proofLine(proof: Proof | null, kind: ProofKind, words: string, now: Date): string {
   const quote = words ? ` ("${theirWords(words)}")` : "";
-  const what = proof ? describeProof(proof) || "nothing readable" : { screenshot: "a picture nobody has read yet", file: "a file the bot can't open", details: "in their words" }[kind];
+  const what = proof ? describeProof(proof) || "nothing readable" : { screenshot: "a picture nobody has read yet", file: "a file the bot can't open", details: ["in their words", referenceIn(words)].filter(Boolean).join(", ref ") }[kind];
   return stamp(PROOF, now, `${what}${quote}`);
 }
+export const doubtLine = (doubt: string, now: Date): string => stamp(DOUBT, now, doubt);
 export const receivedLine = (amountPkr: number, now: Date): string => stamp(RECEIVED, now, formatPrice(amountPkr));
 // `what`: what was done about it.
 export const settledLine = (what: string, now: Date): string => stamp(SETTLED, now, what);
@@ -132,7 +160,7 @@ export const withNote = (order: Noted, ...added: string[]): string => fitting([.
 // ---- The team writes its own words in the same field. They never take away a line that the desk goes by.
 
 const WORDS = [`${SAYS_PAID}: `, `${CHEST}: `, ...Object.values(WISHED).map((wish) => `${wish}: `)];
-const isFromChat = (line: string): boolean => line === WANTS_CASH || WORDS.some((start) => line.startsWith(start)) || PATTERNS[PROOF].test(line) || PATTERNS[FAILED].test(line);
+const isFromChat = (line: string): boolean => line === WANTS_CASH || WORDS.some((start) => line.startsWith(start)) || [PROOF, FAILED, DOUBT].some((kind) => PATTERNS[kind as Stamped].test(line));
 const isNoted = (line: string): boolean => isFromChat(line) || PATTERNS[RECEIVED].test(line) || PATTERNS[SETTLED].test(line);
 export const notedLines = (order: Noted): string[] => linesOf(order).filter(isNoted);
 // What came from the chat, for people to read: "Payment proof, 28 Dec, 3:11 pm: Rs 4,000".
@@ -168,7 +196,7 @@ function fitting(all: readonly string[]): string[] {
     }
   };
   const starts = (kind: string) => (line: string) => isNoted(line) && line.startsWith(kind);
-  for (const kind of [WISHED.again, WISHED.change, WISHED.keep, WISHED.refund, WISHED.cancel, SAYS_PAID, FAILED, SETTLED, RECEIVED, PROOF]) shorten(starts(kind));
+  for (const kind of [WISHED.again, WISHED.change, WISHED.keep, WISHED.refund, WISHED.cancel, SAYS_PAID, FAILED, DOUBT, SETTLED, RECEIVED, PROOF]) shorten(starts(kind));
   shorten((line) => isNoted(line) && ![PROOF, RECEIVED, SETTLED, WANTS_CASH].some((kind) => line.startsWith(kind)));
   return lines;
 }

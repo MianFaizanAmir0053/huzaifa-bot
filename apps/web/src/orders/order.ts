@@ -42,6 +42,7 @@ export type SavedOrder = {
   // They want to pay the courier.
   cod: boolean;
   internalNote: string | null;
+  createdAt: string;
   updatedAt: string;
   placedAt: string | null;
   // When the team last moved it on: paid, sent, delivered. Null until then.
@@ -151,8 +152,15 @@ export function orderFingerprint(lines: readonly SavedLine[], details: OrderDeta
 // In front of the mark while the team still looks for a size: they have no account to pay to yet.
 export const HELD = "size:";
 export const isHeld = (order: Pick<SavedOrder, "fingerprint">): boolean => Boolean(order.fingerprint?.startsWith(HELD));
+// In front of it when they want to pay the courier: they were sent the total, and asked to confirm the order. It stays
+// once they have (notes.ts saidYes).
+export const ON_DELIVERY = "cod:";
+export const askedToConfirm = (order: Pick<SavedOrder, "fingerprint">): boolean => Boolean(order.fingerprint?.startsWith(ON_DELIVERY));
+export const awaitsYes = (order: Pick<SavedOrder, "status" | "fingerprint">): boolean => order.status === "draft" && askedToConfirm(order);
+// They were sent the total, however they pay.
+export const knowsTotal = (order: Pick<SavedOrder, "fingerprint">): boolean => order.fingerprint !== null && !isHeld(order);
 // They were sent the total and the accounts.
-export const wasBilled = (order: Pick<SavedOrder, "fingerprint">): boolean => order.fingerprint !== null && !isHeld(order);
+export const wasBilled = (order: Pick<SavedOrder, "fingerprint">): boolean => knowsTotal(order) && !askedToConfirm(order);
 
 // ---- Rows of order_items. The table holds one row for a product's size, and pieces whose sizes aren't recorded share
 // one: their sizes stand in its label, one for each piece ("M, M, L").

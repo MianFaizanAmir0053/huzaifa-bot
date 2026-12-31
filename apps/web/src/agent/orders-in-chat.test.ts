@@ -60,6 +60,32 @@ describe("what the model reads of a chat with an order", () => {
   });
 });
 
+describe("cash on delivery that the shop offers", () => {
+  const cash: Partial<ShopSettings> = { cashOnDelivery: true, codUpToPkr: 10_000 };
+
+  it("goes from the order to their yes, and only then to the team", async () => {
+    const turns = await talk(["bdg hoodie L order kar dein, cash on delivery", DETAILS, "confirm"], undefined, cash);
+    expect(turns[0]!.said).toContain("paise parcel milne par courier ko dene honge");
+    expect(turns[1]!.said).toContain('"confirm" likh dein');
+    expect(turns[1]!.said).not.toContain(ACCOUNT);
+    expect(turns[2]!.said).toContain("Order #1001 team ke paas hai ✅");
+    expect(turns[2]!.alert).toContain("confirmed by the customer, cash on delivery");
+    expect(kept()).toEqual(["placed: BDG Hoodie L"]);
+  });
+
+  it("still asks after a question in between, and takes no ok for it", async () => {
+    const turns = await talk(["bdg hoodie L order kar dein, cash on delivery", DETAILS, "COD hai?", "ok", "confirm"], undefined, cash);
+    expect(kept()).toEqual(["placed: BDG Hoodie L"]);
+    expect(turns.slice(0, 3).map(({ alert }) => alert).join()).not.toContain("confirmed by the customer");
+  });
+
+  it("answers whether there is any, without the AI", async () => {
+    const { said, alert } = await last(["cash on delivery hai?"], undefined, cash);
+    expect(said).toContain("cash on delivery ho sakti hai, Rs 10,000 tak ke order par");
+    expect(alert).toBe("");
+  });
+});
+
 describe("the language of the reply", () => {
   it("stays theirs when they paste what their bank wrote", async () => {
     const { said } = await last(["bdg hoodie L order kar dein", DETAILS, "Dear customer, Rs 2,750 has been transferred to TEST SHOP via IBFT. Ref 123456789."]);

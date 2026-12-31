@@ -1,6 +1,6 @@
 import type { CatalogItem } from "../catalog/search";
-import { withNoted } from "./notes";
-import { fromRow, toRows, type SavedOrder } from "./order";
+import { hasProof, isPaidWith, withNoted } from "./notes";
+import { fromRow, toRows, wasBilled, type OrderLine, type SavedOrder } from "./order";
 import type { ChatOrders, Draft, OrderStore } from "./store";
 
 // Orders in memory, for tests: what the database would keep (store.ts), also that a piece's row keeps its size only as
@@ -9,6 +9,8 @@ export class MemoryOrderStore implements OrderStore {
   orders: SavedOrder[] = [];
   // Those of other customers, which hold pieces of the same shop.
   others: SavedOrder[] = [];
+  // The parcels with cash on delivery that came back, by the phone number they had gone to.
+  parcelsBack: { number: number; phone: string }[] = [];
   reasons = new Map<string, string>();
   // Set to make the next calls fail, as when the database can't be reached.
   down = false;
@@ -48,7 +50,7 @@ export class MemoryOrderStore implements OrderStore {
     if (openId && order?.id !== openId) return null;
     if (!order) {
       const number = 1001 + this.orders.length;
-      order = { id: `order-${number}`, number, status: "draft", lines: [], details: draft.details, deliveryFeePkr: null, fingerprint: null, cod: false, internalNote: null, updatedAt: "", placedAt: null, movedAt: null, tracking: null };
+      order = { id: `order-${number}`, number, status: "draft", lines: [], details: draft.details, deliveryFeePkr: null, fingerprint: null, cod: false, internalNote: null, createdAt: this.now().toISOString(), updatedAt: "", placedAt: null, movedAt: null, tracking: null };
       this.orders.push(order);
     }
     const lines = toRows(draft.lines).flatMap((row) => {
@@ -82,6 +84,25 @@ export class MemoryOrderStore implements OrderStore {
     Object.assign(order, { status: "cancelled", updatedAt: this.now().toISOString() });
     this.reasons.set(orderId, reason);
     return true;
+  }
+
+  private besides(orderId: string): SavedOrder[] {
+    this.check();
+    return [...this.others, ...this.orders].filter(({ id }) => id !== orderId);
+  }
+
+  async paidWith(reference: string, orderId: string): Promise<number[]> {
+    return this.besides(orderId).filter((order) => isPaidWith(order, reference)).map(({ number }) => number);
+  }
+
+  async aboutToPay(lines: readonly OrderLine[], orderId: string): Promise<number[]> {
+    const same = (order: SavedOrder) => order.lines.some((one) => lines.some(({ productId, variant }) => productId === one.productId && variant === one.variant));
+    return this.besides(orderId).filter((order) => order.status === "draft" && wasBilled(order) && !hasProof(order) && same(order)).map(({ number }) => number);
+  }
+
+  async cameBack(phone: string | null): Promise<number[]> {
+    this.check();
+    return this.parcelsBack.filter((parcel) => parcel.phone === phone).map(({ number }) => number);
   }
 
   // What the team does with an order in the admin. One that was still open in the chat is placed with it (steps.ts).

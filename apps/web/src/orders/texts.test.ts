@@ -17,7 +17,7 @@ const CLOSED: ShopStatus = { open: false, nowLabel: "mon 23:00", hoursLabel: "11
 const ACCOUNTS = "Test Bank\nTitle: Made Up Shop\nAccount: 0000-TEST-0000";
 
 const order: SavedOrder = {
-  id: "o1", number: 1001, status: "draft", deliveryFeePkr: 250, fingerprint: null, cod: false, internalNote: null, updatedAt: "", placedAt: null, movedAt: null, tracking: null,
+  id: "o1", number: 1001, status: "draft", deliveryFeePkr: 250, fingerprint: null, cod: false, internalNote: null, createdAt: "", updatedAt: "", placedAt: null, movedAt: null, tracking: null,
   lines: [
     { productId: "h2", size: "M", variant: "ASKUS", quantity: 1, name: "Broolykn Hoodie", sku: "BROO01", pricePkr: 6_650, fits: "chest 38-40 in" },
     { productId: "j1", size: "32", variant: "32", quantity: 2, name: "Zara Jeans", sku: "ZAR01", pricePkr: 2_500 },

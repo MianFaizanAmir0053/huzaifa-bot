@@ -1,4 +1,4 @@
-import type { ShopSettings } from "../shop/settings";
+import { namesCash, offersCash, type ShopSettings } from "../shop/settings";
 
 // Questions about the shop itself: what the owner filled in may be said, and anything left empty is unknown. The bot
 // then promises that the team will confirm (and tells the team), never a guess like "yes, exchange is possible".
@@ -36,7 +36,7 @@ export function unknownShopInfo(shop: ShopSettings): string[] {
   return [
     ...(shop.address ? [] : ["the shop's address or city"]),
     ...(shop.delivery ? [] : ["where it delivers and how long that takes", ...(hasCharge(shop) ? [] : ["the delivery charge, and whether delivery is ever free"])]),
-    ...(shop.payment ? [] : ["ways to pay, cash on delivery included"]),
+    ...(shop.payment || offersCash(shop) ? [] : ["ways to pay, cash on delivery included"]),
     ...(shop.returns ? [] : ["whether things can be returned or exchanged"]),
   ];
 }
@@ -54,15 +54,16 @@ const ASKS_DAYS = /\b(?:kab|din|dino|days?|how\s+long|when)\b|کتنے\s*دن|ک
 const ASKS_CHARGE = /\b(?:charg\w*|chrg\w*|fees?|free|cost\w*|price|rates?|paise|paisay|rs|rupees|how\s+much)\b|\bkitn[aei]\s+(?:k[aei]|h|hai|he|hain|hy|lag\w*)\b|چارج|فری|مفت|پیسے/iu;
 
 // The rules' answer to those questions, in the owner's own words. `charge` is the delivery charge as the prompt words it,
-// and `text` what they wrote: the charge alone doesn't answer how many days it takes.
-export function answerShopTopics(topics: readonly ShopTopic[], shop: ShopSettings, charge: string, text = ""): ShopAnswer {
+// and `text` what they wrote: the charge alone doesn't answer how many days it takes. `cash`: the shop's terms for cash on
+// delivery, where the bot offers it.
+export function answerShopTopics(topics: readonly ShopTopic[], shop: ShopSettings, charge: string, text = "", cash = ""): ShopAnswer {
   const answer: ShopAnswer = { known: [], unknown: [] };
   for (const topic of topics) {
     if (topic === "delivery" && !shop.delivery && ASKS_DAYS.test(text)) {
       answer.unknown.push(topic);
       if (!ASKS_CHARGE.test(text)) continue;
     }
-    const said = topic === "delivery" ? [shop.delivery, charge && !namesCharge(shop.delivery, charge) && `Delivery charge: ${charge}.`].filter(Boolean).join("\n") : shop[topic];
+    const said = topic === "delivery" ? [shop.delivery, charge && !namesCharge(shop.delivery, charge) && `Delivery charge: ${charge}.`].filter(Boolean).join("\n") : topic === "payment" ? [shop.payment, !namesCash(shop.payment) && cash].filter(Boolean).join("\n") : shop[topic];
     if (said) answer.known.push(said);
     else if (!answer.unknown.includes(topic)) answer.unknown.push(topic);
   }

@@ -57,16 +57,21 @@ const checksColour = (colour: string, language: Language): string =>
 
 // The order as it was understood, and what is still needed to send it. `usesChatNumber`: the parcel gets the number they
 // write from, unless they give another. `chestToo`: their chest is wanted as well, but the order doesn't wait for it.
-// `colour`: one they asked for that isn't recorded. `cash`: they want to pay on delivery, which the team decides.
-type Opening = { usesChatNumber?: boolean; chestToo?: boolean; colour?: string; cash?: boolean };
-export function orderOpening(lines: readonly SavedLine[], missing: readonly Missing[], language: Language, { usesChatNumber = false, chestToo = false, colour, cash = false }: Opening = {}): string {
+// `colour`: one they asked for that isn't recorded. `cash`: they want to pay on delivery. `offered`: the shop lets them
+// (settings: cashOnDelivery); otherwise the team decides.
+type Opening = { usesChatNumber?: boolean; chestToo?: boolean; colour?: string; cash?: boolean; offered?: boolean };
+export function orderOpening(lines: readonly SavedLine[], missing: readonly Missing[], language: Language, { usesChatNumber = false, chestToo = false, colour, cash = false, offered = false }: Opening = {}): string {
   const pieces = lines.map((line, index) => `${lines.length > 1 ? `${index + 1}. ` : ""}*${line.name}* (${line.sku})${fitted(line, language)}${line.quantity > 1 ? ` × ${line.quantity}` : ""}: ${price(line)}`);
   return [
     { en: "Sure! Here's your order:", roman_ur: "Ji zaroor! Aap ka order:", ur: "جی ضرور! آپ کا آرڈر:" }[language],
     [...pieces, ...(colour ? [checksColour(colour, language)] : [])].join("\n"),
     `${{ en: "To send it, please write here:", roman_ur: "Order bhejne ke liye yahan likh dein:", ur: "آرڈر بھیجنے کے لیے یہاں لکھ دیں:" }[language]}\n${listed(missing, language, chestToo)}`,
-    cash
+    cash && offered
+      ? { en: "Then you'll get the total here, and you pay the courier when the parcel arrives.", roman_ur: "Phir total yahin mil jayega, aur paise parcel milne par courier ko dene honge.", ur: "پھر کل رقم یہیں مل جائے گی، اور پیسے پارسل ملنے پر کوریئر کو دینے ہوں گے۔" }[language]
+      : cash
       ? { en: "Then our team will tell you here whether cash on delivery works.", roman_ur: "Phir team yahin bata degi ke cash on delivery ho sakti hai ya nahi.", ur: "پھر کیش آن ڈیلیوری کے بارے میں ٹیم یہیں جواب دے گی۔" }[language]
+      : offered
+      ? { en: "Then you'll get the total here, and you can pay by bank transfer or cash on delivery.", roman_ur: "Phir total yahin mil jayega, aur payment bank transfer ya cash on delivery se ho sakti hai.", ur: "پھر کل رقم یہیں مل جائے گی، اور ادائیگی بینک ٹرانسفر یا کیش آن ڈیلیوری سے ہو سکتی ہے۔" }[language]
       : { en: "Then you'll get the total and our payment account here.", roman_ur: "Phir total aur payment ka account yahin mil jayega.", ur: "پھر کل رقم اور ادائیگی کا اکاؤنٹ یہیں مل جائے گا۔" }[language],
     ...(usesChatNumber
       ? [
@@ -174,8 +179,15 @@ function afterPayment(language: Language, status: ShopStatus): string {
   }[language];
 }
 
+// Below the accounts, where the shop offers it for this order (read.ts choosesCash knows the word).
+const OR_CASH: Lines = {
+  en: 'If you\'d rather pay cash on delivery, just write "COD" here.',
+  roman_ur: 'Cash on delivery chahiye ho to yahan "COD" likh dein.',
+  ur: 'کیش آن ڈیلیوری چاہیے ہو تو یہاں "COD" لکھ دیں۔',
+};
+
 // The owner's accounts exactly as they typed them, and what to do with them.
-export function whereToPay(order: SavedOrder, accounts: string, language: Language, status: ShopStatus): string {
+export function whereToPay(order: SavedOrder, accounts: string, language: Language, status: ShopStatus, orCash = false): string {
   const total = `*${formatPrice(orderTotal(order))}*`;
   const later = order.deliveryFeePkr === null;
   const pay: Lines = {
@@ -183,18 +195,18 @@ export function whereToPay(order: SavedOrder, accounts: string, language: Langua
     roman_ur: `${total} bhej kar payment ka screenshot isi chat mein bhej dein.${later ? " Delivery ka charge team bata degi." : ""}`,
     ur: `${total} بھیج کر ادائیگی کا اسکرین شاٹ اسی چیٹ میں بھیج دیں۔${later ? " ڈیلیوری کا چارج ٹیم لکھ دے گی۔" : ""}`,
   };
-  return [`${ACCOUNTS_HEADING[language]}\n${accounts.trim()}`, pay[language], afterPayment(language, status)].join("\n\n");
+  return [`${ACCOUNTS_HEADING[language]}\n${accounts.trim()}`, pay[language], afterPayment(language, status), ...(orCash ? [OR_CASH[language]] : [])].join("\n\n");
 }
 
 // The same once the team has found the size they want (settings: checkSizeFirst).
-export function sizeFound(order: SavedOrder, accounts: string, language: Language, status: ShopStatus): string {
+export function sizeFound(order: SavedOrder, accounts: string, language: Language, status: ShopStatus, orCash = false): string {
   const { number } = order;
   const found: Lines = {
     en: `We have your size for order #${number} ✅`,
     roman_ur: `Order #${number} ka size mil gaya hai ✅`,
     ur: `آرڈر #${number} کا سائز مل گیا ہے ✅`,
   };
-  return `${found[language]}\n\n${whereToPay(order, accounts, language, status)}`;
+  return `${found[language]}\n\n${whereToPay(order, accounts, language, status, orCash)}`;
 }
 
 // What showed the payment: a picture, a file such as a PDF, which only the team can open, or its details in words.
@@ -210,6 +222,31 @@ export function proofReceived(number: number, language: Language, status: ShopSt
   const withTeam: Lines = { en: `Order #${number} is with our team now.`, roman_ur: `Order #${number} ab team ke paas hai.`, ur: `آرڈر #${number} اب ٹیم کے پاس ہے۔` };
   return `${thanksForProof(language, kind)} ${withTeam[language]}\n\n${afterPayment(language, status)}`;
 }
+
+// There are no more of it than they ordered, and others may be buying it too: who shows the payment first gets it
+// (holds.ts), or who confirms an order with cash on delivery.
+export const lastOfIt = (line: SavedLine, language: Language, cash = false): string =>
+  ({
+    en: `This is the last of *${line.name}*${size(line, language)} we have: it goes to whoever ${cash ? "confirms" : "pays"} first.`,
+    roman_ur: `*${line.name}*${size(line, language)} bas itna hi bacha hai: ${cash ? "jo pehle confirm karega" : "jis ki payment pehle aayegi"}, usi ko milega.`,
+    ur: `*${line.name}*${size(line, language)} بس اتنا ہی بچا ہے: ${cash ? "جو پہلے کنفرم کرے گا" : "جس کی ادائیگی پہلے آئے گی"}، اسی کو ملے گا۔`,
+  })[language];
+
+// A part of the order has sold out since they got the accounts.
+export const newTotalFirst = (number: number, language: Language): string =>
+  ({
+    en: `Please don't pay the old total for order #${number}. Write "ok" here to get the new one.`,
+    roman_ur: `Order #${number} ka purana total ab na bhejein. Yahan "ok" likh dein, naya total isi chat mein aa jayega.`,
+    ur: `آرڈر #${number} کی پرانی رقم اب نہ بھیجیں۔ یہاں "ok" لکھ دیں، نئی رقم اسی چیٹ میں آ جائے گی۔`,
+  })[language];
+
+// The same for one with cash on delivery that they haven't confirmed yet.
+export const newTotalNow = (number: number, language: Language): string =>
+  ({
+    en: `The total of order #${number} has changed. Write "ok" here to get the new one.`,
+    roman_ur: `Order #${number} ka total badal gaya hai. Yahan "ok" likh dein, naya total isi chat mein aa jayega.`,
+    ur: `آرڈر #${number} کی کل رقم بدل گئی ہے۔ یہاں "ok" لکھ دیں، نئی رقم اسی چیٹ میں آ جائے گی۔`,
+  })[language];
 
 // For an order that was cancelled, or is an old one: what becomes of it only the team can say.
 export const proofForPast = (number: number, language: Language, kind: ProofKind = "screenshot"): string =>
@@ -389,6 +426,66 @@ function cashByTeam(number: number, language: Language, status: ShopStatus): str
     ur: `دکان ابھی بند ہے (اوقات ${status.hoursLabel})۔ کھلنے کے بعد ٹیم کیش آن ڈیلیوری کے لیے آپ کا آرڈر #${number} اسی چیٹ میں آپ سے کنفرم کر لے گی۔`,
   }[language];
 }
+
+// ---- Cash on delivery where the shop offers it (settings: cashOnDelivery). Nothing is paid before the parcel arrives,
+// so their word is asked for instead: until then no piece is kept for them.
+
+// All of it, at the door.
+function atTheDoor(order: SavedOrder, language: Language): string {
+  const total = `*${formatPrice(orderTotal(order))}*`;
+  const later = order.deliveryFeePkr === null;
+  return {
+    en: `You pay the courier ${total}${later ? " plus the delivery charge" : ""} when the parcel arrives, nothing before.`,
+    roman_ur: `Parcel milne par courier ko ${total}${later ? " aur delivery charge" : ""} dene honge, pehle kuch nahi dena.`,
+    ur: `پارسل ملنے پر کوریئر کو ${total}${later ? " اور ڈیلیوری چارج" : ""} دینے ہوں گے، پہلے کچھ نہیں دینا۔`,
+  }[language];
+}
+
+// "confirm" is the word that asksForYes knows, and read.ts agreement.
+export const confirmToSend = (number: number, language: Language): string =>
+  ({
+    en: `To confirm order #${number}, please write "confirm" here.`,
+    roman_ur: `Order #${number} pakka karne ke liye yahan "confirm" likh dein.`,
+    ur: `آرڈر #${number} پکا کرنے کے لیے یہاں "confirm" لکھ دیں۔`,
+  })[language];
+export const asksForYes = (text: string, number: number): boolean => text.includes(`#${number}`) && text.includes('"confirm"');
+
+export const confirmCash = (order: SavedOrder, language: Language): string =>
+  [`${{ en: "Cash on delivery:", roman_ur: "Cash on delivery:", ur: "کیش آن ڈیلیوری:" }[language]} ${atTheDoor(order, language)}`, confirmToSend(order.number, language), OR_TRANSFER[language]].join("\n\n");
+
+// They have confirmed it. The team still looks at it before it goes out, so nothing here says that it is confirmed.
+export function orderOnDelivery(order: SavedOrder, language: Language, status: ShopStatus): string {
+  const { number } = order;
+  const withTeam: Lines = { en: `Order #${number} is with our team ✅`, roman_ur: `Order #${number} team ke paas hai ✅`, ur: `آرڈر #${number} ٹیم کے پاس ہے ✅` };
+  const next: Lines = status.open
+    ? {
+        en: "They'll dispatch it and send you the tracking ID here in this chat.",
+        roman_ur: "Wo order dispatch karke tracking ID isi chat mein bhej degi.",
+        ur: "وہ آرڈر روانہ کر کے ٹریکنگ آئی ڈی اسی چیٹ میں بھیج دے گی۔",
+      }
+    : {
+        en: `We're closed right now (${status.hoursLabel}). In our next working hours (${status.nextOpenLabel}) they'll dispatch it and send you the tracking ID here.`,
+        roman_ur: `Shop abhi band hai (timing ${status.hoursLabel}). Agle working hours mein (${romanNextOpen(status)} ke baad) wo order dispatch karke tracking ID isi chat mein bhej degi.`,
+        ur: `دکان ابھی بند ہے (اوقات ${status.hoursLabel})۔ کھلنے کے بعد وہ آرڈر روانہ کر کے ٹریکنگ آئی ڈی اسی چیٹ میں بھیج دے گی۔`,
+      };
+  return [`${withTeam[language]} ${next[language]}`, atTheDoor(order, language)].join("\n\n");
+}
+
+// The order costs more than the owner lets a courier collect.
+export const cashOnlyUpTo = (limitPkr: number, language: Language): string =>
+  ({
+    en: `Cash on delivery is for orders up to ${formatPrice(limitPkr)}. This one costs more, so please pay it by bank transfer.`,
+    roman_ur: `Cash on delivery ${formatPrice(limitPkr)} tak ke order par hoti hai. Ye order is se zyada ka hai, is liye payment bank transfer se karni hogi.`,
+    ur: `کیش آن ڈیلیوری ${formatPrice(limitPkr)} تک کے آرڈر پر ہوتی ہے۔ یہ آرڈر اس سے زیادہ کا ہے، اس لیے ادائیگی بینک ٹرانسفر سے کرنی ہوگی۔`,
+  })[language];
+
+// "COD hai?", without the AI.
+export const cashTerms = (limitPkr: number | null, language: Language): string =>
+  ({
+    en: `Yes, cash on delivery is available${limitPkr === null ? "" : ` for orders up to ${formatPrice(limitPkr)}`}: you pay the courier the full amount when the parcel arrives.`,
+    roman_ur: `Ji, cash on delivery ho sakti hai${limitPkr === null ? "" : `, ${formatPrice(limitPkr)} tak ke order par`}: poori raqam parcel milne par courier ko deni hogi.`,
+    ur: `جی، کیش آن ڈیلیوری ہو سکتی ہے${limitPkr === null ? "" : `، ${formatPrice(limitPkr)} تک کے آرڈر پر`}: پوری رقم پارسل ملنے پر کوریئر کو دینی ہوگی۔`,
+  })[language];
 
 // The owner wants the size looked for before anyone pays (settings: checkSizeFirst).
 export function sizeCheckFirst(language: Language, status: ShopStatus): string {

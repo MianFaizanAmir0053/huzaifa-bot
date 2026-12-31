@@ -59,7 +59,7 @@ const REFERENCE = words(
   String.raw`(?:t\s?\.?\s?id|trx|trxn|txn|trans(?:action)?|ref(?:erence)?|rrn|stan|utr)(?:\s*\.?\s*(?:id|no|num(?:ber)?|code))?[\s:.#=-]*(?:(?:hai|is|ye|yeh)[\s:.#=-]+)*([a-z0-9-]*\d[a-z0-9-]*)`,
   "giu",
 );
-const hasReference = (text: string): boolean => [...text.matchAll(REFERENCE)].some(([, id]) => id!.replace(/\D/g, "").length >= 6);
+export const referenceIn = (text: string): string | null => [...asciiDigits(text).matchAll(REFERENCE)].map(([, id]) => id!).find((id) => id.replace(/\D/g, "").length >= 6) ?? null;
 // What a bank or a wallet writes about it: "You have sent Rs 2,750 to … via Easypaisa."
 const AMOUNT = /(?<![\p{L}\p{N}])(?:rs|pkr)\.?\s*\d[\d,]*(?:\.\d+)?|(?<![\p{L}\p{N}])\d[\d,]*(?:\.\d+)?\s*(?:rs|pkr|rupees)(?![\p{L}\p{N}])/iu;
 const MOVED = words("sent|transferred|debited|deducted|paid|transfer|transaction|successful(?:ly)?");
@@ -72,7 +72,7 @@ export function isBankMessage(text: string): boolean {
 // As good as a screenshot.
 export function showsPayment(text: string): boolean {
   const plain = asciiDigits(text);
-  return hasReference(plain) || isBankMessage(plain);
+  return referenceIn(plain) !== null || isBankMessage(plain);
 }
 
 const SHOT = String.raw`(?:screen\s*shots?|s\.?s|receipts?|slips?|proof|snap|اسکرین\s*شاٹ|رسید)`;

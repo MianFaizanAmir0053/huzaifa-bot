@@ -3,18 +3,18 @@ import { listed } from "../lib/listed";
 import { moment } from "../lib/time-ago";
 import { collectedOf, totalOf, type AdminOrder } from "./admin-order";
 import type { Money } from "./money";
-import { claimedPaid, hasProof, newAmounts, paidSoFar, paysAfterAll, proofAmounts, receivedPkr, theirWish, unchecked } from "./notes";
-import { isHeld, missingDetails, orderTotal, wasBilled } from "./order";
+import { cameBackLine, claimedPaid, courierOwes, doubtsIn, hasProof, newAmounts, paidSoFar, paysAfterAll, proofAmounts, receivedPkr, saidYes, theirWish, unchecked } from "./notes";
+import { awaitsYes, isHeld, missingDetails, orderTotal, wasBilled } from "./order";
 import { nextComesTheParcel, updateFor, type Update } from "./updates";
 
 // What the team does with an order next, for the top of its page.
 
-export const STEPS = ["bill", "accept", "dispatch", "tracking", "deliver", "cancel", "reopen"] as const;
+export const STEPS = ["bill", "accept", "dispatch", "tracking", "deliver", "collect", "cancel", "reopen"] as const;
 export type Step = (typeof STEPS)[number];
 export type Next = {
   title: string;
   about: string[];
-  // Where their screenshots don't say what the order costs.
+  // Where their screenshots don't say what the order costs, or something else speaks against them.
   warning: string | null;
   step: Exclude<Step, "tracking" | "cancel"> | null;
   // Empty for "accept": there it goes by what has arrived (money.ts).
@@ -94,6 +94,7 @@ function draft(order: AdminOrder): Plain {
   }
   if (claimedPaid(order)) return { ...toCheck(order), step };
   if (missing.length) return { title: "They are still ordering", about: [`The bot is asking for ${needed}.`], step, button };
+  if (awaitsYes(order)) return { title: "Waiting for them to confirm it", about: [`They want cash on delivery, and have the total: ${totalOf(order)}. The bot asked them to write "confirm". Until then no piece is kept for them.`], step, button };
   return { title: "Waiting for their payment", about: [wasBilled(order) ? `They have your account numbers and the total: ${totalOf(order)}.` : "They haven't got the total yet.", ...paidSoFar(order)], step, button };
 }
 
@@ -114,10 +115,15 @@ function plainly(order: AdminOrder): Plain {
     const news = paysAfterAll(order) ? [...paidSoFar(unchecked(order)), "If it has arrived, write it down below and tell the courier: they must not collect it again."] : [];
     return { title: "On the way", about: [...(order.shippedAt ? [`Dispatched on ${moment(order.shippedAt)}.`] : []), ...(cod ? atTheDoor(order) : []), ...news], step: "deliver", button: "Delivered" };
   }
-  if (status === "delivered") return { title: order.deliveredAt ? `Delivered on ${moment(order.deliveredAt)}` : "Delivered", about: tracking ? [`Sent with ${tracking}.`] : [], step: null, button: "" };
+  if (status === "delivered") {
+    const title = order.deliveredAt ? `Delivered on ${moment(order.deliveredAt)}` : "Delivered";
+    const sent = tracking ? [`Sent with ${tracking}.`] : [];
+    if (courierOwes(order)) return { title, about: [...sent, `The courier collected ${collectedOf(order)}. Press the button once you have that money from them.`], step: "collect", button: "I have the cash" };
+    return { title, about: sent, step: null, button: "" };
+  }
   if (status === "cancelled") {
     return {
-      title: order.cancelledAt ? `Cancelled on ${moment(order.cancelledAt)}` : "Cancelled",
+      title: `${order.shippedAt ? "The parcel came back" : "Cancelled"}${order.cancelledAt ? `${order.shippedAt ? "," : " on"} ${moment(order.cancelledAt)}` : ""}`,
       about: [...(order.cancelReason ? [order.cancelReason] : []), ...(claimedPaid(order) ? paidSoFar(order) : []), ...arrivedBefore(order)],
       step: "reopen",
       button: "Take it up again",
@@ -126,20 +132,22 @@ function plainly(order: AdminOrder): Plain {
   if (status === "draft") return draft(order);
   if (paysAfterAll(order)) return toCheck(order);
   if (status !== "placed") return { title: "Pack it and give it to the courier", about: atTheDoor(order), step: "dispatch", button: "Dispatched" };
-  return cod ? { title: `They want to pay the courier ${collectedOf(order)}`, about: [...arrivedBefore(order), "Confirm it if that is fine with you."], step: "accept", button: "" } : toCheck(order);
+  return cod ? { title: `They want to pay the courier ${collectedOf(order)}`, about: [...arrivedBefore(order), ...(saidYes(order) ? ["They have confirmed the order in the chat."] : []), "Confirm it if that is fine with you."], step: "accept", button: "" } : toCheck(order);
 }
 
-export function nextFor(order: AdminOrder): Next {
+// `cameBack`: their orders with cash on delivery whose parcels came back.
+export function nextFor(order: AdminOrder, cameBack: readonly number[] = []): Next {
   const wish = theirWish(order);
+  const amounts = ["draft", "placed", "cancelled"].includes(order.status) ? notTheTotal(order) : null;
   const here = !["shipped", "delivered", "cancelled"].includes(order.status);
   return {
     ...plainly(order),
-    warning: ["draft", "placed", "cancelled"].includes(order.status) ? notTheTotal(order) : null,
+    warning: [...(amounts ? [amounts] : []), ...doubtsIn(order), ...(here && order.cod && cameBack.length ? [`${cameBackLine(cameBack)} Better call them before you send this one.`] : [])].join(" ") || null,
     wish: here && wish && wish.kind !== "keep" ? { ...WISHES[wish.kind], words: wish.words } : null,
   };
 }
 
-export const UPDATES: Record<Exclude<Step, "bill" | "reopen">, Update> = { accept: "confirmed", dispatch: "shipped", tracking: "shipped", deliver: "delivered", cancel: "cancelled" };
+export const UPDATES: Record<Exclude<Step, "bill" | "collect" | "reopen">, Update> = { accept: "confirmed", dispatch: "shipped", tracking: "shipped", deliver: "delivered", cancel: "cancelled" };
 
 // Stands in a preview where the team's own words go: the tracking ID, the reason, or what has arrived and what is left.
 export const TYPED = "…";

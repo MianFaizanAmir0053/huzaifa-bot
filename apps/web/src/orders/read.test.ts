@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { NO_DETAILS, type SavedLine } from "./order";
 import { wantsSomething } from "./details";
-import { asksIfDone, choosesCash, choosesTransfer, dropsPieces, isElsewhere, namesOneThing, onlyChange, readByRules, readWithAi, repeatsBesides, repeatsOrder, swapsSize, wantsMoneyBack, wantsNewAddress, wantsOtherSize, wishAfterwards, wondersIfCancelled } from "./read";
+import { agreement, asksIfDone, choosesCash, choosesTransfer, dropsPieces, isElsewhere, namesOneThing, onlyChange, readByRules, readWithAi, repeatsBesides, repeatsOrder, swapsSize, wantsMoneyBack, wantsNewAddress, wantsOtherSize, wishAfterwards, wondersIfCancelled } from "./read";
 import { asksForAccounts } from "./words";
 
 const line: SavedLine = { productId: "h1", size: "M", variant: "M", quantity: 1, name: "BDG Hoodie", sku: "BDG01", pricePkr: 2_500 };
@@ -16,6 +16,24 @@ const answering = (json: object) => {
   return { requests, model: { apiKey: "k".repeat(30), models: ["reader"], fetchImpl } };
 };
 const read = (text: string, json: object) => readWithAi({ text, lines: [line], missing: ["name", "address", "city"], model: answering(json).model });
+
+describe("agreement", () => {
+  it("knows a plain yes, and how sure it is", () => {
+    for (const text of ["confirm", "Confirm.", "ji confirm kar dein", "order confirm hai bhai", "yes please confirm my order", "conform", "final karo", "pakka", "کنفرم", "ok confirm 👍", "confirmed"]) expect(agreement(text), text).toEqual({ how: "confirm", rest: "" });
+    for (const text of ["ok", "ji", "haan bhej dein", "theek hai", "yes", "👍", "ok cod", "ٹھیک ہے"]) expect(agreement(text), text).toEqual({ how: "yes", rest: "" });
+  });
+
+  it("leaves anything else to be read", () => {
+    for (const text of ["nahi", "confirm nahi karna", "abhi confirm mat karna", "ok kal bataunga", "confirm kal karunga", "confirm?", "confirm hai?", "ok size L kar dein", "confirm, 2 piece", "confirm, address House 9 hai", "cancel", "cod", "send", "hoodie", "😂", ""]) expect(agreement(text), text).toBeNull();
+  });
+
+  it("keeps the question beside it", () => {
+    expect(agreement("Confirm. Kab tak aayega?")).toEqual({ how: "confirm", rest: "Kab tak aayega?" });
+    expect(agreement("salam, confirm")).toEqual({ how: "confirm", rest: "" });
+    // "Ok" with a question says nothing for sure.
+    expect(agreement("ok. kab tak aayega?")).toBeNull();
+  });
+});
 
 describe("readByRules", () => {
   const wants = (text: string) => {
@@ -40,7 +58,9 @@ describe("readByRules", () => {
   it("knows what is said about paying, when nobody else can read it", () => {
     for (const text of ["payment kar di hai", "paise bhej diye", "I have sent the payment", "paid", "transfer kar diya hai"]) expect(`${text}: ${wants(text)}`).toBe(`${text}: paid`);
     for (const text of ["account number dobara bhej dein", "kahan bhejun?", "how do I pay?", "easypaisa number kya hai"]) expect(`${text}: ${wants(text)}`).toBe(`${text}: accounts_again`);
-    for (const text of ["cod nahi ho sakta?", "cash on delivery chahiye", "parcel milne par paise dunga"]) expect(`${text}: ${wants(text)}`).toBe(`${text}: cash_on_delivery`);
+    for (const text of ["cod nahi ho sakta?", "parcel milne par paise dunga"]) expect(`${text}: ${wants(text)}`).toBe(`${text}: cash_on_delivery`);
+    // Plain enough without the AI.
+    for (const text of ["COD", "cash on delivery chahiye", "ok cod kar dein"]) expect(`${text}: ${wants(text)}`).toBe(`${text}: cash_on_delivery!`);
   });
 
   it("keeps an order that isn't to be cancelled, or that they fear was", () => {

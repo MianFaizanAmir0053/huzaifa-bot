@@ -28,13 +28,13 @@ import { isBankMessage, saysDone, saysPaid, seesPayment, showsPayment } from "..
 import { asksIfDone, choosesCash } from "../orders/read";
 import { isDeskReason } from "../orders/reasons";
 import type { OrderStore } from "../orders/store";
-import { asksDetails, detailsKept, withoutOpener } from "../orders/texts";
+import { asksDetails, cashTerms, detailsKept, withoutOpener } from "../orders/texts";
 import { countsBySize, isSizeOf, quantityOf, sizesSaid, wantedIn, wroteSize, type Wanted } from "../orders/wanted";
 import { holdsDetails } from "../orders/details";
 import { asksBesides, complains, decidesToOrder, looseNumbersIn, plainlyOrders, quantityIn, wantsNewOrder, wantsOnTop, withoutCount } from "../orders/words";
 import { readOrders, withoutAskedItem, withoutPageText } from "../storefront/chat";
 import { ageSize, chartOf, choiceFor, fitsAge, sizePicker, type SizeChoice } from "../storefront/sizes";
-import { DEFAULT_SHOP_SETTINGS, shopStatus, type ShopSettings } from "../shop/settings";
+import { DEFAULT_SHOP_SETTINGS, offersCash, shopStatus, type ShopSettings } from "../shop/settings";
 import { AgentRejectedError, policyAmountsOf, runAgent, shopLinks, type AgentResult, type InboundImage } from "./agent";
 import { asksAgain, asksForSomethingElse, asksToSeeAgain, composeReply, createProductRefs, formatPrice, orderLine, refFor, type ComposeResult, type DraftReply, type ProductRefs } from "./compose";
 import { asksHowToOrder, clearLanguage, detectLanguage, disclosure, fallbackDraft, lateApology, mixesLanguages, openYours, pictureTooLine, PLACED_ALREADY, teamTopicLine, type SizeAskedBy } from "./fallback";
@@ -1678,7 +1678,7 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   // "Payment mil gayi?" isn't about ways to pay, nor "kab tak ayega?" of an order the team has about the charge. To "order
   // kar dein, cash on delivery" the order itself is the answer.
   const aboutTheShop = (topic: string) => (topic === "payment" ? !waitsFor && !(took && choosesCash(words)) : !waitsFor || topic !== "delivery" || Boolean(desk?.open || shop.delivery));
-  const shopAnswer = answerShopTopics(asksShop ? shopTopicsIn(words).filter(aboutTheShop) : [], shop, deliveryCharge(shop), words);
+  const shopAnswer = answerShopTopics(asksShop ? shopTopicsIn(words).filter(aboutTheShop) : [], shop, deliveryCharge(shop), words, offersCash(shop) ? cashTerms(shop.codUpToPkr, detectedLanguage) : "");
   const shopUnknown = shopAnswer.unknown.length > 0;
   const asksPiece = !agentResult && !order && !hasPhoto && !unknownPicks.length && !onlyUnopened && !asksStatus && !buying && !asksSizeFirst && !shopUnknown && forTeamOnly.length > 0;
   // Nobody can look at their picture without the AI, unless a shop photo is all but the same.

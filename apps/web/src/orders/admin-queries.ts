@@ -7,10 +7,11 @@ import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { loadShopSettings } from "@/shop/settings-store";
 import { ADMIN_ORDER_COLUMNS, adminOrderFrom, otherSizes, pieceHint, type AdminOrder, type AdminOrderRow, type OtherSize } from "./admin-order";
 import type { OrderEvent } from "./events";
-import { holdsPieces, loadHolds, withoutHeld } from "./holds";
+import { isWithTheTeam, loadHolds, withoutHeld } from "./holds";
 import type { OrderTab } from "./labels";
 import { PROOF_FILTER, proofTimes } from "./notes";
 import { HELD } from "./order";
+import { parcelsBack } from "./store";
 import { nameFilter, searchFilter } from "./search";
 
 // Orders for the admin, read as the signed-in owner.
@@ -121,6 +122,18 @@ export async function getOrder(orderId: string): Promise<AdminOrder | null> {
   return data && adminOrderFrom(data);
 }
 
+// Their orders with cash on delivery whose parcels came back, while this one can still be stopped. Empty when nobody can
+// tell: the order is shown all the same.
+export async function returnsBefore(order: AdminOrder): Promise<number[]> {
+  if (!order.cod || !(order.status === "draft" || isWithTheTeam(order))) return [];
+  try {
+    return await parcelsBack(await createSupabaseServerClient(), order.details.phone, order.conversationId, order.id);
+  } catch (error) {
+    console.error("Parcels that came back couldn't be read", { orderId: order.id, error });
+    return [];
+  }
+}
+
 // The orders of one chat, the newest first.
 export async function listConversationOrders(conversationId: string): Promise<AdminOrder[]> {
   const supabase = await createSupabaseServerClient();
@@ -160,7 +173,7 @@ export type Piece = { hint: string | null; sizes: OtherSize[] };
 export async function loadPieces(order: AdminOrder, now = new Date()): Promise<Piece[]> {
   const nothing = order.lines.map((): Piece => ({ hint: null, sizes: [] }));
   const ids = [...new Set(order.lines.map((line) => line.productId).filter(Boolean))];
-  if (!(order.status === "draft" || holdsPieces(order)) || !ids.length) return nothing;
+  if (!(order.status === "draft" || isWithTheTeam(order)) || !ids.length) return nothing;
   const supabase = await createSupabaseServerClient();
   const [{ data, error }, holds, guide] = await Promise.all([
     supabase
