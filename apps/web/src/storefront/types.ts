@@ -35,6 +35,9 @@ export function productHref(sku: string): string {
   return `/product/${encodeURIComponent(sku.toLowerCase())}`;
 }
 
+// Every product, unfiltered. The plain front page is the home page (home.ts).
+export const EVERYTHING = "/?view=all";
+
 // The catalog showing one category, written exactly like the catalog's own filter links and canonical address
 // (/?category=lawn+suit), so each category page has one address.
 export function shopCategoryHref(category: string): string {
@@ -49,8 +52,12 @@ export function titleCase(value: string): string {
   return value.replace(/(^|[\s-])(\p{L})/gu, (_, gap: string, letter: string) => gap + letter.toUpperCase());
 }
 
-export function discountPercent(product: Pick<StoreProduct, "pricePkr" | "wasPkr">): number {
-  return product.wasPkr ? Math.round((1 - product.pricePkr / product.wasPkr) * 100) : 0;
+// Kinds of clothing as a heading names them: "hoodie" is Hoodies, "polo shirt" Polo shirts. Other words stay as the shop
+// writes them ("Kameez").
+const COUNTED = /(?:shirt|hoodie|jacket|coat|blazer|trouser|tracksuit|suit|jogger|short|pant|zipper|sweater|cardigan|boxer|belt|cap|sock|chino|tee|polo|set)$/;
+export function categoryName(category: string): string {
+  const name = category.trim().toLowerCase();
+  return name.charAt(0).toUpperCase() + name.slice(1) + (COUNTED.test(name) ? "s" : "");
 }
 
 // What /api/search answers the search box with while someone types.

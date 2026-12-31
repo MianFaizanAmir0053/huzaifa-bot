@@ -37,7 +37,8 @@ function noteFor(choice: SizeChoice): string {
 // How to read the sizes.
 function howToRead({ measure, columns }: SizePicker): string | null {
   if (!measure) return null;
-  return columns.length ? `Find your ${measure} in inches, then tap that row.` : "The number is the waist in inches.";
+  if (columns.length > 1) return `Find your ${measure} in inches, then tap that row.`;
+  return columns.length ? `The small numbers are your ${measure} in inches.` : "The number is the waist in inches.";
 }
 
 // Pick a size, then one tap opens WhatsApp with the order written out (storefront/chat.ts). The bot reads it there.
@@ -48,7 +49,9 @@ export function OrderBox({ whatsappNumber, origin, product, inStock, picker, che
 
   const choice = picker?.choices.find((entry) => entry.value === picked);
   const ready = !picker || picked === UNSURE || (choice !== undefined && choice.state !== "gone");
-  const chart = picker?.columns.length ? picker.columns : null;
+  // One measurement stands under its size; more of them need a table.
+  const chart = picker && picker.columns.length > 1 ? picker.columns : null;
+  const under = picker?.columns.length === 1 ? picker.columns[0]! : null;
   const reading = picker && howToRead(picker);
   const size: OrderSize = picked === UNSURE ? "unsure" : choice ? { ...choice, fits: fitsText(choice.measures) } : null;
   const asksChest = inStock && chests.length > 0;
@@ -88,7 +91,7 @@ export function OrderBox({ whatsappNumber, origin, product, inStock, picker, che
         <div ref={sizes} id="sizes" className="size-picker" role="radiogroup" aria-labelledby="size-title" aria-describedby="size-note">
           <div className="size-head">
             <h2 id="size-title">{inStock ? TITLES[picker.kind] : "Sizes"}</h2>
-            {hasGuide ? <a href="#size-guide" className="size-guide-link" onClick={openGuide}>Size guide</a> : null}
+            {hasGuide ? <a href="#size-guide" className="size-guide-link" onClick={openGuide}>Size chart</a> : null}
           </div>
           {reading ? <p className="size-measure">{reading}</p> : null}
           <div className={chart ? "size-chart" : "size-tiles"} data-count={picker.choices.length} style={chart ? ({ "--columns": chart.length } as CSSProperties) : undefined}>
@@ -98,6 +101,7 @@ export function OrderBox({ whatsappNumber, origin, product, inStock, picker, che
             ) : null}
             {picker.choices.map((entry) => {
               const age = entry.label.match(AGE);
+              const inches = under && entry.state !== "gone" ? entry.measures.find(({ name }) => name === under)?.inches : undefined;
               return (
                 <label key={entry.value} className={`${chart ? "size-row" : "size-tile"}${entry.state === "gone" ? " gone" : ""}`}>
                   {radio(entry)}
@@ -107,6 +111,7 @@ export function OrderBox({ whatsappNumber, origin, product, inStock, picker, che
                         const inches = entry.measures.find(({ name }) => name === column)?.inches;
                         return <span key={column}>{inches ? <><span className="sr-only">{column} </span>{inches}<span className="sr-only"> inches</span></> : <span aria-hidden="true">–</span>}</span>;
                       })
+                    : inches ? <span className="size-under"><span className="sr-only">{under} </span>{inches}<span className="sr-only"> inches</span></span>
                     : age ? <span className="size-under">{age[2]}</span> : null}
                   {entry.state === "gone" ? <span className={chart ? "size-sold-out" : "sr-only"}>{chart ? "Sold out" : "sold out"}</span> : entry.state === "low" ? <span className="sr-only">only a few left</span> : null}
                 </label>
@@ -140,9 +145,10 @@ export function OrderBox({ whatsappNumber, origin, product, inStock, picker, che
           )}
         </div>
         {inStock ? (
-          <p className="chat-note">
-            WhatsApp opens with your order already written. Just press send and we confirm it there. <a href={askHref} target="_blank" rel="noreferrer">Ask a question first</a>
-          </p>
+          <>
+            <a className="button quiet wide" href={askHref} target="_blank" rel="noreferrer">Ask a question first</a>
+            <p className="chat-note">WhatsApp opens with your order already written. Just press send and we confirm it there.</p>
+          </>
         ) : (
           <p className="chat-note">Sold out for now.</p>
         )}

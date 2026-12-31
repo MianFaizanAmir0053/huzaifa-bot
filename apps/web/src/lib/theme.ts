@@ -20,7 +20,8 @@ export function applyTheme(picked?: Theme | null) {
     bar.name = "theme-color";
     document.head.append(bar);
   }
-  bar.content = dark ? "#000000" : "#dbdbdb";
+  // The shop's website is on white, everything behind the login and the workers' photo page on grey.
+  bar.content = dark ? "#000000" : /^\/(?:admin|login|photos)/.test(location.pathname) ? "#dbdbdb" : "#ffffff";
 }
 
 // Runs in <head> (app/layout.tsx), before the first paint, so no page flashes up in the other one first.

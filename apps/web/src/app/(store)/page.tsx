@@ -7,29 +7,31 @@ import { colorwaysOf, getShop, loadStoreItems, toStoreProduct } from "@/storefro
 import { searchChatHref } from "@/storefront/chat";
 import { AGES, SEASONS, type Age, type Season } from "@/catalog/traits";
 import { swatch } from "@/storefront/colors";
-import { DEFAULT_SORT, SORTS, applyShopQuery, categoryTiles, hasFilters, parseShopQuery, shopHref, sortsFor, type Facet, type ShopQuery, type ShopResult } from "@/storefront/filter";
+import { DEFAULT_SORT, SORTS, applyShopQuery, categoryTiles, parseShopQuery, shopHref, sortsFor, type Facet, type ShopQuery, type ShopResult, type SizeGroup } from "@/storefront/filter";
 import { sizeName, sizeToOpen } from "@/storefront/sizes";
-import { formatRs, titleCase } from "@/storefront/types";
+import { categoryName, EVERYTHING, formatRs, titleCase } from "@/storefront/types";
+import { Home } from "./_components/home";
 import { ProductCard } from "./_components/product-card";
 import { WhatsAppIcon } from "./_components/whatsapp-icon";
 import { SearchBox } from "./_components/search-box";
 import { FilterSheet, SlidingRow, SortSelect } from "./_components/shop-controls";
 import { FormBusy, StoreLink } from "./_components/store-link";
 
-// The whole site in one page: every product, by category, with filters. A size on a card opens that piece's page, where
-// one button sends the order to the bot on WhatsApp.
+// The front page (home.tsx) and, with anything in the address, the catalog: every product, by category, with filters. A
+// size on a card opens that piece's page, where one button sends the order to the bot on WhatsApp.
 
-type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
+type Params = Record<string, string | string[] | undefined>;
+type Props = { searchParams: Promise<Params> };
 
 const EMPTY: ShopQuery = parseShopQuery({});
 
-// The plain front page: no search, filter, other sort or later page.
-const isFront = (query: ShopQuery) => !query.q && !hasFilters(query) && query.sort === EMPTY.sort && query.page === 1;
+// No search, filter, other sort or later page, and not asked for everything.
+const isFront = (query: ShopQuery, params: Params) => shopHref(query, { page: query.page }) === EVERYTHING && params.view === undefined;
 
 function heading(query: ShopQuery): string {
   if (query.q) return `“${query.q}”`;
   const kids = query.age === "kids";
-  if (query.category) return `${kids ? "Kids " : ""}${titleCase(query.category)}`;
+  if (query.category) return `${kids ? "Kids " : ""}${categoryName(query.category)}`;
   if (kids) return AGES.kids;
   if (query.sale) return "Sale";
   return query.sort === "newest" ? "New in" : "Everything";
@@ -41,14 +43,24 @@ export async function generateMetadata({ searchParams }: Props): Promise<Metadat
   // The layout's title template doesn't reach a page in its own folder.
   const name = shop.shopName || "Shop";
   // Only plain category pages are worth a place in search results; filtered and searched ones point back to them.
-  const canonical = query.category ? shopHref({ ...EMPTY, category: query.category }) : "/";
-  return { title: isFront(query) ? name : `${query.q ? `Search: ${query.q}` : heading(query)} · ${name}`, alternates: { canonical }, robots: query.q ? { index: false } : undefined };
+  const front = isFront(query, params);
+  const canonical = front ? "/" : shopHref({ ...EMPTY, category: query.category });
+  return { title: front ? name : `${query.q ? `Search: ${query.q}` : heading(query)} · ${name}`, alternates: { canonical }, robots: query.q ? { index: false } : undefined };
 }
 
 // While nothing is searched or filtered, kinds with fewer pieces than this are only in the menu.
 const ROW_MIN = 3;
 
 const SIZES = { letter: "Size", waist: "Waist in inches", age: "Child’s age in years" } as const;
+// In front of a line of bare numbers.
+const SCALES = { letter: null, waist: "Waist", age: "Age" } as const;
+
+// The scale of the sizes above the list: ages for children, the one they picked from, else the one most pieces come in.
+function mainSizes(groups: SizeGroup[], kids: boolean): SizeGroup | undefined {
+  const pieces = ({ sizes }: SizeGroup) => sizes.reduce((sum, { count }) => sum + count, 0);
+  const group = groups.find(({ kind, sizes }) => (kids ? kind === "age" : sizes.some((size) => size.selected))) ?? [...groups].sort((a, b) => pieces(b) - pieces(a))[0];
+  return group && (group.sizes.length > 1 || group.sizes[0]?.selected) ? group : undefined;
+}
 
 const itemCount = (count: number) => (count === 1 ? "1 item" : `${count.toLocaleString("en")} items`);
 
@@ -83,14 +95,14 @@ function SizeNotice({ total, sizesToCheck }: Pick<ShopResult, "total" | "sizesTo
 }
 
 export default async function CatalogPage({ searchParams }: Props) {
-  const query = parseShopQuery(await searchParams);
+  const params = await searchParams;
+  const query = parseShopQuery(params);
   const [shop, items, origin] = await Promise.all([getShop(), loadStoreItems(), siteOrigin()]);
+  if (items.length && isFront(query, params)) return <Home items={items} shop={shop} origin={origin} />;
+
   const result = applyShopQuery(items, query);
   const { facets } = result;
   const { whatsappNumber } = shop.storefront;
-  const front = isFront(query);
-  const name = shop.shopName || "Our shop";
-  const intro = shop.storefront.heroText || shop.about;
   const askSearch = searchChatHref(whatsappNumber, query.q);
 
   // A filter that would change nothing isn't offered.
@@ -99,21 +111,25 @@ export default async function CatalogPage({ searchParams }: Props) {
   const prices = facets.prices.map((facet) => ({ ...facet, href: shopHref(query, { min: null, max: facet.selected ? null : Number(facet.value) }) }));
   const others = [
     facets.soldOut || query.inStock ? { label: "Only what’s in stock", selected: query.inStock, href: shopHref(query, { inStock: !query.inStock }) } : null,
-    facets.onSale || query.sale ? { label: "Only sale items", selected: query.sale, href: shopHref(query, { sale: !query.sale }) } : null,
+    // Nobody sees a price before the reduction, so this is only here to be switched off.
+    query.sale ? { label: "Only sale items", selected: query.sale, href: shopHref(query, { sale: !query.sale }) } : null,
   ].filter((other) => other !== null);
   // Ages once they look for a child; the other sizes are no help then, and their pieces are gone from the list.
   const sizes = facets.sizes.filter((group) => group.kind !== "age" || query.age === "kids" || group.sizes.some((size) => size.selected));
 
-  // What's picked, each with the address without it. The category has its own row.
+  const tiles = mainSizes(sizes, query.age === "kids");
+
+  // What's picked, each with the address without it. The category and the sizes above the list have their own places.
   const picked = [
     query.age ? { label: AGES[query.age], href: shopHref(query, { age: "" }) } : null,
-    ...query.sizes.map((size) => ({ label: sizeName(size), href: shopHref(query, { sizes: toggled(query.sizes, size) }) })),
+    ...query.sizes.filter((size) => !tiles?.sizes.some(({ value }) => value === size)).map((size) => ({ label: sizeName(size), href: shopHref(query, { sizes: toggled(query.sizes, size) }) })),
     ...query.seasons.map((season) => ({ label: SEASONS[season], href: shopHref(query, { seasons: toggled(query.seasons, season) }) })),
     ...query.colors.map((color) => ({ label: titleCase(color), href: shopHref(query, { colors: toggled(query.colors, color) }) })),
     query.min !== null || query.max !== null ? { label: priceName(query), href: shopHref(query, { min: null, max: null }) } : null,
     query.sale ? { label: "On sale", href: shopHref(query, { sale: false }) } : null,
     query.inStock ? { label: "In stock", href: shopHref(query, { inStock: false }) } : null,
   ].filter((filter) => filter !== null);
+  const filtersOn = picked.length + (tiles?.sizes.filter((size) => size.selected).length ?? 0);
   const clearHref = shopHref({ ...EMPTY, q: query.q, category: query.category, sort: query.sort });
   // The filters people reach for first, one tap away.
   const quick = [...ages, ...seasons].filter((facet) => !facet.selected);
@@ -122,7 +138,7 @@ export default async function CatalogPage({ searchParams }: Props) {
   const counts = new Map(facets.categories.map((facet) => [facet.value, facet.count]));
   const categories = categoryTiles(items)
     .map(({ value }) => ({ value, count: counts.get(value) ?? 0 }))
-    .filter(({ value, count }) => value === query.category || count >= (query.q || picked.length ? 1 : ROW_MIN));
+    .filter(({ value, count }) => value === query.category || count >= (query.q || filtersOn ? 1 : ROW_MIN));
 
   const filters = (
     <div className="filters">
@@ -185,10 +201,8 @@ export default async function CatalogPage({ searchParams }: Props) {
   return (
     <main className="shop">
       <div className="shop-head wrap">
-        <h1 className={query.q ? "searched" : undefined}>{front ? shop.storefront.heroTitle || (whatsappNumber ? "Pick your size, order on WhatsApp" : name) : heading(query)}</h1>
-        {front && intro ? <p className="shop-intro">{intro}</p> : null}
-        {/* Wide screens have the search box in the header. */}
-        {front || query.q ? <div className="page-search"><Suspense><SearchBox /></Suspense></div> : null}
+        <h1 className={query.q ? "searched" : undefined}>{heading(query)}</h1>
+        {query.q ? <div className="page-search"><Suspense><SearchBox /></Suspense></div> : null}
       </div>
 
       {categories.length > 1 ? (
@@ -198,7 +212,7 @@ export default async function CatalogPage({ searchParams }: Props) {
             {categories.map((category) => (
               <li key={category.value}>
                 <StoreLink href={shopHref(query, { category: category.value })} scroll={false} aria-current={query.category === category.value ? "page" : undefined}>
-                  {titleCase(category.value)} <span className="facet-count">{category.count}</span>
+                  {categoryName(category.value)} <span className="facet-count">{category.count}</span>
                 </StoreLink>
               </li>
             ))}
@@ -206,21 +220,23 @@ export default async function CatalogPage({ searchParams }: Props) {
         </nav>
       ) : null}
 
-      {result.total || picked.length ? (
-        <div className="shop-bar wrap">
-          <FilterSheet total={result.total}>{filters}</FilterSheet>
-          <SlidingRow current={picked.map((filter) => filter.label).join()} className="quick-filters" aria-label="Filters">
-            {picked.map((filter) => (
-              <li key={filter.label}><StoreLink href={filter.href} scroll={false} rel="nofollow" aria-current="true" aria-label={`Remove filter: ${filter.label}`}>{filter.label}<X size={16} aria-hidden="true" /></StoreLink></li>
-            ))}
-            {picked.length > 1 ? <li><StoreLink href={clearHref} scroll={false} className="clear">Clear</StoreLink></li> : null}
-            {quick.map((facet) => <li key={facet.label}><StoreLink href={facet.href} scroll={false} rel="nofollow">{facet.label}</StoreLink></li>)}
-          </SlidingRow>
-        </div>
+      {tiles || picked.length || (result.total && quick.length) ? (
+        <SlidingRow current={[...query.sizes, ...picked.map((filter) => filter.label)].join()} className="quick-filters" aria-label="Sizes and filters">
+          {picked.map((filter) => (
+            <li key={filter.label}><StoreLink href={filter.href} scroll={false} rel="nofollow" aria-current="true" aria-label={`Remove filter: ${filter.label}`}>{filter.label}<X size={16} aria-hidden="true" /></StoreLink></li>
+          ))}
+          {tiles && SCALES[tiles.kind] ? <li className="scale" aria-hidden="true">{SCALES[tiles.kind]}</li> : null}
+          {tiles?.sizes.map((facet) => (
+            <li key={facet.value} className="size"><StoreLink href={shopHref(query, { sizes: toggled(query.sizes, facet.value) })} scroll={false} rel="nofollow" aria-current={facet.selected ? "true" : undefined} aria-label={`${sizeName(facet.value)}, ${itemCount(facet.count)}`}>{facet.label}</StoreLink></li>
+          ))}
+          {quick.map((facet) => <li key={facet.label}><StoreLink href={facet.href} scroll={false} rel="nofollow">{facet.label}</StoreLink></li>)}
+          {filtersOn > 1 ? <li><StoreLink href={clearHref} scroll={false} className="clear">Clear</StoreLink></li> : null}
+        </SlidingRow>
       ) : null}
 
-      {result.total ? (
-        <div className="results wrap">
+      {result.total || filtersOn ? (
+        <div className="shop-bar wrap">
+          <FilterSheet total={result.total} picked={filtersOn}>{filters}</FilterSheet>
           <p aria-live="polite">{itemCount(result.total)}</p>
           <SortSelect value={query.sort} options={sortsFor(items, query.sort).map((value) => ({ value, label: query.q && value === DEFAULT_SORT ? "Best match" : SORTS[value], href: shopHref(query, { sort: value }) }))} />
         </div>
@@ -251,10 +267,10 @@ export default async function CatalogPage({ searchParams }: Props) {
       ) : (
         <div className="empty-shop wrap">
           <h2>Nothing found</h2>
-          <p>{picked.length ? "No item has all of these together. Remove a filter to see more." : query.q ? "Try a brand, a kind of clothing or a product code. Or message us and we’ll check for you." : "Please check back soon."}</p>
+          <p>{filtersOn ? "No item has all of these together. Remove a filter to see more." : query.q ? "Try a brand, a kind of clothing or a product code. Or message us and we’ll check for you." : "Please check back soon."}</p>
           <div className="empty-actions">
-            {query.q && askSearch && !picked.length ? <a href={askSearch} className="button go" target="_blank" rel="noopener noreferrer"><WhatsAppIcon /> Ask us on WhatsApp</a> : null}
-            <StoreLink href={picked.length ? clearHref : "/"} className="button pick">{picked.length ? "Clear filters" : "See everything"}</StoreLink>
+            {query.q && askSearch && !filtersOn ? <a href={askSearch} className="button go" target="_blank" rel="noopener noreferrer"><WhatsAppIcon /> Ask us on WhatsApp</a> : null}
+            <StoreLink href={filtersOn ? clearHref : EVERYTHING} className="button pick">{filtersOn ? "Clear filters" : "See everything"}</StoreLink>
           </div>
         </div>
       )}

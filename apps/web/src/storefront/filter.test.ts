@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyShopQuery, categoryTiles, hasNewArrivals, parseShopQuery, priceSteps, relatedItems, shopHref, sortsFor, suggest, type StoreItem } from "./filter";
 import { isPale, swatch } from "./colors";
-import { discountPercent, productHref, shopCategoryHref, titleCase } from "./types";
+import { productHref, shopCategoryHref, titleCase } from "./types";
 
 let next = 0;
 function item(over: Partial<StoreItem> = {}): StoreItem {
@@ -42,6 +42,22 @@ describe("shop filters", () => {
     expect(skus({})).toEqual(["RED", "ABAYA", "NAVY", "GONE"]);
     expect(skus({ sort: "featured" })).toEqual(["ABAYA", "NAVY", "RED", "GONE"]);
     expect(skus({ sort: "price-asc" })).toEqual(["RED", "NAVY", "ABAYA", "GONE"]);
+  });
+
+  it("shows pieces with a photo before those without, and a size known to be there before both", () => {
+    const sizes = (size: string, stockQty: number) => [{ size, normalizedSize: size.toUpperCase(), stockQty }];
+    const all = [
+      item({ sku: "PLENTY", imagePaths: [], variants: sizes("L", 90) }),
+      item({ sku: "SEEN", variants: sizes("Ask us", 2) }),
+      item({ sku: "SEEN-GONE", variants: sizes("L", 0) }),
+    ];
+    const order = (params: Record<string, string>) => applyShopQuery(all, parseShopQuery(params)).items.map(({ sku }) => sku);
+    expect(order({})).toEqual(["SEEN", "PLENTY", "SEEN-GONE"]);
+    expect(order({ sort: "stock" })).toEqual(["PLENTY", "SEEN", "SEEN-GONE"]);
+    expect(order({ size: "L" })).toEqual(["PLENTY", "SEEN"]);
+    // In a search too, once they ask for it.
+    expect(order({ q: "kurta", sort: "stock" })[0]).toBe("PLENTY");
+    expect([shopHref(parseShopQuery({ category: "kurta" })), shopHref(parseShopQuery({ category: "kurta", sort: "stock" }))]).toEqual(["/?category=kurta", "/?category=kurta&sort=stock"]);
   });
 
   it("filters by category, colour family, size in stock, price, sale and stock", () => {
@@ -173,18 +189,18 @@ describe("shop filters", () => {
     expect([priceSteps([3_000, 3_000]), priceSteps([])]).toEqual([[], []]);
     const { prices } = run({ max: "4000" }).facets;
     expect(prices.map(({ label, count, selected }) => [label, count, selected])).toEqual([["Up to Rs 3,000", 2, false], ["Up to Rs 4,000", 3, true]]);
-    expect(run({}).facets).toMatchObject({ soldOut: 1, onSale: 1 });
-    expect(run({ category: "kurta" }).facets).toMatchObject({ soldOut: 1, onSale: 0 });
+    expect(run({}).facets).toMatchObject({ soldOut: 1 });
+    expect(run({ category: "abaya" }).facets).toMatchObject({ soldOut: 0 });
 
     const sameDay = shop.map((entry) => ({ ...entry, featured: false, createdAt: "2026-02-01T10:00:00Z" }));
     expect([hasNewArrivals(sameDay), hasNewArrivals([...sameDay, item({ createdAt: "2026-02-09T10:00:00Z" })]), hasNewArrivals([])]).toEqual([false, true, false]);
-    expect(sortsFor(shop, "stock")).toEqual(["stock", "featured", "newest", "price-asc", "price-desc"]);
-    expect(sortsFor(sameDay, "stock")).toEqual(["stock", "price-asc", "price-desc"]);
+    expect(sortsFor(shop, "photos")).toEqual(["photos", "stock", "featured", "newest", "price-asc", "price-desc"]);
+    expect(sortsFor(sameDay, "photos")).toEqual(["photos", "stock", "price-asc", "price-desc"]);
     expect(sortsFor(sameDay, "newest")).toContain("newest");
   });
 
   it("ignores junk in the address", () => {
-    expect(parseShopQuery({ page: "-4", sort: "drop table", min: "abc", size: "" })).toMatchObject({ page: 1, sort: "stock", min: null, sizes: [] });
+    expect(parseShopQuery({ page: "-4", sort: "drop table", min: "abc", size: "" })).toMatchObject({ page: 1, sort: "photos", min: null, sizes: [] });
     expect(run({ page: "99" }).page).toBe(1);
   });
 
@@ -193,7 +209,7 @@ describe("shop filters", () => {
     const back = parseShopQuery(Object.fromEntries(new URL(`http://x${shopHref(query, { page: 3 })}`).searchParams));
     expect(back).toEqual(query);
     expect(shopHref(query, { sale: false })).not.toContain("page");
-    expect(shopHref(parseShopQuery({}))).toBe("/");
+    expect(shopHref(parseShopQuery({}))).toBe("/?view=all");
     expect(shopHref(parseShopQuery({ category: "jeans" }))).toBe("/?category=jeans");
     // Category links elsewhere (header, footer, sitemap, product pages) match the catalog's own, so a page has one address.
     expect(shopCategoryHref("Men's Suit")).toBe("/?category=men%27s+suit");
@@ -239,10 +255,8 @@ describe("display helpers", () => {
     expect([isPale("ivory"), isPale("navy")]).toEqual([true, false]);
   });
 
-  it("formats links, titles and discounts", () => {
+  it("formats links and titles", () => {
     expect(productHref("K12-MAR")).toBe("/product/k12-mar");
     expect(titleCase("men's suit")).toBe("Men's Suit");
-    expect(discountPercent({ pricePkr: 3_450, wasPkr: 4_200 })).toBe(18);
-    expect(discountPercent({ pricePkr: 3_450, wasPkr: null })).toBe(0);
   });
 });
