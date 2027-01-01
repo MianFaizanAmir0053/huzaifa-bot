@@ -237,8 +237,11 @@ const LEADING_JOINER = /^(?:lekin|magar|but|however|aur|and)\s+/i;
 export const MAX_MESSAGES = 3;
 const MAX_MESSAGE_CHARS = 700;
 
-// `unknown`: the shop has the piece but hasn't recorded its sizes; neither a yes nor a no, and no promise to check.
-type SizeFacts = Record<"yes" | "no" | "never" | "unknown", (size: string, name?: string) => string>;
+// Opens a fact that tells first that the piece is in stock (renderMessage).
+const STOCK_FACT = "\u0002";
+// `unknown`: the shop has the piece but hasn't recorded its sizes. That it is in stock is certain; the size is neither a
+// yes nor a no, and no promise to check. `open`: that size alone, when the words around it tell the rest.
+type SizeFacts = Record<"yes" | "no" | "never" | "unknown" | "open", (size: string, name?: string) => string>;
 // Plain phrases the model writes around (no emoji: the model adds its own tone, and doubles looked odd).
 // The product name is included when the sentence doesn't already name it, so a size fact is never ambiguous.
 const sizeLabels: Record<Language, SizeFacts> = {
@@ -246,25 +249,29 @@ const sizeLabels: Record<Language, SizeFacts> = {
     yes: (s, name) => (name ? `*${name}*: size ${s} is in stock` : `size ${s} is in stock`),
     no: (s, name) => (name ? `*${name}*: size ${s} is sold out right now` : `size ${s} is sold out right now`),
     never: (s, name) => (name ? `*${name}* doesn't come in size ${s}` : `it doesn't come in size ${s}`),
-    unknown: (s, name) => `${name ? `*${name}*: ` : ""}size ${s} needs a quick check with our team`,
+    unknown: (s, name) => `${STOCK_FACT}${name ? `*${name}* is ` : ""}in stock, only size ${s} needs a quick check with our team`,
+    open: (s, name) => `${name ? `*${name}*: ` : ""}size ${s} needs a quick check with our team`,
   },
   roman_ur: {
     yes: (s, name) => (name ? `*${name}* mein ${s} size available hai` : `${s} size available hai`),
     no: (s, name) => (name ? `*${name}* mein ${s} size abhi khatam hai` : `${s} size abhi khatam hai`),
     never: (s, name) => (name ? `*${name}* ${s} size mein nahi aata` : `${s} size nahi aata`),
-    unknown: (s, name) => `${name ? `*${name}* mein ` : ""}${s} size team se confirm karna hoga`,
+    unknown: (s, name) => `${STOCK_FACT}${name ? `*${name}* ` : ""}stock mein hai, bas ${s} size team se confirm karna hoga`,
+    open: (s, name) => `${name ? `*${name}* mein ` : ""}${s} size team se confirm karna hoga`,
   },
   ur: {
     yes: (s, name) => (name ? `*${name}* میں ${s} سائز دستیاب ہے` : `${s} سائز دستیاب ہے`),
     no: (s, name) => (name ? `*${name}* میں ${s} سائز ابھی ختم ہے` : `${s} سائز ابھی ختم ہے`),
     never: (s, name) => (name ? `*${name}* ${s} سائز میں نہیں آتا` : `${s} سائز نہیں آتا`),
-    unknown: (s, name) => `${name ? `*${name}* میں ` : ""}${s} سائز ٹیم سے کنفرم کرنا ہوگا`,
+    unknown: (s, name) => `${STOCK_FACT}${name ? `*${name}* ` : ""}اسٹاک میں ہے، بس ${s} سائز ٹیم سے کنفرم کرنا ہوگا`,
+    open: (s, name) => `${name ? `*${name}* میں ` : ""}${s} سائز ٹیم سے کنفرم کرنا ہوگا`,
   },
 };
 
 // `named` is how the product is named in the fact (productName below), or undefined when the sentence names it already.
-function sizeFact(product: CatalogItem, rawSize: string, language: Language, named: string | undefined): string {
-  if (isUnknownSize(rawSize)) return stockSizesFact(product, language, named);
+// `told`: the message says already that it is in stock.
+function sizeFact(product: CatalogItem, rawSize: string, language: Language, named: string | undefined, told: boolean): string {
+  if (isUnknownSize(rawSize)) return stockSizesFact(product, language, named, told);
   const recordedAs = (label: string) => product.variants.find((candidate) => sizeKey(candidate.size) === sizeKey(label));
   // A child's age is the size that covers it: "8" is 7-8 years.
   const picker = isForKids(product) ? sizePicker(product) : null;
@@ -274,19 +281,19 @@ function sizeFact(product: CatalogItem, rawSize: string, language: Language, nam
   const wanted = byAge ?? rawSize.trim();
   const shown = /\d\D+\d|year|month/i.test(wanted) ? wanted : normalizeSize(wanted);
   const labels = sizeLabels[language];
-  if (hasUnknownSizes(product) && !variant?.stockQty) return labels.unknown(variant?.size ?? shown, named);
+  if (hasUnknownSizes(product) && !variant?.stockQty) return labels[told ? "open" : "unknown"](variant?.size ?? shown, named);
   if (!variant) return labels.never(shown, named);
   return variant.stockQty > 0 ? labels.yes(variant.size, named) : labels.no(variant.size, named);
 }
 
 // {{sizes:P1}}: every size in stock right now, from the database.
-function stockSizesFact(product: CatalogItem, language: Language, named: string | undefined): string {
+function stockSizesFact(product: CatalogItem, language: Language, named: string | undefined, told: boolean): string {
   const sizes = inStockSizes(product);
   const name = named ? `*${named}* ` : "";
   if (!sizes.length && hasUnknownSizes(product)) {
-    if (language === "ur") return `${name}اسٹاک میں ہے، سائز ٹیم سے کنفرم کرنا ہوگا`;
-    if (language === "roman_ur") return `${name}stock mein hai, size team se confirm karna hoga`;
-    return `${name ? `${name}is ` : ""}in stock, but its sizes need a quick check with our team`;
+    if (language === "ur") return told ? `${name ? `${name}کا ` : ""}سائز ٹیم سے کنفرم کرنا ہوگا` : `${STOCK_FACT}${name}اسٹاک میں ہے، سائز ٹیم سے کنفرم کرنا ہوگا`;
+    if (language === "roman_ur") return told ? `${name ? `${name}ka ` : ""}size team se confirm karna hoga` : `${STOCK_FACT}${name}stock mein hai, size team se confirm karna hoga`;
+    return told ? `${named ? `*${named}*: ` : ""}its sizes need a quick check with our team` : `${STOCK_FACT}${name ? `${name}is ` : ""}in stock, but its sizes need a quick check with our team`;
   }
   const join = (and: string) => (sizes.length > 1 ? `${sizes.slice(0, -1).join(", ")} ${and} ${sizes.at(-1)}` : (sizes[0] ?? ""));
   if (language === "ur") return sizes.length ? `${name ? `${name}میں ` : ""}${join("اور")} سائز دستیاب ${sizes.length > 1 ? "ہیں" : "ہے"}` : `${name}ابھی ہر سائز میں ختم ہے`;
@@ -321,10 +328,12 @@ const isForKids = (product: CatalogItem) => traitsOf(product).age === "kids";
 
 function sizesLine(product: CatalogItem, language: Language, size: SizeChoice | undefined): string {
   if (noSizesRecorded(product)) {
-    if (size) return { en: `Size ${size.label}: we'll check it for you`, roman_ur: `Size ${size.label}: hum check karenge`, ur: `سائز ${size.label}: ہم چیک کریں گے` }[language];
-    return isForKids(product)
-      ? { en: "Sizes: tell us the child's age and we'll check", roman_ur: "Sizes: bachay ki age batayein, hum check karenge", ur: "سائز: بچے کی عمر بتائیں، ہم چیک کریں گے" }[language]
-      : { en: "Sizes: tell us yours and we'll check", roman_ur: "Sizes: apna size batayein, hum check karenge", ur: "سائز: اپنا سائز بتائیں، ہم چیک کریں گے" }[language];
+    const inStock = { en: "In stock.", roman_ur: "Stock mein hai.", ur: "اسٹاک میں ہے۔" }[language];
+    if (size) return `${inStock} ${{ en: `Size ${size.label}: we'll check it for you`, roman_ur: `Size ${size.label}: hum check karenge`, ur: `سائز ${size.label}: ہم چیک کریں گے` }[language]}`;
+    const ask = isForKids(product)
+      ? { en: "Sizes: tell us the child's age and we'll check", roman_ur: "Sizes: bachay ki age batayein, hum check karenge", ur: "سائز: بچے کی عمر بتائیں، ہم چیک کریں گے" }
+      : { en: "Sizes: tell us yours and we'll check", roman_ur: "Sizes: apna size batayein, hum check karenge", ur: "سائز: اپنا سائز بتائیں، ہم چیک کریں گے" };
+    return `${inStock} ${ask[language]}`;
   }
   const sizes = inStockSizes(product);
   if (!sizes.length) return { en: "Currently out of stock", roman_ur: "Filhal stock mein nahi", ur: "فی الحال دستیاب نہیں" }[language];
@@ -348,12 +357,17 @@ export function productCaption(product: CatalogItem, language: Language, extras:
 }
 
 // The line below a list. `links`: every piece's page is in it, to pick a size on or ("plain") just to order.
-// `check`: none of them has its sizes recorded. `ask`: the reply itself says nothing about the size. `kids`: all are for
-// children, whose size is their age.
-function belowList(language: Language, { links, size, check, ask, kids }: { links?: "size" | "plain"; size?: string; check: boolean; ask: boolean; kids: boolean }): string {
+// `check`: none of them has its sizes recorded, so this line tells that they are all in stock. `ask`: the reply itself says
+// nothing about the size. `kids`: all are for children, whose size is their age.
+function belowList(language: Language, below: { links?: "size" | "plain"; size?: string; check: boolean; ask: boolean; kids: boolean }): string {
+  const inStock = below.check ? { en: "All in stock.", roman_ur: "Ye sab stock mein hain.", ur: "یہ سب اسٹاک میں ہیں۔" }[language] : "";
+  return [inStock, howToOrder(language, below)].filter(Boolean).join(" ");
+}
+
+function howToOrder(language: Language, { links, size, check, ask, kids }: Parameters<typeof belowList>[1]): string {
   if (links && size) {
     return check
-      ? { en: `Open a link to order it in size ${size}, we'll check we have it.`, roman_ur: `Link khol kar ${size} size mein order karein, hum check kar lenge.`, ur: `لنک کھول کر ${size} سائز میں آرڈر کریں، ہم چیک کر لیں گے۔` }[language]
+      ? { en: `Open a link to order it in size ${size}, we'll check the size.`, roman_ur: `Link khol kar ${size} size mein order karein, size hum check kar lenge.`, ur: `لنک کھول کر ${size} سائز میں آرڈر کریں، سائز ہم چیک کر لیں گے۔` }[language]
       : { en: `Open a link to order it in size ${size}.`, roman_ur: `Link khol kar ${size} size mein order karein.`, ur: `لنک کھول کر ${size} سائز میں آرڈر کریں۔` }[language];
   }
   if (links === "plain") return { en: "Open a link to order it.", roman_ur: "Link khol kar order karein.", ur: "لنک کھول کر آرڈر کریں۔" }[language];
@@ -485,6 +499,8 @@ export type ComposeResult = {
   links: string[];
   // Products the reply's text names ({{product}} and size tags), in order: the suggestions after it leave them out.
   namedProductIds: string[];
+  // Those of which it says whether they, or a size, can be had (size tags).
+  stockToldIds: string[];
 };
 
 // A sentence ends at a line break, an Urdu full stop, or ".", "!" or "?" before a space: a dot inside a word ("4.5",
@@ -496,13 +512,13 @@ export const SENTENCE_SPLIT = /(?<=[.!?])\s+|(?<=[۔\n])\s*/;
 // which would garble it or contradict the database. That predicate is dropped; the database's fact stands.
 const FACT_END = "\u0001";
 // Same line only ([ \t], never a line break): the next line is the model's next sentence or fact.
-const AVAILABLE_WORD = String.raw`(?:available|in[ \t]+stock|khatam|sold[ \t]+out|mojood|maujood|mil[ \t]+jay?e?[ \t]?ga)`;
+const AVAILABLE_WORD = String.raw`(?:available|in[ \t]+stock|stock[ \t]+(?:mein|me|main)|khatam|sold[ \t]+out|mojood|maujood|mil[ \t]+jay?e?[ \t]?ga)`;
 const PREDICATE_AFTER_FACT = new RegExp(
   String.raw`${FACT_END}(?:` +
     // English: "is available", "are not in stock"
     String.raw`[ \t]*(?:is|are)[ \t]+(?:not[ \t]+)?(?:available|in[ \t]+stock|sold[ \t]+out)(?![\p{L}\p{N}])` +
     // Urdu: "دستیاب ہے", "نہیں ہے"
-    String.raw`|[ \t]*(?:دستیاب[ \t]*|موجود[ \t]*)?(?:نہیں[ \t]*)?(?:ہے|ہیں)(?!\p{L})` +
+    String.raw`|[ \t]*(?:دستیاب[ \t]*|موجود[ \t]*|اسٹاک[ \t]+میں[ \t]*)?(?:نہیں[ \t]*)?(?:ہے|ہیں)(?!\p{L})` +
     // Roman Urdu with a copula: "hai", "nahi hai", "bhi available hai"
     String.raw`|[ \t]*(?:(?:size|abhi|bhi|to|toh)[ \t]+)*(?:${AVAILABLE_WORD}[ \t]*)?(?:(?:nahi|nhi)[ \t]*)?(?:hai|hain|he|hy)(?![\p{L}\p{N}])` +
     // ...or without one: "available", "bhi mil jayega", "nahi"
@@ -514,6 +530,13 @@ const PREDICATE_AFTER_FACT = new RegExp(
 
 // "L size team se confirm karna hoga, team se confirm karna hoga": words of the model that the fact before them says.
 const REPEATED_CLAUSE = new RegExp(String.raw`(?<![\p{L}\p{N}])((?:[\p{L}\p{N}']+[ \t]+){2,8}[\p{L}\p{N}']+)${FACT_END}[ \t]*[,،]?[ \t]*\1(?![\p{L}\p{N}])`, "giu");
+
+// "{{product:P1}} mein {{size:P1:L}}", "is mein {{size:P1:L}}": written for "L size available hai". A fact that opens with
+// "stock mein hai" stands without it.
+const MEIN_BEFORE_STOCK = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:(?:(?:is|iss|us)[ \t]*)?(?:mein|me|main)|(?:اس[ \t]*)?میں)[ \t]*${STOCK_FACT}`, "giu");
+// The model says itself that a piece is in stock ("Ji, ye stock mein hai!"): the fact after it only adds the size.
+const SAYS_IN_STOCK =
+  /(?<![\p{L}\p{N}])(?<!(?:not|out\s+of)\s+)(?:in\s+stock|stock\s+(?:mein|me|main)|available(?!\s+(?:sizes?|colou?rs?))|mojood|maujood|اسٹاک\s+میں|دستیاب|موجود)(?![\p{L}\p{N}])(?!\s+(?:nahi|nhi|nahin|nai|نہیں))/iu;
 
 // Typed links swapped for placeholders (letters, so no number check sees their digits), and back.
 function protectLinks(text: string): { text: string; links: string[] } {
@@ -575,8 +598,9 @@ type RenderContext = {
   models: ModelNumbers;
   // Website links put into the text, for the result.
   links: Set<string>;
-  // Products named in the text, for the result.
+  // Products named in the text, and those whose stock or sizes it tells, for the result.
   named: Set<string>;
+  stockTold: Set<string>;
 };
 
 // "{{size:P1:L}}, aur {{sizes:P1}}" of a piece without recorded sizes would say twice that the team checks them.
@@ -637,6 +661,13 @@ function renderMessage(written: string, input: ComposeInput, issues: Set<string>
     const typed = product && product.name.trim().includes(" ") && raw.toLowerCase().includes(product.name.trim().toLowerCase());
     if (match[1]!.toLowerCase() === "product" || typed) named.add(match[2]!.toUpperCase());
   }
+  const severalPieces = new Set([...raw.matchAll(TAG)].map((match) => match[2]!.toUpperCase())).size > 1;
+  // Whether the message, or of several pieces the sentence with this tag, says already that the piece is in stock.
+  const inStockSaid = (offset: number) => {
+    const around = severalPieces ? `${raw.slice(0, offset).split(SENTENCE_SPLIT).at(-1)}${raw.slice(offset).split(SENTENCE_SPLIT)[0]}` : raw;
+    return SAYS_IN_STOCK.test(around.replace(TAG, " "));
+  };
+  const stockTold = new Set<string>();
   const withFacts = raw.replace(TAG, (match: string, kind: string, ref: string, size: string | undefined, offset: number) => {
     const product = input.refs.byRef.get(ref.toUpperCase());
     const fresh = product ? input.products.get(product.id) : undefined;
@@ -650,15 +681,18 @@ function renderMessage(written: string, input: ComposeInput, issues: Set<string>
       // Named once per message: "*Ruby Kurta* mein M size khatam hai, lekin S size available hai".
       named.add(ref.toUpperCase());
       const name = withName ? context.nameOf(fresh) : undefined;
+      const told = stockTold.has(fresh.id) || inStockSaid(offset);
       let fact: string;
-      if (kind.toLowerCase() === "sizes") fact = stockSizesFact(fresh, input.draft.language, name);
-      else if (size) fact = sizeFact(fresh, size, input.draft.language, name);
+      if (kind.toLowerCase() === "sizes") fact = stockSizesFact(fresh, input.draft.language, name, told);
+      else if (size) fact = sizeFact(fresh, size, input.draft.language, name, told);
       else {
         issues.add(`size tag for ${ref} without a size`);
         return `*${context.nameOf(fresh)}*`;
       }
+      stockTold.add(fresh.id);
+      context.stockTold.add(fresh.id);
       // "Size L is in stock", where it opens the sentence.
-      if (/(?:^|[.!?\n])[\s*_]*$/.test(raw.slice(0, offset))) fact = fact.replace(/^\p{Ll}/u, (letter) => letter.toUpperCase());
+      if (/(?:^|[.!?\n])[\s*_]*$/.test(raw.slice(0, offset))) fact = fact.replace(/^(\u0002?)(\p{Ll})/u, (_start, mark: string, letter: string) => `${mark}${letter.toUpperCase()}`);
       // Models often run straight on after the fact ("...available hai Team aap se..."): end the sentence for them.
       const after = raw.slice(offset + match.length);
       if (/^\s+\p{Lu}/u.test(after) && !/^\s+(?:hai|hain|available)(?![\p{L}\p{N}])/iu.test(after)) return `${fact}.`;
@@ -691,6 +725,9 @@ function renderMessage(written: string, input: ComposeInput, issues: Set<string>
   return rendered
     .replace(REPEATED_CLAUSE, "$1")
     .replace(PREDICATE_AFTER_FACT, "")
+    .replace(MEIN_BEFORE_STOCK, STOCK_FACT)
+    .replace(/(^|[.!?\n]\s*)\u0002(\p{Ll})/gu, (_start, before: string, letter: string) => `${before}${letter.toUpperCase()}`)
+    .replaceAll(STOCK_FACT, "")
     .replace(BRACES, "")
     // Sentences are rejoined with spaces; a line break keeps no space around it.
     .replace(/[ \t]*\n[ \t]*/g, "\n")
@@ -765,6 +802,7 @@ export function composeReply(input: ComposeInput, options: { sanitize?: boolean 
     models: modelNumbers(input.products.values()),
     links: new Set(),
     named: new Set(),
+    stockTold: new Set(),
   };
   const texts = draft.messages
     .slice(0, MAX_MESSAGES)
@@ -829,6 +867,7 @@ export function composeReply(input: ComposeInput, options: { sanitize?: boolean 
     cardActionIds: cardActions.map((action) => action.actionId),
     links: [...context.links],
     namedProductIds: [...context.named],
+    stockToldIds: [...context.stockTold],
   };
 }
 

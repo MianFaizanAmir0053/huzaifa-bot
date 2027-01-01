@@ -20,7 +20,7 @@ export const SHOP: ShopSettings = {
 };
 export const DETAILS = "Name: Ali Raza\nAddress: House 5, Street 2, Gulberg, Lahore";
 
-export type Options = Partial<Pick<DeskContext, "replies" | "earlier" | "shownLast" | "quoted" | "chestAsked" | "accountsFailed" | "ownerWrote" | "timeLeft" | "status">> & {
+export type Options = Partial<Pick<DeskContext, "replies" | "earlier" | "shownLast" | "quoted" | "chestAsked" | "accountsFailed" | "ownerWrote" | "timeLeft" | "status" | "checkedNow">> & {
   store?: MemoryOrderStore; shop?: Partial<ShopSettings>; now?: Date; language?: Language; catalog?: CatalogItem[]; phoneNumber?: string | null; chatId?: string; answers?: object[];
 };
 // Every reply goes out, and the desk hears of it, as in the chat.
@@ -48,7 +48,7 @@ export const setup = (options: Options = {}) => {
     store, conversationId: "c", shop: { ...SHOP, ...options.shop }, status: options.status ?? OPEN, now: options.now ?? NOW, language: options.language ?? "roman_ur",
     customer: { chatId: options.chatId ?? "923001112223@c.us", phoneNumber: options.phoneNumber },
     replies: options.replies, earlier: options.earlier, shownLast: options.shownLast, quoted: options.quoted, chestAsked: options.chestAsked, accountsFailed: options.accountsFailed,
-    ownerWrote: options.ownerWrote, timeLeft: options.timeLeft,
+    ownerWrote: options.ownerWrote, timeLeft: options.timeLeft, checkedNow: options.checkedNow,
     ...(options.answers ? { model: { apiKey: "k".repeat(30), models: ["reader"], fetchImpl } } : {}),
   };
   // `silent`: the reply doesn't go out.

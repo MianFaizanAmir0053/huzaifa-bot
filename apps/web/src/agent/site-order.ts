@@ -9,6 +9,7 @@ import { choiceFor, sizePicker, type SizePicker } from "../storefront/sizes";
 import { formatPrice } from "./compose";
 import { romanNextOpen } from "./fallback";
 import { asksSize, parseSizeChart, sizeForChest, UNSURE, usesChart } from "./fit";
+import { leftToConfirm, pieceInStock } from "./stock";
 
 // An order from the website's button (storefront/chat.ts). Its text has everything the team needs, so code reads and
 // answers it, with or without the AI: the item, size and price come from the database, never from the message.
@@ -25,7 +26,7 @@ export type OrderedPiece = {
   status:
     // Goes to the team: the size is in stock, or there's none to pick.
     | "ready"
-    // Goes to the team, who look for the size: it isn't recorded.
+    // Goes to the team, who look for the size: it isn't recorded. The piece itself is in stock.
     | "check"
     // Not sure of the size: they're asked for their chest first, for a piece in the size chart's sizes.
     | "ask"
@@ -153,24 +154,23 @@ const LABELS: Record<Language, { opening: string; size: string; chest: string; p
 
 export const chestLine = (language: Language, chest: number) => `${LABELS[language].chest}: ${chest} in`;
 
-function teamLine(pieces: readonly OrderedPiece[], language: Language, status: ShopStatus): string {
-  const check = pieces.filter((piece) => piece.status === "check").map((piece) => piece.size);
-  const help = pieces.some((piece) => piece.status === "help");
-  const sizes = check.length === 1 ? check[0] : null;
+// Whether the pieces are in stock stands above, with each of them: the team has the size and the colour, at most.
+function teamLine(pieces: readonly OrderedPiece[], language: Language, status: ShopStatus, colour?: string): string {
+  const unrecorded = pieces.flatMap((piece) => (piece.status === "check" && piece.size ? [piece.size] : []));
+  const left = [leftToConfirm(unrecorded, language, colour)].map((said) => said && `${said} `).join("");
+  const help = !unrecorded.length && pieces.some((piece) => piece.status === "help");
   if (language === "ur") {
     const when = status.open ? "ہماری ٹیم جلد" : `دکان ابھی بند ہے (اوقات ${status.hoursLabel})۔ کھلنے کے بعد ہماری ٹیم`;
-    const first = check.length ? `${sizes ? `${sizes} سائز` : "آپ کے سائز"} اسٹاک میں چیک کر کے ` : help ? "سائز چننے میں مدد کرے گی اور " : "";
-    return `${when} ${first}اسی چیٹ میں آپ سے کنفرم کر لے گی۔`;
+    return `${left}${when} ${help ? "سائز چننے میں مدد کرے گی اور " : ""}اسی چیٹ میں آپ سے کنفرم کر لے گی۔`;
   }
   if (language === "roman_ur") {
     const when = status.open ? "Hamari team jald" : `Shop abhi band hai (timing ${status.hoursLabel}). ${romanNextOpen(status)} ke baad hamari team`;
-    const first = check.length ? `${sizes ? `${sizes} size` : "aap ke sizes"} stock mein check karke ` : help ? "size chunne mein madad karegi aur " : "";
-    return `${when} ${first}isi chat mein aap se confirm kar legi.`;
+    return `${left}${when} ${help ? "size chunne mein madad karegi aur " : ""}isi chat mein aap se confirm kar legi.`;
   }
-  const first = check.length ? `check ${sizes ? `size ${sizes} is` : "your sizes are"} in stock and ` : help ? "help you pick the size and " : "";
+  const first = help ? "help you pick the size and " : "";
   return status.open
-    ? `Our team will ${first}confirm it with you here in this chat shortly.`
-    : `The shop is closed right now (${status.hoursLabel}), so our team will ${first}confirm it with you here in this chat ${status.nextOpenLabel}.`;
+    ? `${left}Our team will ${first}confirm it with you here in this chat shortly.`
+    : `${left}The shop is closed right now (${status.hoursLabel}), so our team will ${first}confirm it with you here in this chat ${status.nextOpenLabel}.`;
 }
 
 function askLine(language: Language): string {
@@ -195,23 +195,25 @@ function unavailableLine(piece: OrderedPiece, language: Language, similarFollows
   }[language];
 }
 
-// `similarFollows`: pieces like the sold-out one go out right after this.
-export function siteOrderReply(order: SiteOrder, language: Language, status: ShopStatus, similarFollows = false): string {
+// `similarFollows`: pieces like the sold-out one go out right after this. `checkedNow`: the stock is the till's own, just now
+// (stock.ts). `colour`: one they asked for in the chat that isn't recorded.
+export function siteOrderReply(order: SiteOrder, language: Language, status: ShopStatus, { similarFollows = false, checkedNow = false, colour }: { similarFollows?: boolean; checkedNow?: boolean; colour?: string } = {}): string {
   const labels = LABELS[language];
   // The code after the name also keeps this from reading as the piece's card (memory.ts TEXT_CARD).
-  const block = ({ product, size, fits, chest }: OrderedPiece) =>
+  const block = ({ product, size, fits, chest, status: state }: OrderedPiece) =>
     [
       `*${productLabel(product)}* (${product.sku})`,
       size && `${labels.size}: ${size}${fits ? ` (${fits})` : ""}`,
       chest !== undefined && chestLine(language, chest),
       `${labels.price}: ${formatPrice(product.pricePkr)}`,
+      pieceInStock(state === "ready" ? size : null, language, checkedNow),
     ].filter(Boolean).join("\n");
   const asked = order.pieces.filter((piece) => piece.status === "ask");
   const unavailable = order.pieces.filter((piece) => piece.status === "size_gone" || piece.status === "sold_out");
   const team = forTeam(order);
   return [
     ...(team.length || asked.length ? [labels.opening, ...[...team, ...asked].map(block)] : []),
-    ...(team.length ? [teamLine(team, language, status)] : []),
+    ...(team.length ? [teamLine(team, language, status, colour)] : []),
     ...unavailable.map((piece) => unavailableLine(piece, language, similarFollows)),
     ...(asked.length ? [askLine(language)] : []),
   ].join("\n\n");

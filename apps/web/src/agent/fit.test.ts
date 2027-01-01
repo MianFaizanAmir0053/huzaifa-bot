@@ -156,8 +156,8 @@ describe("in the chat", () => {
   it("lets the order through once the size is known, and for jeans", async () => {
     const known = await turn("42", [...shown, said("ye order karna hai"), bot(ASK)], [order("BDG Hoodie, size L")]);
     expect(known.bodies[0]).toContain("CUSTOMER SIZE (for uppers): L (chest 42 in, from the size chart)");
-    expect(known.alert).toContain(`Wants to order: BDG Hoodie, size L\nProduct: BDG Hoodie (11111), Rs 2,500\nSize: L (${L_MEASURES})\nTheir chest: 42 in\n`);
-    expect(known.said).toMatch(new RegExp(`Team isi chat mein.*\\n\\nSize L: ${L_MEASURES}\\nAap ka chest: 42 in$`));
+    expect(known.alert).toContain(`Wants to order: BDG Hoodie, size L\nProduct: BDG Hoodie (11111), Rs 2,500\nSize: L (${L_MEASURES})\nIn stock: 3 in size L\nTheir chest: 42 in\n`);
+    expect(known.said).toMatch(new RegExp(`Team isi chat mein.*\\n\\n✅ \\*BDG Hoodie\\*: L size stock mein hai\\.\\n\\nSize L: ${L_MEASURES}\\nAap ka chest: 42 in$`));
     expect(known.alert).not.toContain("not recorded");
     expect((await turn("32 size order karna hai", [said("jeans?"), card(jeans)], [order("Levi's 511 Black Jeans, size 32")])).alert).toContain("Levi's 511");
   });
@@ -207,10 +207,10 @@ describe("in the chat", () => {
     expect(context).toContain("Search for the new message ((item=hoodie) and (item=abaya: nothing found)):");
     // Two uppers in two sizes.
     const uppers = await turn("BDG hoodie L aur zara hoodie M, dono order kar dein", [said("hoodie dikhao"), card(hoodie), card(plainHoodie)], undefined, true, [hoodie, plainHoodie]);
-    expect(uppers.alert).toMatch(/1\. BDG Hoodie .*, size L\n2\. Zara Hoodie .*, size M \(sizes not recorded/);
+    expect(uppers.alert).toMatch(/1\. BDG Hoodie .*, size L, 3 in stock\n2\. Zara Hoodie .*, size M, 3 in stock \(sizes not recorded/);
     // Each with its own size, in the order for both too.
     const both = await turn("hoodie L aur jeans 32, dono final kar dein", [said("hoodie aur jeans?"), card(hoodie), card(jeans)]);
-    expect(both.alert).toMatch(/They were just shown:\n1\. BDG Hoodie .*, size L\n2\. Levi's 511 Black Jeans .*, size 32\n/);
+    expect(both.alert).toMatch(/They were just shown:\n1\. BDG Hoodie .*, size L, 3 in stock\n2\. Levi's 511 Black Jeans .*, size 32, 3 in stock\n/);
   });
 
   describe("a size on its own, after cards", () => {
@@ -226,7 +226,7 @@ describe("in the chat", () => {
         const { said: out, bodies } = await turn(text, sawZara, [reply({ messages: ["{{size:P1:L}}."] })], true, catalog, site);
         expect(noteIn(bodies), text).toContain("it is not a search for others. Answer about that one with {{size:P1:L}}. Then give its order link: {{order:P1:L}}.");
         expect(bodies[0]!.includes("Matches: none"), text).toBe(true);
-        expect(out, text).toMatch(/\*Zara Hoodie\* mein L size team se confirm karna hoga/);
+        expect(out, text).toMatch(/\*Zara Hoodie\* stock mein hai, bas L size team se confirm karna hoga/);
         expect(out, text).toContain(link(plainHoodie, "L"));
       }
       // Asking for others is a search, as is a size the piece doesn't come in.
@@ -243,7 +243,7 @@ describe("in the chat", () => {
         expect(bodies[0]!.includes("Matches: none"), text).toBe(true);
         expect(alert, text).toContain("Product: Zara Hoodie");
         const rules = await turn(text, sawZara, undefined, true, catalog, site);
-        expect(rules.alert, text).toMatch(/Product: Zara Hoodie.*\nSize: L \(chest [^)]*\)\nSizes: not recorded/);
+        expect(rules.alert, text).toMatch(/Product: Zara Hoodie.*\nSize: L \(chest [^)]*\)\nIn stock: 3\nSizes: not recorded/);
       }
       expect((await turn("32 order kar dein", [said("levi's jeans hai?"), card(jeans)], undefined, true, catalog, site)).alert).toMatch(/Product: Levi's 511 Black Jeans.*\nSize: 32/);
       const { bodies } = await turn("mera L size wala order kab aayega?", sawZara, [reply({ messages: ["Team check karegi."] })], true, catalog, site);
@@ -264,7 +264,7 @@ describe("in the chat", () => {
       }
       // Trousers in letters: the size guide's waist tells which.
       const { said: out } = await turn("32", [said("trouser hai?"), card(trouser)], undefined, true, catalog, site);
-      expect(out).toMatch(/^32 inch waist ke hisaab se size M banta hai\.\n\*Closure Trouser\* mein M size team se confirm karna hoga/);
+      expect(out).toMatch(/^32 inch waist ke hisaab se size M banta hai\.\n\*Closure Trouser\* stock mein hai, bas M size team se confirm karna hoga/);
       expect(out).toContain(link(trouser, "M"));
       const { bodies } = await turn("32", [said("trouser?"), card(trouser)], [reply({ messages: ["{{size:P1:M}}."] })], true, catalog, site);
       expect(noteIn(bodies)).toContain("{{size:P1:M}} (size M is the one for a 32 inch waist)");
@@ -307,7 +307,7 @@ describe("in the chat", () => {
         expect((await turn(text, cards, undefined, true, shop, site)).alert, text).toMatch(/Product: Vilet Hoodie.*\nSize: L/);
       }
       expect((await turn("vilet wali aur bdg wali, dono L, order kar dein", cards, undefined, true, shop, site)).alert).toContain("They were just shown:");
-      expect((await turn("vilet wali aur bdg wali order kar dein L size", cards, undefined, true, shop, site)).alert).toMatch(/They may mean:\n1\. Vilet Hoodie .*\n2\. BDG Hoodie .*, size L\n/);
+      expect((await turn("vilet wali aur bdg wali order kar dein L size", cards, undefined, true, shop, site)).alert).toMatch(/They may mean:\n1\. Vilet Hoodie .*\n2\. BDG Hoodie .*, size L, 3 in stock\n/);
     });
 
     it("knows the piece of a card they replied to", async () => {

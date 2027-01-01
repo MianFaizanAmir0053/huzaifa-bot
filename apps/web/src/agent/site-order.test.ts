@@ -99,7 +99,7 @@ describe("an order from the website's button", () => {
   it("is answered and passed to the team at once, without needing the AI", async () => {
     for (const answers of [undefined, []]) {
       const { replies, alerts, reasons, remembered, calls } = await turn(tap(hoodie, "L"), { answers });
-      expect(replies).toEqual(["Got your order request 👍\n\n*BDG Hoodie* (BDG01)\nSize: L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in)\nPrice: Rs 2,500\n\nOur team will confirm it with you here in this chat shortly."]);
+      expect(replies).toEqual(["Got your order request 👍\n\n*BDG Hoodie* (BDG01)\nSize: L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in)\nPrice: Rs 2,500\n✅ Size L is in stock\n\nOur team will confirm it with you here in this chat shortly."]);
       expect(alerts).toHaveLength(1);
       expect(alerts[0]).toMatch(/^New order request from the website\n/);
       expect(alerts[0]).toContain("Order: BDG Hoodie (BDG01), size L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in), Rs 2,500");
@@ -120,8 +120,16 @@ describe("an order from the website's button", () => {
   it("has the team check a size the shop hasn't recorded, and says so", async () => {
     const { replies, alerts } = await turn(tap(zara, "L"));
     expect(replies[0]).toContain("*Zara Hoodie (black)* (ZR-7)\nSize: L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in)\nPrice: Rs 3,000");
-    expect(replies[0]).toContain("Our team will check size L is in stock and confirm it with you here in this chat shortly.");
+    expect(replies[0]).toContain("\n✅ This piece is in stock\n\nOnly size L is left to confirm. Our team will confirm it with you here in this chat shortly.");
     expect(alerts[0]).toContain("Order: Zara Hoodie (black) (ZR-7), size L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in), Rs 3,000 (size not recorded, please check the shelf)");
+  });
+
+  it("names a colour they asked for before, which nobody recorded", async () => {
+    const asked = [said("red bdg hoodie hai?"), bot("Team colour check kar ke batayegi.")];
+    const { replies } = await turn(tap(hoodie, "L"), { history: asked, language: "en" });
+    expect(replies[0]).toContain("✅ Size L is in stock\n\nOnly the colour (red) is left to confirm. Our team will confirm it with you here in this chat shortly.");
+    // This one is recorded as black.
+    expect((await turn(tap(zara, "L"), { history: asked, language: "en" })).replies[0]).toContain("Only size L is left to confirm.");
   });
 
   it("passes on the exact chest they entered, and tells the team when the chart gives it another size", async () => {
@@ -158,7 +166,7 @@ describe("an order from the website's button", () => {
   it("answers in the customer's language and doesn't take the page's English for theirs", async () => {
     const chat = [said("bhai hoodie hai kya?"), bot("Ji, ye dekhein 👇")];
     const roman = await turn(tap(hoodie, "L"), { history: chat });
-    expect(roman.replies[0]).toBe("Aap ki order request mil gayi 👍\n\n*BDG Hoodie* (BDG01)\nSize: L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in)\nQeemat: Rs 2,500\n\nHamari team jald isi chat mein aap se confirm kar legi.");
+    expect(roman.replies[0]).toBe("Aap ki order request mil gayi 👍\n\n*BDG Hoodie* (BDG01)\nSize: L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in)\nQeemat: Rs 2,500\n✅ L size stock mein hai\n\nHamari team jald isi chat mein aap se confirm kar legi.");
     expect(roman.details[0]?.language).toBeUndefined();
     expect((await turn(tap(hoodie, "L"), { language: "ur" })).replies[0]).toMatch(/^آپ کی آرڈر ریکویسٹ مل گئی[\s\S]*سائز: L[\s\S]*قیمت: Rs 2,500/);
   });
@@ -198,7 +206,7 @@ describe("an order from the website's button", () => {
 describe("a size that isn't settled yet", () => {
   it("asks an unsure customer for their chest, and the answer completes the order", async () => {
     const asked = await turn(tap(hoodie, "unsure"));
-    expect(asked.replies[0]).toMatch(/\*BDG Hoodie\* \(BDG01\)\nPrice: Rs 2,500\n\nWhat's your chest in inches\?/);
+    expect(asked.replies[0]).toMatch(/\*BDG Hoodie\* \(BDG01\)\nPrice: Rs 2,500\n✅ This piece is in stock\n\nWhat's your chest in inches\?/);
     expect(asked.alerts).toEqual([]);
     const history = [said(tap(hoodie, "unsure")), bot(asked.replies[0]!)];
     for (const [answer, size] of [["42", "L"], ["42 inch hai", "L"], ["chest 39", "M"], ["L", "L"], ["M pehenta hoon", "M"]] as const) {
@@ -227,7 +235,7 @@ describe("a size that isn't settled yet", () => {
 
   it("goes by the chest entered with the order, and never asks for it again", async () => {
     const { replies, alerts } = await turn(tap(hoodie, "unsure", 42));
-    expect(replies[0]).toContain("Size: L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in)\nYour chest: 42 in\nPrice: Rs 2,500\n\nOur team will confirm it");
+    expect(replies[0]).toContain("Size: L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in)\nYour chest: 42 in\nPrice: Rs 2,500\n✅ Size L is in stock\n\nOur team will confirm it");
     expect(alerts[0]).toContain("size L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in), their chest 42 in, Rs 2,500");
     // Outside the chart, or sold out in that size.
     const large = await turn(tap(hoodie, "unsure", 56));
@@ -279,7 +287,7 @@ describe("a chest they send after the order", () => {
   it("goes to the team too, with what they ordered", async () => {
     const { replies, alerts, reasons } = await turn("42", inWords);
     expect(replies).toEqual([`Shukriya, note kar liya 👍\n\nSize L: chest 41-43 in, waist 35-37 in, sleeve 34-35 in\nAap ka chest: 42 in`]);
-    expect(alerts[0]).toContain("Reason: Sent their exact chest, 42 in (Wants to order: BDG Hoodie, size L)\nProduct: BDG Hoodie (BDG01), Rs 2,500\nSize: L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in)\nTheir chest: 42 in\n");
+    expect(alerts[0]).toContain("Reason: Sent their exact chest, 42 in (Wants to order: BDG Hoodie, size L)\nProduct: BDG Hoodie (BDG01), Rs 2,500\nSize: L (chest 41-43 in, waist 35-37 in, sleeve 34-35 in)\nIn stock: 5 in size L\nTheir chest: 42 in\n");
     // Our question stood below the piece's card.
     const below = [invited[0]!, bot(invited[1]!.text!.replace("\n\nSize L", "\n\n*BDG Hoodie*\nQeemat: Rs 2,500\nSizes: S, M, L\n\nSize L"))];
     expect((await turn("42", { ...inWords, history: below })).reasons).toEqual(reasons);

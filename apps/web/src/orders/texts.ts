@@ -58,13 +58,14 @@ const checksColour = (colour: string, language: Language): string =>
 // The order as it was understood, and what is still needed to send it. `usesChatNumber`: the parcel gets the number they
 // write from, unless they give another. `chestToo`: their chest is wanted as well, but the order doesn't wait for it.
 // `colour`: one they asked for that isn't recorded. `cash`: they want to pay on delivery. `offered`: the shop lets them
-// (settings: cashOnDelivery); otherwise the team decides.
-type Opening = { usesChatNumber?: boolean; chestToo?: boolean; colour?: string; cash?: boolean; offered?: boolean };
-export function orderOpening(lines: readonly SavedLine[], missing: readonly Missing[], language: Language, { usesChatNumber = false, chestToo = false, colour, cash = false, offered = false }: Opening = {}): string {
+// (settings: cashOnDelivery); otherwise the team decides. `stock`: that they can have it (agent/stock.ts); a size nobody
+// recorded is still to be looked for.
+type Opening = { usesChatNumber?: boolean; chestToo?: boolean; colour?: string; cash?: boolean; offered?: boolean; stock?: string };
+export function orderOpening(lines: readonly SavedLine[], missing: readonly Missing[], language: Language, { usesChatNumber = false, chestToo = false, colour, cash = false, offered = false, stock }: Opening = {}): string {
   const pieces = lines.map((line, index) => `${lines.length > 1 ? `${index + 1}. ` : ""}*${line.name}* (${line.sku})${fitted(line, language)}${line.quantity > 1 ? ` × ${line.quantity}` : ""}: ${price(line)}`);
   return [
     { en: "Sure! Here's your order:", roman_ur: "Ji zaroor! Aap ka order:", ur: "جی ضرور! آپ کا آرڈر:" }[language],
-    [...pieces, ...(colour ? [checksColour(colour, language)] : [])].join("\n"),
+    [...pieces, ...(stock ? [stock] : []), ...sizesToCheck(lines, language), ...(colour ? [checksColour(colour, language)] : [])].join("\n"),
     `${{ en: "To send it, please write here:", roman_ur: "Order bhejne ke liye yahan likh dein:", ur: "آرڈر بھیجنے کے لیے یہاں لکھ دیں:" }[language]}\n${listed(missing, language, chestToo)}`,
     cash && offered
       ? { en: "Then you'll get the total here, and you pay the courier when the parcel arrives.", roman_ur: "Phir total yahin mil jayega, aur paise parcel milne par courier ko dene honge.", ur: "پھر کل رقم یہیں مل جائے گی، اور پیسے پارسل ملنے پر کوریئر کو دینے ہوں گے۔" }[language]
@@ -116,6 +117,7 @@ const checksSize = (line: SavedLine, language: Language): string =>
     roman_ur: `${line.name} ka size ${line.size} team bhejne se pehle check karegi.`,
     ur: `${line.name} کا سائز ${line.size} ٹیم بھیجنے سے پہلے چیک کرے گی۔`,
   })[language];
+const sizesToCheck = (lines: readonly SavedLine[], language: Language): string[] => lines.filter(needsSizeCheck).map((line) => checksSize(line, language));
 
 // Their chest isn't known yet, and the order can go on without it.
 export const chestWanted: Lines = {
@@ -139,13 +141,13 @@ export const chestNoted = (number: number, chest: number, language: Language): s
     ur: `شکریہ! آپ کا سینہ (${chest} انچ) آرڈر #${number} کے ساتھ لکھ لیا ہے۔`,
   })[language];
 
-// `about`: what else to say about the pieces, before the line on corrections.
-export function orderSummary(order: SavedOrder, language: Language, about: readonly string[] = []): string {
+// `about`: what else to say about the pieces, before the line on corrections. `stock`: that they can have them.
+export function orderSummary(order: SavedOrder, language: Language, about: readonly string[] = [], stock?: string): string {
   const labels = { ...PARCEL[language], ...LABELS[language] };
   const { details, deliveryFeePkr: fee } = order;
   const delivery = fee === null ? labels.laterCharge : fee === 0 ? labels.free : formatPrice(fee);
   const { colour } = wishesIn(details.note);
-  const checked = [...order.lines.filter(needsSizeCheck).map((line) => checksSize(line, language)), ...(colour ? [checksColour(colour, language)] : [])];
+  const checked = [...(stock ? [stock] : []), ...sizesToCheck(order.lines, language), ...(colour ? [checksColour(colour, language)] : [])];
   return [
     [
       `*${labels.title} #${order.number}*`,

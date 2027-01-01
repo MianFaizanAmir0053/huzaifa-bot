@@ -31,6 +31,19 @@ describe("taking an order", () => {
     expect(changed!.alert).toBeUndefined();
   });
 
+  it("says that the pieces are in stock, with the size that is still to be looked for, until they have paid", async () => {
+    const { desk } = setup({ checkedNow: true });
+    const opened = await (await desk()).take([M, lineFor(plainHoodie, "L", 1, GUIDE)!]);
+    expect(opened!.messages[0]).toMatch(/Rs 2,500\n✅ Sab stock mein hain \(abhi check kiya hai\)\nZara Hoodie ka size L team bhejne se pehle check karegi\.\n\n/);
+    const summed = await (await desk()).hear(DETAILS);
+    expect(summed!.messages[0]).toContain("\n\n✅ Sab stock mein hain (abhi check kiya hai)\nZara Hoodie ka size L team bhejne se pehle check karegi.\n");
+    await (await desk()).hear("", picture);
+    const later = await (await desk()).hear("Address: House 9, Street 3, Gulberg, Lahore");
+    expect(later!.messages.join("\n")).not.toContain("stock mein");
+    // Without word from the till: only what the data says.
+    expect((await (await setup().desk()).take([M]))!.messages[0]).toMatch(/Rs 2,500\n✅ Stock mein hai\n\n/);
+  });
+
   it("asks only for what is missing", async () => {
     const { desk } = setup();
     await (await desk()).take([M]);
