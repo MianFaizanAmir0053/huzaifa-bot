@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isUnknownSize, sizeKey } from "../catalog/admin/validation";
+import { sizesOf } from "../catalog/last-piece";
 import type { CatalogItem } from "../catalog/search";
 import { hasProof, onlyRepeats, PROOF_FILTER, proofTimes, settlements, TAKEN_UP_AGAIN } from "./notes";
 import { fromRow, type OrderLine, type OrderStatus, type SavedOrder } from "./order";
@@ -27,10 +28,12 @@ export const holdsPieces = (order: Pick<SavedOrder, "status" | "internalNote">):
   ["confirmed", "packed"].includes(order.status) || ((order.status === "placed" || (order.status === "draft" && hasProof(order))) && !onlyRepeats(order));
 
 // The size of a product that a piece of an order is taken from. The shop may have recorded the sizes since somebody
-// ordered one that it didn't know: then it is the one they asked for.
+// ordered one that it didn't know: then it is the one they asked for. And the other way round: a size that was noted for
+// the last piece goes when new ones arrive, and the piece is one of those whose size nobody knows.
 export function sizeIn<Size extends { size: string; normalizedSize: string }>(sizes: readonly Size[], { size, variant }: Wanted): Size | undefined {
   const same = sizes.find(({ normalizedSize }) => normalizedSize.toLowerCase() === variant.toLowerCase());
-  if (same || !isUnknownSize(variant)) return same;
+  if (same) return same;
+  if (!isUnknownSize(variant)) return sizes.find(({ normalizedSize }) => isUnknownSize(normalizedSize));
   return size === null ? (sizes.length === 1 ? sizes[0] : undefined) : sizes.find((one) => sizeKey(one.size) === sizeKey(size));
 }
 
@@ -57,7 +60,9 @@ type Variants = Stocked["variants"];
 const pieces = (holds: readonly Hold[]): number => holds.reduce((sum, { quantity }) => sum + quantity, 0);
 
 // A product's sizes with what can still be sold of each.
-export function withoutHeld(productId: string, variants: Variants, holds: Holds): Variants {
+export function withoutHeld(productId: string, rows: Variants, holds: Holds): Variants {
+  const sizes = sizesOf(rows);
+  const variants = sizes.length === 1 && rows.length > 1 ? sizes.map((size) => ({ ...size, last: true as const })) : sizes;
   const bySize = new Map<Variants[number], Hold[]>();
   for (const { id, number, quantity, ...wanted } of holds.get(productId) ?? []) {
     const size = sizeIn(variants, wanted);

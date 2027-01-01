@@ -273,10 +273,20 @@ function sizeFact(product: CatalogItem, rawSize: string, language: Language, nam
   // "7-8 years" as it's written, not "78YEARS".
   const wanted = byAge ?? rawSize.trim();
   const shown = /\d\D+\d|year|month/i.test(wanted) ? wanted : normalizeSize(wanted);
+  const last = lastSize(product);
+  if (!variant && last) return last.stockQty > 0 ? onlyLeft(last.size, language, named) : sizeLabels[language].no(shown, named);
   const labels = sizeLabels[language];
   if (hasUnknownSizes(product) && !variant?.stockQty) return labels.unknown(variant?.size ?? shown, named);
   if (!variant) return labels.never(shown, named);
   return variant.stockQty > 0 ? labels.yes(variant.size, named) : labels.no(variant.size, named);
+}
+
+// What is left is in one size, which was noted for it (catalog/last-piece.ts). In which others it came, nobody knows.
+const lastSize = (product: CatalogItem) => product.variants.find(({ last }) => last);
+function onlyLeft(size: string, language: Language, named: string | undefined): string {
+  if (language === "ur") return `${named ? `*${named}* میں ` : ""}صرف ${size} سائز بچا ہے`;
+  if (language === "roman_ur") return `${named ? `*${named}* mein ` : ""}sirf ${size} size bacha hai`;
+  return `${named ? `*${named}*: ` : ""}only size ${size} is left`;
 }
 
 // {{sizes:P1}}: every size in stock right now, from the database.
@@ -579,13 +589,14 @@ type RenderContext = {
   named: Set<string>;
 };
 
-// "{{size:P1:L}}, aur {{sizes:P1}}" of a piece without recorded sizes would say twice that the team checks them.
-const SIZES_TAG = /[\s,،;]*(?:(?<![\p{L}\p{N}])(?:lekin|magar|but|and|aur|لیکن|مگر|اور)\s+)?\{\{\s*sizes\s*:\s*([A-Za-z0-9]+)\s*\}\}/giu;
+// "{{size:P1:L}}, aur {{sizes:P1}}" of a piece without recorded sizes would say twice that the team checks them, and of
+// one with a single size left, twice which one that is.
+const SIZES_TAG = /[\s,،;]*(?:(?<![\p{L}\p{N}])(?:lekin|magar|but|and|aur|لیکن|مگر|اور)(?:\s+it['’]s)?\s+)?\{\{\s*sizes\s*:\s*([A-Za-z0-9]+)\s*\}\}/giu;
 function withoutRepeatedCheck(text: string, input: ComposeInput): string {
   const asked = new Set([...text.matchAll(TAG)].filter((match) => match[1]!.toLowerCase() === "size").map((match) => match[2]!.toUpperCase()));
   const repeated = (ref: string) => {
     const product = input.refs.byRef.get(ref.toUpperCase());
-    return asked.has(ref.toUpperCase()) && Boolean(product && hasUnknownSizes(product) && !inStockSizes(product).length);
+    return asked.has(ref.toUpperCase()) && Boolean(product && (lastSize(product) || (hasUnknownSizes(product) && !inStockSizes(product).length)));
   };
   return text.replace(SIZES_TAG, (match: string, ref: string) => (repeated(ref) ? "" : match)).replace(/^[\s,،;]+(?=\{\{)/u, "");
 }

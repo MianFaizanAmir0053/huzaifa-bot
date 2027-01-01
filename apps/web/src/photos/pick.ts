@@ -11,6 +11,21 @@ export const isExactly = (product: { name: string; sku: string }, typed: string)
   return text !== "" && (plain(product.name) === text || plain(product.sku) === text);
 };
 
+const wordsOf = (text: string): string[] => text.toLowerCase().replace(/['’]/g, "").match(/[\p{L}\p{N}]+/gu) ?? [];
+
+// For a list that is on the phone already: every typed word is in the code, the name, the kind or the colour. The product
+// whose exact name or code it is comes first.
+export function matching<T extends { name: string; sku: string; category: string; color: string | null }>(products: readonly T[], typed: string): T[] {
+  const wanted = wordsOf(typed);
+  return products
+    .filter(({ sku, name, category, color }) => {
+      const words = wordsOf([sku, name, category, color].join(" "));
+      // "tshirt" is in "T-Shirt" too.
+      return wanted.every((word) => words.some((one) => one.includes(word)) || (word.length > 3 && words.join("").includes(word)));
+    })
+    .sort((a, b) => Number(isExactly(b, typed)) - Number(isExactly(a, typed)));
+}
+
 export type Picked<T> = { items: T[]; total: number; closest: boolean; corrected: string | null };
 
 // Nothing typed: the products that still need a photo, most in stock first. Typed: the website's own search, with the

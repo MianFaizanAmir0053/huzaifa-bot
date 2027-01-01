@@ -3,8 +3,9 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { CONFIG_BUCKET, ensureConfigBucket, isNotFound } from "../shop/settings-store";
 
 // The private link workers open to add photos (/photos/<key>). Whoever has it can add photos to products and undo
-// their own, nothing else. The owner makes a new one on the Products page, which stops the old one. Kept as a small
-// private file next to the shop settings, so no migration is needed.
+// their own, and note the size of a product's last piece (sizes.ts), nothing else. The owner makes a new one on the
+// Products page, which stops the old one. Kept as a small private file next to the shop settings, so no migration is
+// needed.
 const OBJECT = "photo-link.json";
 const CACHE_MS = 10_000;
 

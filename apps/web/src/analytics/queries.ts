@@ -1,4 +1,6 @@
 import "server-only";
+import { readAllProducts } from "../catalog/admin/catalog-data";
+import { sizesOf } from "../catalog/last-piece";
 import { isMissingSchema } from "../catalog/repository";
 import { createSupabaseServerClient } from "../lib/supabase/server";
 import { groupCustomers, type Customer, type CustomerOrderRow } from "./customers";
@@ -41,14 +43,23 @@ async function loadReport({ from, to }: Period): Promise<Report | null> {
   return readReport(data);
 }
 
+// "Ask us" without a piece, beside the size that was noted for the last one (catalog/last-piece.ts). The database counts
+// it among the sizes that are sold out, but it isn't one: the inventory page leaves it out as well.
+async function countPlaceholders(): Promise<number> {
+  const products = await readAllProducts<{ product_variants: { normalized_size: string; stock_qty: number }[] }>("id, product_variants(normalized_size, stock_qty)", { column: "status", in: ["active"] });
+  return products.reduce((sum, { product_variants: rows }) => sum + rows.length - sizesOf(rows).length, 0);
+}
+
 // Null while the database doesn't have the function yet.
 export async function loadReports(range: ReportRange): Promise<Reports | null> {
-  const [current, previous, started, placed] = await Promise.all([
+  const [report, previous, started, placed, placeholders] = await Promise.all([
     loadReport(range),
     loadReport(range.previous),
     readOrders<StepRow>("status, summary_fingerprint, placed_at, shipped_at, delivered_at", { when: "created_at", period: range }),
     readOrders<SoldRow>("status, order_items(size_label, quantity)", { when: "placed_at", period: range }),
+    countPlaceholders(),
   ]);
+  const current = report && { ...report, inventory: { ...report.inventory, outSizes: Math.max(0, report.inventory.outSizes - placeholders) } };
   // The orders that count as sold for store_analytics.
   const sold = placed.filter(({ status }) => status !== "draft" && status !== "cancelled").flatMap((order) => order.order_items);
   return current && previous ? { current, previous, steps: countSteps(started), sizes: sizesSold(sold.map((item) => ({ label: item.size_label, units: item.quantity }))) } : null;

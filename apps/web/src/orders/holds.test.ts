@@ -69,6 +69,37 @@ describe("a piece that was ordered before the shop had recorded its sizes", () =
   });
 });
 
+describe("a last piece whose size was noted", () => {
+  const ASK_US = { size: "Ask us", normalizedSize: "ASKUS" };
+  const L = { size: "L", normalizedSize: "L" };
+  const noted = (left = 1) => [{ ...ASK_US, stockQty: 0 }, { ...L, stockQty: left }];
+  const ordered = (size: string | null, variant: string) => holdsOf([holding(1, "placed", 1, { lines: [{ productId: hoodie.id, size, variant, quantity: 1 }] })], NOW);
+  const none = holdsOf([], NOW);
+
+  it("is the only size there is, in stock or sold", () => {
+    expect(withoutHeld(hoodie.id, noted(), none)).toEqual([{ ...L, stockQty: 1, last: true }]);
+    expect(withoutHeld(hoodie.id, noted(0), none)).toEqual([{ ...L, stockQty: 0, last: true }]);
+    // Nothing of the sort: one size, sizes that are all known, and more pieces of unknown size.
+    for (const sizes of [[{ ...L, stockQty: 1 }], [{ ...ASK_US, stockQty: 0 }], [{ ...L, stockQty: 1 }, { size: "M", normalizedSize: "M", stockQty: 0 }], [{ ...ASK_US, stockQty: 2 }, { ...L, stockQty: 1 }]]) {
+      expect(withoutHeld(hoodie.id, sizes, none)).toEqual(sizes);
+    }
+  });
+
+  it("is set aside for who ordered it, also before its size was known", () => {
+    for (const holds of [ordered("L", "L"), ordered("L", "ASKUS"), ordered(null, "ASKUS")]) {
+      const variants = withoutHeld(hoodie.id, noted(), holds);
+      expect(variants).toEqual([{ ...L, stockQty: 0, last: true, setAside: { counted: 1, orders: [{ id: "o1", number: 1, quantity: 1 }] } }]);
+      expect(forOrder({ ...hoodie, variants }, "o1").variants).toEqual([{ ...L, stockQty: 1, last: true }]);
+    }
+    // They asked for another size than it turned out to have.
+    expect(withoutHeld(hoodie.id, noted(), ordered("M", "ASKUS"))[0]!.stockQty).toBe(1);
+  });
+
+  it("stays theirs among new pieces of unknown size", () => {
+    expect(withoutHeld(hoodie.id, [{ ...ASK_US, stockQty: 4 }], ordered("L", "L"))).toMatchObject([{ size: "Ask us", stockQty: 3, setAside: { counted: 4 } }]);
+  });
+});
+
 describe("the last piece, as an order sees it", () => {
   const product = (orders: HoldingOrder[], counted: number) => ({ ...hoodie, variants: withoutHeld(hoodie.id, hoodie.variants.map((variant) => ({ ...variant, stockQty: counted })), holdsOf(orders, NOW)) });
   const seenBy = (id: string, orders: HoldingOrder[], counted: number) => forOrder(product(orders, counted), id).variants.find(({ size }) => size === "L")!.stockQty;

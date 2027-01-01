@@ -6,8 +6,9 @@ import { savePosReport } from "@/pos/store";
 export const runtime = "nodejs";
 
 // The program on the shop PC reports the till's stock and prices (Candela POS). They replace ours for every code we know;
-// names, photos and sizes stay as they are. The bot answers with them at once, the website within 20 seconds (it keeps a
-// copy of the catalog that long: storefront/catalog.ts).
+// names, photos and sizes stay as they are, but for the size of a last piece once new ones arrive (photos/sizes.ts). The
+// bot answers with them at once, the website within 20 seconds (it keeps a copy of the catalog that long:
+// storefront/catalog.ts).
 export async function POST(request: Request): Promise<Response> {
   let secret;
   let supabase;

@@ -1,4 +1,5 @@
 import type { PostgrestError, SupabaseClient } from "@supabase/supabase-js";
+import { sizesOf } from "../catalog/last-piece";
 import { listed } from "../lib/listed";
 import { sizeIn } from "./holds";
 import { claimedPaid, courierOwes, receivedLine, receivedPkr, settledLine, TAKEN_UP_AGAIN, unchecked, withNote, withTeamNote } from "./notes";
@@ -72,13 +73,13 @@ export async function dispatch(client: SupabaseClient, order: SavedOrder, tracki
   return sent.error ? sent : count(client, order, "lowered");
 }
 
-type Variant = { id: string; product_id: string; size_label: string; normalized_size: string };
+type Variant = { id: string; product_id: string; size_label: string; normalized_size: string; stock_qty: number };
 
 // Takes an order's pieces off the count, or puts them back. The remark names those it couldn't do that for.
 async function count(client: SupabaseClient, order: SavedOrder, how: "lowered" | "raised"): Promise<Outcome> {
   const lines = order.lines.filter(({ productId }) => productId);
   if (!lines.length) return {};
-  const { data, error } = await client.from("product_variants").select("id, product_id, size_label, normalized_size").in("product_id", [...new Set(lines.map(({ productId }) => productId))]).returns<Variant[]>();
+  const { data, error } = await client.from("product_variants").select("id, product_id, size_label, normalized_size, stock_qty").in("product_id", [...new Set(lines.map(({ productId }) => productId))]).returns<Variant[]>();
   if (error) failed("reading the sizes", order.id, error);
   const changes = new Map<string, { quantity: number; names: string[] }>();
   // Of a product that was deleted there is nothing to count. One that is there without this size needs a look.
@@ -86,7 +87,7 @@ async function count(client: SupabaseClient, order: SavedOrder, how: "lowered" |
   const failures: string[] = [];
   for (const line of lines) {
     const name = `${line.name}${line.size ? ` (${line.size})` : ""}`;
-    const sizes = (data ?? []).filter((row) => row.product_id === line.productId).map((row) => ({ id: row.id, size: row.size_label, normalizedSize: row.normalized_size }));
+    const sizes = sizesOf((data ?? []).filter((row) => row.product_id === line.productId)).map((row) => ({ id: row.id, size: row.size_label, normalizedSize: row.normalized_size }));
     const size = sizeIn(sizes, line);
     if (error) failures.push(name);
     else if (size) changes.set(size.id, { quantity: (changes.get(size.id)?.quantity ?? 0) + line.quantity, names: [...(changes.get(size.id)?.names ?? []), name] });

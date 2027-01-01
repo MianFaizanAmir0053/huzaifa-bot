@@ -1,4 +1,4 @@
-// The workers' photo page: what it lists and what saving a photo answers.
+// The workers' page, its photos and its sizes: what it lists and what saving answers.
 
 export type PhotoProduct = {
   id: string;
@@ -13,6 +13,16 @@ export type PhotoProduct = {
   image: string | null;
 };
 
+// A product with one piece left, whose size nobody had recorded.
+export type SizeProduct = Omit<PhotoProduct, "photos"> & {
+  // The sizes that such a piece usually comes in.
+  sizes: string[];
+  // The one that was noted for it.
+  noted: string | null;
+};
+// As long as the admin's own sizes may be.
+export const MAX_SIZE_LENGTH = 30;
+
 export type PhotoPicks = {
   products: PhotoProduct[];
   total: number;
@@ -23,7 +33,7 @@ export type PhotoPicks = {
   all: number;
 };
 
-// What the person sending the photo may be told.
+// What the person sending the photo or the size may be told.
 export class PhotoError extends Error {}
 
 export type SavedPhoto = { imageId: string; added: boolean };

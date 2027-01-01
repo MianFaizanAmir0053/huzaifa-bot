@@ -3,6 +3,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { productImagePublicUrl } from "@/lib/supabase/service";
 import { loadHolds, setAsideOf } from "../../orders/holds";
 import { readStoredSuggestion, type StoredSuggestion } from "../image-suggestions";
+import { notedIn, sizesOf } from "../last-piece";
 import { readAllProducts, readStoreFields, readWithStoreColumns, type StoreColumns } from "./catalog-data";
 import type { InventoryRow } from "./inventory";
 import type { CsvProduct } from "./product-csv";
@@ -42,6 +43,8 @@ export type AdminProduct = {
   totalStock: number;
   images: AdminProductImage[];
   variants: AdminProductVariant[];
+  // The size that was noted for the last piece (catalog/last-piece.ts).
+  notedSize: string | null;
 };
 
 type ProductRow = StoreColumns & {
@@ -82,14 +85,15 @@ const sumStock = (variants: readonly { stock_qty: number }[]) => variants.reduce
 
 type SummaryRow = Pick<ProductRow, "id" | "sku" | "name" | "category" | "color" | "price_pkr" | "status" | "updated_at"> & {
   created_at: string;
-  product_variants: { stock_qty: number }[];
+  product_variants: { normalized_size: string; stock_qty: number }[];
 };
 
 // One page of products matching the filters, and every category there is. Photos are only read for that page.
 export async function listAdminProducts(params: ListParams): Promise<{ page: Page<AdminProductSummary>; categories: string[]; totalProducts: number }> {
-  const rows = await readAllProducts<SummaryRow>("id, sku, name, category, color, price_pkr, status, created_at, updated_at, product_variants(stock_qty)");
-  const products = rows.map(
-    (row): AdminProductSummary => ({
+  const rows = await readAllProducts<SummaryRow>("id, sku, name, category, color, price_pkr, status, created_at, updated_at, product_variants(normalized_size, stock_qty)");
+  const products = rows.map((row): AdminProductSummary => {
+    const sizes = sizesOf(row.product_variants);
+    return {
       id: row.id,
       sku: row.sku,
       name: row.name,
@@ -101,12 +105,12 @@ export async function listAdminProducts(params: ListParams): Promise<{ page: Pag
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       thumbnailUrl: null,
-      sizeCount: row.product_variants.length,
-      sizesInStock: row.product_variants.filter((variant) => variant.stock_qty > 0).length,
-      totalStock: sumStock(row.product_variants),
-      lowStock: row.product_variants.some((variant) => variant.stock_qty <= LOW_STOCK),
-    }),
-  );
+      sizeCount: sizes.length,
+      sizesInStock: sizes.filter((size) => size.stock_qty > 0).length,
+      totalStock: sumStock(sizes),
+      lowStock: sizes.some((size) => size.stock_qty <= LOW_STOCK),
+    };
+  });
   const page = paginate(sortProducts(filterProducts(products, params), params.sort), params.page);
   const thumbnails = await loadThumbnails(page.items.map((product) => product.id));
   return {
@@ -170,6 +174,7 @@ export async function getAdminProduct(productId: string): Promise<AdminProduct |
         stockQty: variant.stock_qty,
         variantSku: variant.variant_sku,
       })),
+    notedSize: notedIn(data.product_variants)?.noted.size_label ?? null,
   };
 }
 
@@ -213,7 +218,7 @@ export async function listInventory(): Promise<InventoryRow[]> {
     .sort((a, b) => a.sku.localeCompare(b.sku, "en", { numeric: true }))
     .flatMap((row) => {
       const setAside = setAsideOf(row.id, row.product_variants.map((variant) => ({ size: variant.size_label, normalizedSize: variant.normalized_size, stockQty: variant.stock_qty })), holds);
-      return [...row.product_variants]
+      return sizesOf(row.product_variants)
         .sort((a, b) => compareSizes(a.normalized_size, b.normalized_size))
         .map((variant) => ({
           variantId: variant.id,

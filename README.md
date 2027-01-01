@@ -128,7 +128,7 @@ pnpm build
 - **Products** — search, filter and sort; create, edit, duplicate, add another colour, delete; bulk publish, price change, feature and delete; sale price, featured, images (direct-to-storage upload), sizes and stock, Gemini image suggestions, meaning-search index; CSV export
 - **Inventory** — every size with quick stock edits, the pieces set aside for orders, low and sold-out filters, retail value
 - **Import** — CSV or pasted lines plus photos, with a preview
-- **Workers' photo page** (`/photos/<key>`, link under Products) — staff add photos and choose the product by name or code, without signing in. The link only allows adding photos and undoing them within the hour; making a new one stops the old one
+- **Workers' photo page** (`/photos/<key>`, link under Products) — staff add photos and choose the product by name or code, without signing in. Under **Sizes** they note which size the last piece of a product has, where nobody recorded it (`apps/web/src/photos/sizes.ts`). The link only allows adding photos and undoing them within the hour, and noting those sizes and undoing that; making a new one stops the old one
 - **Website** — announcement bar, front-page text, the bot's WhatsApp number for the order buttons, contact links and size guide
 - **Conversations** — who needs a person, message history, lead status, private notes, Resume bot, delete customer data
 - **WhatsApp** — QR linking, connection status, restart/unlink

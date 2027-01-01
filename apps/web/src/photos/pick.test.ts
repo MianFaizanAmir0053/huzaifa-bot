@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CatalogItem } from "../catalog/search";
-import { imageTypeOf, isExactly, pickProducts } from "./pick";
+import { imageTypeOf, isExactly, matching, pickProducts } from "./pick";
 
 const item = (sku: string, name: string, stock: number, category = "jeans"): CatalogItem => ({
   id: sku,
@@ -58,6 +58,30 @@ describe("isExactly", () => {
     expect(isExactly({ name: "Nike Hoodie", sku: "NIK01" }, "nik01")).toBe(true);
     expect(isExactly({ name: "Nike Hoodie", sku: "NIK01" }, "nike")).toBe(false);
     expect(isExactly({ name: "", sku: "" }, " ")).toBe(false);
+  });
+});
+
+describe("matching", () => {
+  const shirt = { ...item("TS9", "Plain T-Shirt", 1, "t-shirt"), color: "Navy" };
+  const all = [...items, shirt];
+  const found = (typed: string) => matching(all, typed).map(({ sku }) => sku);
+
+  it("looks for each word in the code, the name, the kind and the colour", () => {
+    expect(found("")).toEqual(all.map(({ sku }) => sku));
+    expect(found("le5")).toEqual(["LE50", "LE51"]);
+    expect(found("hoodie nike")).toEqual(["NIK01", "NIK02"]);
+    expect(found("navy")).toEqual(["TS9"]);
+    expect(found("nike jeans")).toEqual([]);
+  });
+
+  it("doesn't mind how a word is written", () => {
+    expect(found("LEVIS black")).toEqual(["LE50", "LE51"]);
+    for (const typed of ["tshirt", "t shirt", "T-SHIRT"]) expect(found(typed), typed).toEqual(["TS9"]);
+  });
+
+  it("puts the one that was meant first", () => {
+    const codes = [item("150", "Jeans", 1), item("50", "Jeans", 1), item("500", "Jeans", 1)];
+    expect(matching(codes, "50").map(({ sku }) => sku)).toEqual(["50", "150", "500"]);
   });
 });
 

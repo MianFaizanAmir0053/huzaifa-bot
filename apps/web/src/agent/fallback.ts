@@ -1,5 +1,5 @@
 import type { Language } from "@huzaifa/contracts";
-import { garmentSaid, hasProductIntent, hasSizeInStock, hasUnknownSizes, isInStock, type CatalogItem, type CatalogOverview, type SearchFilters, type SearchResult } from "../catalog/search";
+import { garmentSaid, hasProductIntent, hasSizeInStock, hasUnknownSizes, inStockSizes, isInStock, type CatalogItem, type CatalogOverview, type SearchFilters, type SearchResult } from "../catalog/search";
 import { traitsOf } from "../catalog/traits";
 import { asksForAccounts } from "../orders/words";
 import type { ShopStatus } from "../shop/settings";
@@ -462,11 +462,19 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
     showProducts = input.followUp.refs.slice(0, 3);
     messages.push(pick({ en: "Here's the price 👇", roman_ur: "Ji, qeemat ye hai 👇", ur: "جی، قیمت یہ ہے 👇" }, language));
   };
+  // Where a single size is left there is nothing to pick: "Ye size chahiye ho to yahan se order kar dein".
+  const onlySize = (ref: string): string | undefined => {
+    const [size, another] = inStockSizes(input.refs.byRef.get(ref)!);
+    if (!size || another) return undefined;
+    return orderable(ref)
+      ? pick({ en: `If that size fits you, order it here: {{order:${ref}:${size}}}`, roman_ur: `Ye size chahiye ho to yahan se order kar dein: {{order:${ref}:${size}}}`, ur: `یہ سائز چاہیے ہو تو یہاں سے آرڈر کر دیں: {{order:${ref}:${size}}}` }, language)
+      : pick({ en: "Would that size fit you?", roman_ur: "Ye size chahiye ho to bata dein.", ur: "یہ سائز چاہیے ہو تو بتا دیں۔" }, language);
+  };
   // "M size abhi khatam hai, lekin S aur L size available hain", and the page to pick one of those.
   const otherSizes = (ref: string, size: string): string[] => [
     ...asLetter(size),
     pick({ en: `{{size:${ref}:${size}}}, but it's {{sizes:${ref}}}.`, roman_ur: `{{size:${ref}:${size}}}, lekin {{sizes:${ref}}}.`, ur: `{{size:${ref}:${size}}}، لیکن {{sizes:${ref}}}۔` }, language),
-    orderable(ref)
+    onlySize(ref) ?? (orderable(ref)
       ? pick(
           {
             en: `If one of those fits you, pick it and order here: {{order:${ref}}}`,
@@ -475,7 +483,7 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
           },
           language,
         )
-      : pick({ en: "Would one of those fit you?", roman_ur: "Inmein se koi size chahiye ho to bata dein.", ur: "ان میں سے کوئی سائز چاہیے ہو تو بتا دیں۔" }, language),
+      : pick({ en: "Would one of those fit you?", roman_ur: "Inmein se koi size chahiye ho to bata dein.", ur: "ان میں سے کوئی سائز چاہیے ہو تو بتا دیں۔" }, language)),
   ];
 
   if (input.sizeFirst) {

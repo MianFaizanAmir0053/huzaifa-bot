@@ -198,6 +198,15 @@ describe("dispatch", () => {
     expect(rpc.mock.calls).toEqual([["adjust_variant_stock", { p_variant_id: "v1", p_delta: -2 }], ["adjust_variant_stock", { p_variant_id: "v2", p_delta: -2 }]]);
   });
 
+  it("takes the last piece off the size that was noted for it, not off the empty place beside it", async () => {
+    const noted = [{ id: "v0", product_id: HOODIE.productId, size_label: "Ask us", normalized_size: "ASKUS", stock_qty: 0 }, { ...SIZES[0]!, stock_qty: 1 }];
+    for (const line of [HOODIE, { ...HOODIE, variant: "ASKUS" }, { ...HOODIE, size: null, variant: "ASKUS" }]) {
+      const { client, rpc } = database({ ...order, lines: [line] }, { sizes: noted });
+      expect(await dispatch(client, { ...order, lines: [line] }, "TCS 123", NOW)).toEqual({});
+      expect(rpc.mock.calls).toEqual([["adjust_variant_stock", { p_variant_id: "v1", p_delta: -1 }]]);
+    }
+  });
+
   it("leaves the count alone when the order wasn't there to send", async () => {
     for (const status of ["placed", "shipped", "cancelled"] as const) {
       const { client, rpc } = database({ ...order, status }, { sizes: SIZES });

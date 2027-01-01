@@ -3,8 +3,10 @@ import { listCustomers, loadReports } from "./queries";
 import { parseRange } from "./ranges";
 
 const client = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn() }));
+const readAllProducts = vi.hoisted(() => vi.fn());
 vi.mock("server-only", () => ({}));
 vi.mock("../lib/supabase/server", () => ({ createSupabaseServerClient: async () => client }));
+vi.mock("../catalog/admin/catalog-data", () => ({ readAllProducts }));
 
 type Failure = { code: string; message: string };
 
@@ -42,6 +44,7 @@ const range = parseRange({ range: "7" }, new Date("2026-12-28T10:00:00Z"));
 
 beforeEach(() => {
   client.rpc.mockReset().mockResolvedValue({ data: report, error: null });
+  readAllProducts.mockReset().mockResolvedValue([]);
 });
 
 describe("listCustomers", () => {
@@ -88,6 +91,15 @@ describe("loadReports", () => {
     expect(sizes.slice(0, 2)).toEqual([{ label: "M", units: 8 }, { label: "XL", units: 4 }]);
     expect(sizes).toHaveLength(10);
     expect(sizes).toContainEqual({ label: "S", units: 1 });
+  });
+
+  it("doesn't take the empty place beside a noted size for one that is sold out", async () => {
+    ordersAre([]);
+    client.rpc.mockResolvedValue({ data: { ...report, inventory: { units: 2, value: 2, lowSizes: 1, outSizes: 4 } }, error: null });
+    const size = (normalized_size: string, stock_qty: number) => ({ normalized_size, stock_qty });
+    // One noted, one sold since it was, and one that is sold out without anybody knowing its size.
+    readAllProducts.mockResolvedValue([[size("ASKUS", 0), size("L", 1)], [size("M", 0), size("ASKUS", 0)], [size("ASKUS", 0)]].map((product_variants) => ({ product_variants })));
+    expect((await loadReports(range))!.current.inventory).toEqual({ units: 2, value: 2, lowSizes: 1, outSizes: 2 });
   });
 
   it("knows a database without the function from one that failed", async () => {
