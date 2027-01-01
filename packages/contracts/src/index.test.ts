@@ -7,6 +7,7 @@ import {
   MediaUploadRequestSchema,
   VoiceNoteResultSchema,
   VoiceNoteSchema,
+  WaitingRequestSchema,
 } from "./index.js";
 
 describe("InboundMessageSchema", () => {
@@ -152,5 +153,16 @@ describe("agent-era contracts", () => {
     const { OwnerMessageSchema } = await import("./index.js");
     const parsed = OwnerMessageSchema.parse({ messageId: "true_x@lid_1", chatId: "98100@lid", occurredAt: "2026-09-29T10:00:00.000Z", type: "text", text: "Ji main call karta hoon" });
     expect(parsed.alternateChatIds).toEqual([]);
+  });
+});
+
+describe("an answer that has to wait for the AI", () => {
+  it("says when to ask again, and a side that is older leaves it out", () => {
+    const response = { eventId: "e1", duplicate: false, actions: [] };
+    expect(BrainResponseSchema.parse({ ...response, waitMs: 30_000 }).waitMs).toBe(30_000);
+    expect(BrainResponseSchema.parse(response).waitMs).toBeUndefined();
+    expect(BrainResponseSchema.safeParse({ ...response, waitMs: -1 }).success).toBe(false);
+    expect(VoiceNoteResultSchema.parse({ said: null })).toEqual({ said: null });
+    expect(WaitingRequestSchema.parse({})).toEqual({});
   });
 });

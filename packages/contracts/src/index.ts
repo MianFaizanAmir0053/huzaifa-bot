@@ -38,7 +38,9 @@ export const VoiceNoteSchema = z.object({
 export type VoiceNote = z.infer<typeof VoiceNoteSchema>;
 
 // The customer's words; null when nobody could make them out (noise, silence, no AI to listen).
-export const VoiceNoteResultSchema = z.object({ said: z.string().min(1).max(4_000).nullable() });
+// `waitMs`: nobody has listened yet, as the AI's limit is reached or it is overloaded. Ask again after that long.
+const WaitMsSchema = z.number().int().positive().max(60 * 60_000);
+export const VoiceNoteResultSchema = z.object({ said: z.string().min(1).max(4_000).nullable(), waitMs: WaitMsSchema.optional() });
 export type VoiceNoteResult = z.infer<typeof VoiceNoteResultSchema>;
 
 export const InboundMessageSchema = z
@@ -62,6 +64,9 @@ export const InboundMessageSchema = z
     unopened: z.enum(["photo", "voice", "video", "document"]).optional(),
     // The words of the messages they replied to (a product card's caption), oldest first: what "ye wali" is about.
     quoted: z.array(z.string().min(1).max(1_000)).max(3).optional(),
+    // The gateway asks again for an answer that has to wait for the AI (WaitingRequestSchema). Without it, one that the
+    // AI can't write now would never be sent, so the rules write it.
+    canWait: z.boolean().optional(),
   })
   .superRefine((message, context) => {
     if (message.type === "text" && !message.text?.trim() && !message.unopened) {
@@ -107,8 +112,17 @@ export const BrainResponseSchema = z.object({
   duplicate: z.boolean().default(false),
   // Up to 3 short texts + 3 product photos + 1 support alert, with headroom.
   actions: z.array(OutboundActionSchema).max(8),
+  // The answer waits for the AI: its limit is reached or it is overloaded. Ask for it again after that long.
+  waitMs: WaitMsSchema.optional(),
 });
 export type BrainResponse = z.infer<typeof BrainResponseSchema>;
+
+// Customers whose answer waits for the AI. Without a chat: who they are, the next one to try first. With one: its answer
+// (BrainResponse), which may have to wait again.
+export const WaitingRequestSchema = z.object({ chatId: z.string().min(3).max(180).optional() });
+export type WaitingRequest = z.infer<typeof WaitingRequestSchema>;
+export const WaitingChatsSchema = z.object({ chats: z.array(z.string().min(3).max(180)).max(50) });
+export type WaitingChats = z.infer<typeof WaitingChatsSchema>;
 
 // A message the shop owner typed on the bot's own WhatsApp (phone or linked device).
 // The brain records it in the chat history and pauses the bot for that chat.

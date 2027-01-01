@@ -22,6 +22,7 @@ function ChatRow({ chat, view, active }: { chat: ChatSummary; view: View; active
   const needsReply = chat.group === "reply";
   // Its own tab says it already.
   const badge = view === chat.group ? null : needsReply ? "Needs reply" : chat.group === "off" ? "Bot off" : null;
+  const note = chat.reason ?? (chat.waitsForAi ? "Waits for the AI" : null);
   return (
     <li className="border-b">
       <NavLink
@@ -34,10 +35,10 @@ function ChatRow({ chat, view, active }: { chat: ChatSummary; view: View; active
           <span className="shrink-0 text-xs text-muted-foreground">{chat.ago}</span>
         </span>
         <span className="truncate text-sm text-muted-foreground">{chat.preview ? `${SAYS[chat.from ?? "customer"]}${chat.preview}` : "No messages"}</span>
-        {badge || chat.reason ? (
+        {badge || note ? (
           <span className="mt-0.5 flex min-w-0 items-center gap-2 text-sm">
             {badge ? <Badge variant={needsReply ? "default" : "outline"}>{badge}</Badge> : null}
-            {chat.reason ? <span className="truncate">{chat.reason}</span> : null}
+            {note ? <span className="truncate">{note}</span> : null}
           </span>
         ) : null}
       </NavLink>

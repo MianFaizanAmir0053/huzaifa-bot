@@ -169,6 +169,16 @@ export default async function AdminHome() {
         })}
       </section>
 
+      {overview.waitForAi ? (
+        <Alert>
+          <CircleAlert />
+          <AlertTitle>{overview.waitForAi === 1 ? "1 customer waits for the AI" : `${overview.waitForAi} customers wait for the AI`}</AlertTitle>
+          <AlertDescription>
+            Gemini has reached its limit or is overloaded. The bot answers them when it works again, or you reply yourself in <Link href="/admin/conversations?view=on">Conversations</Link>.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       {rulesHeavy ? (
         <Alert>
           <CircleAlert />

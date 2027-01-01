@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { BrainResponse, InboundMessage, Language, OutboundAction } from "@huzaifa/contracts";
 import { embedImage, embedText, GeminiError } from "../ai/gemini";
-import type { AgentRunRecord, BrainRepository } from "../catalog/repository";
+import type { AgentRunRecord, BrainRepository, IngestResult } from "../catalog/repository";
 import { productsByCode } from "../catalog/codes";
 import { hasPhotoWords, narrowPhotoHits, photoWords, type PhotoWords } from "../catalog/photo-words";
 import { CATEGORY_FAMILIES, sameFamily, tokenize } from "../catalog/vocabulary";
@@ -75,6 +75,7 @@ import { ASKS_SIZE_REASON, piecesLeft, soldOutAnswer, stockForOwner, stockLine, 
 import { firstLook, suggestionFor, type Suggestion } from "./suggestions";
 import { shouldRefreshSummary, summarizeConversation } from "./summary";
 import { UNOPENED_REASON, unopenedLine, whereItIs } from "./unopened";
+import { joined, pauseAfter, willAnswerLater, type Waiting, type WaitingStore } from "./waiting";
 
 export { AGENT_PROMPT_VERSION };
 
@@ -182,6 +183,8 @@ const REFERENCE_PHOTOS = 2;
 
 export type OrchestratorDependencies = {
   repository: BrainRepository;
+  // Keeps what the AI can't answer now until it can. Without it the rules answer at once.
+  waiting?: WaitingStore;
   supportChatId: string;
   shop?: ShopSettings;
   // Public URL of a product photo (product-images bucket); cards fall back to text without it.
@@ -458,26 +461,88 @@ function underDiscussion(
   return !shownIn(undelivered) || shownIn(delivered) || namedIn(delivered) ? productId : undefined;
 }
 
+// What the answer to a turn has to know of the messages that waited for the AI (waiting.ts).
+type Waited = {
+  // Those answered with this turn: their words are in its message already.
+  turn: readonly Waiting[];
+  // Stored messages that say nothing to this turn: the ones in it, and later ones that still wait.
+  hidden: ReadonlySet<string>;
+  // Keeps the turn until the AI can answer. Without it, or when it says false, the rules answer.
+  hold?: (held: { errorCode: string; attempts: readonly string[]; latencyMs: number }) => Promise<boolean>;
+};
+
+const idsOf = (ids: readonly (string | null)[]) => new Set(ids.filter((id) => id !== null));
+const triesOf = (turn: readonly Waiting[]) => Math.max(0, ...turn.map(({ tries }) => tries));
+
 export async function processInboundMessage(message: InboundMessage, deps: OrchestratorDependencies): Promise<BrainResponse> {
+  const { repository } = deps;
+  if (isSupportChat(message, deps.supportChatId)) return { eventId: message.eventId, duplicate: false, actions: [] };
+
+  const ingested = await repository.ingestInbound(message);
+  // An older gateway doesn't ask again.
+  const waiting = message.canWait && deps.agent ? deps.waiting : undefined;
+  if (ingested.duplicate) {
+    // Retried after a lost response: resend what this event produced but never got delivered.
+    const replay = await repository
+      .replayPendingActions(message.eventId, { customerChatId: message.chatId, supportChatId: deps.supportChatId, publicUrl: deps.publicUrl ?? (() => "") })
+      .catch(() => []);
+    // If the owner took over since, only the alert to them may still go out, never the bot's reply.
+    const actions = ingested.conversation.state === "human_active" ? replay.filter((action) => action.recipientChatId !== message.chatId) : replay;
+    const waits = !actions.length && (await waiting?.isWaiting(message.eventId).catch(() => false));
+    return { eventId: message.eventId, duplicate: true, actions, ...(waits ? { waitMs: pauseAfter(1, []) } : {}) };
+  }
+
+  // Someone who sends too much at once gets no answer now, so what waits in the chat waits on.
+  const tooFast = (ingested.recentInboundCount ?? 0) > MAX_MESSAGES_PER_MINUTE;
+  const taken = (!tooFast && (await waiting?.takeWith(ingested.conversation.id, message).catch(() => undefined))) || { turn: [], later: [] };
+  const { turn, later } = taken;
+  const unseen = turn.length + later.length;
+  return answerWith(turn, deps, () =>
+    answer(
+      joined([...turn.map((one) => one.message), message]),
+      { ...ingested, firstContact: unseen ? ingested.totalMessages === unseen + 1 : ingested.firstContact },
+      {
+        turn,
+        hidden: idsOf([...turn.map(({ messageId }) => messageId), ...later]),
+        hold: waiting && (async (held) => waiting.keep({ ...held, conversationId: ingested.conversation.id, messageId: ingested.inboundMessageId, message, promptVersion: AGENT_PROMPT_VERSION })),
+      },
+      deps,
+    ),
+  );
+}
+
+// The answer to what has waited longest in a chat, now that the AI may work again. It may have to wait on.
+export async function answerWaiting(chatId: string, deps: OrchestratorDependencies): Promise<BrainResponse> {
+  const nothing: BrainResponse = { eventId: chatId, duplicate: false, actions: [] };
+  const taken = deps.agent ? await deps.waiting?.takeNext(chatId) : null;
+  if (!taken) return nothing;
+  const { turn, later, ingested } = taken;
+  return answerWith(turn, deps, () =>
+    answer(joined(turn.map((one) => one.message)), ingested, { turn, hidden: idsOf([...turn.map(({ messageId }) => messageId), ...later]), hold: async () => true }, deps),
+  );
+}
+
+// Whatever becomes of the turn, the messages in it that had waited are done, or they wait on.
+async function answerWith(turn: readonly Waiting[], deps: OrchestratorDependencies, task: () => Promise<BrainResponse & { attempts?: readonly string[] }>): Promise<BrainResponse> {
+  const { waiting } = deps;
+  const settle = (step: Promise<void> | undefined) => step?.catch((error: unknown) => console.error("Waiting messages not settled", { error }));
+  try {
+    const { attempts, ...response } = await task();
+    if (turn.length) await settle(response.waitMs ? waiting?.again(turn, attempts ?? []) : waiting?.done(turn, "bot"));
+    return response;
+  } catch (error) {
+    if (turn.length) await settle(waiting?.giveBack(turn));
+    throw error;
+  }
+}
+
+async function answer(message: InboundMessage, ingested: IngestResult, waited: Waited, deps: OrchestratorDependencies): Promise<BrainResponse & { attempts?: readonly string[] }> {
   const startedAt = Date.now();
   const now = deps.now?.() ?? new Date();
   const { repository } = deps;
   const shop = deps.shop ?? DEFAULT_SHOP_SETTINGS;
   const publicUrl = deps.publicUrl ?? (() => "");
   const siteUrl = deps.siteUrl?.trim().replace(/\/+$/, "") || undefined;
-
-  if (isSupportChat(message, deps.supportChatId)) return { eventId: message.eventId, duplicate: false, actions: [] };
-
-  const ingested = await repository.ingestInbound(message);
-  if (ingested.duplicate) {
-    // Retried after a lost response: resend what this event produced but never got delivered.
-    const replay = await repository
-      .replayPendingActions(message.eventId, { customerChatId: message.chatId, supportChatId: deps.supportChatId, publicUrl })
-      .catch(() => []);
-    // If the owner took over since, only the alert to them may still go out, never the bot's reply.
-    const actions = ingested.conversation.state === "human_active" ? replay.filter((action) => action.recipientChatId !== message.chatId) : replay;
-    return { eventId: message.eventId, duplicate: true, actions };
-  }
   // Where the bot takes orders, the team hears of every payment, also in a chat that the bot leaves unanswered.
   const written = message.text?.trim() ?? "";
   const { unopened } = message;
@@ -488,7 +553,8 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   if (paused && !mayPay) return { eventId: message.eventId, duplicate: false, actions: [] };
 
   const conversation = ingested.conversation;
-  const turnStart = new Date(startedAt - 2_000).toISOString();
+  // Also while it waited for the AI.
+  const turnStart = waited.turn.map(({ since }) => since).sort()[0] ?? new Date(startedAt - 2_000).toISOString();
   const run: AgentRunRecord = {
     conversationId: conversation.id,
     inboundMessageId: ingested.inboundMessageId,
@@ -506,7 +572,7 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
       // Still reply: losing the delivery record is better than losing the customer's answer.
       console.error("Saving outbound actions failed", { conversationId: conversation.id, error });
     }
-    run.diagnostics = { ...run.diagnostics, actionIds: actions.map((action) => action.actionId) };
+    run.diagnostics = { ...run.diagnostics, actionIds: actions.map((action) => action.actionId), ...(waited.turn.length ? { waited: { messages: waited.turn.length, tries: triesOf(waited.turn) } } : {}) };
     // Diagnostics only; a failed insert must never block the customer's reply.
     await repository.recordAgentRun({ ...run, latencyMs: Date.now() - startedAt }).catch(() => undefined);
     return { eventId: message.eventId, duplicate: false, actions };
@@ -522,12 +588,13 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
 
   const contact = ingested.contact;
   const loadingOrders = deps.orders?.load(conversation.id);
-  const [saved, catalog, chatOrders, tillHeardAt] = await Promise.all([
+  const [recent, catalog, chatOrders, tillHeardAt] = await Promise.all([
     repository.loadRecentMessages(conversation.id, HISTORY_LIMIT),
     repository.loadCatalog(),
     loadingOrders?.catch(() => null),
     repository.stockHeardAt?.().catch(() => null),
   ]);
+  const saved = recent.filter((row) => row.id === ingested.inboundMessageId || !waited.hidden.has(row.id));
   // The name and address they sent for a parcel say nothing about pieces and sizes.
   const parcels = [chatOrders?.open, ...(chatOrders?.earlier ?? [])].map((order) => order?.details);
   const loaded = deps.orders ? withoutTheirDetails(saved, parcels) : saved;
@@ -1713,6 +1780,9 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   const pictureTeamLine = (language: Language) => (handoffPending ? pictureTooLine(language, ofVideo) : teamTopicLine("picture", language, status));
   let agentResult: AgentResult | undefined;
   let rejected: AgentRejectedError | undefined;
+  // Every model call, e.g. "gemini-flash-latest 429 daily quota 612ms": explains slow or rules-only replies.
+  const attempts: string[] = [];
+  let aiComesBack = false;
   if (deps.agent && !onlyUnopened && !onlyDetails && (!order || saysMore(order) || hasPhoto)) {
     const notes: string[] = [];
     if (order)
@@ -1907,8 +1977,6 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
     });
     // Budget counted from when the request arrived, leaving room for the database writes after.
     const budgetMs = Math.min(deps.agent.budgetMs ?? 30_000, TURN_DEADLINE_MS - (Date.now() - startedAt) - 3_000);
-    // Every model call, e.g. "gemini-flash-latest 429 daily quota 612ms": explains slow or rules-only replies.
-    const attempts: string[] = [];
     run.diagnostics = { ...run.diagnostics, attempts };
     try {
       agentResult = await runAgent({
@@ -1991,11 +2059,12 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
       };
     } catch (error) {
       run.errorCode = describeError(error);
+      aiComesBack = willAnswerLater(error, attempts);
       if (error instanceof AgentRejectedError) {
         rejected = error;
         run.diagnostics = { ...run.diagnostics, issues: error.issues };
       }
-      console.error("Agent failed; using rules", { conversationId: conversation.id, error: error instanceof Error ? error.message : String(error) });
+      console.error("Agent failed", { conversationId: conversation.id, error: error instanceof Error ? error.message : String(error) });
     }
   }
 
@@ -2020,6 +2089,12 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   const gone = agentResult || order || took || wantsHuman ? [] : rejected?.soldOut.length ? rejected.soldOut : orders && !lacking ? soldOutOf(wishesOf(text, false)) : [];
   const instead = gone.length ? suggestionFor({ language: detectedLanguage, cards: gone.slice(0, 1), catalog, exclude: new Set([...gone.map(({ id }) => id), ...recentCards]), styles, siteUrl }) : similar;
   const goneReply = gone.length ? dressed([soldOutAnswer(gone, detectedLanguage, checkedNow, instead !== null)], detectedLanguage)[0]! : undefined;
+  // The AI will answer this later, better than the rules now. What needs no AI goes out at once: an order, its payment and
+  // where it stands, a piece that is sold out, and calling a person.
+  if (aiComesBack && waited.hold && !order && !heard && !took && !waitsFor && !gone.length && !wantsHuman && !unopened && !(await ownerTookOver())) {
+    const held = await waited.hold({ errorCode: run.errorCode!, attempts, latencyMs: Date.now() - startedAt }).catch(() => false);
+    if (held) return { eventId: message.eventId, duplicate: false, actions: [], waitMs: pauseAfter(triesOf(waited.turn) + 1, attempts), attempts };
+  }
   const buying = !agentResult && orders && !lacking && !took && !gone.length;
   const sizeWanted = !took && (rejected?.askSize || buying) ? waitingForSize(text) : [];
   const asksSizeFirst = !agentResult && !took && Boolean(rejected?.askSize || sizeWanted.length);

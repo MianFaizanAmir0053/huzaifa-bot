@@ -115,6 +115,9 @@ export function ChatView({ conversation, orders, backTo, setBot, reply, now = ne
             {botOn ? <NoReplyNeeded action={setBot} /> : null}
           </div>
         ) : null}
+        {conversation.waitsForAi ? (
+          <p className="bg-secondary px-4 py-2.5 md:px-6"><strong className="font-semibold">Waits for the AI.</strong> Gemini has reached its limit or is overloaded. The bot answers when it works again. If you reply first, it leaves this chat to you.</p>
+        ) : null}
         {group === "off" ? <p className="px-4 py-2.5 text-muted-foreground md:px-6">The bot is off here, so only you answer. Turn it on when you&apos;re done.</p> : null}
         {request?.notification_error ? <p className="px-4 py-2.5 text-destructive md:px-6">The alert about this customer didn&apos;t reach the shop&apos;s phone. Check the WhatsApp page.</p> : null}
         {order ? (

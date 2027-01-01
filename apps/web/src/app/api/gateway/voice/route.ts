@@ -1,5 +1,6 @@
 import { MAX_VOICE_BYTES, VoiceNoteSchema, type VoiceNoteResult } from "@huzaifa/contracts";
 import { nameWordsFor, writeDownVoiceNote } from "@/agent/voice";
+import { willAnswerLater } from "@/agent/waiting";
 import { createSupabaseBrainRepository } from "@/catalog/repository";
 import { getServerEnvironment, getVisionEnvironment } from "@/config/env";
 import { verifyGatewaySignature } from "@/security/gateway-signature";
@@ -8,6 +9,8 @@ import { readLimitedBody } from "@/security/request-body";
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
+// A limit per minute is over by then.
+const VOICE_PAUSE_MS = 65_000;
 // The sound as base64, and a little for the rest of the request.
 const MAX_BODY_BYTES = Math.ceil(MAX_VOICE_BYTES / 3) * 4 + 1_024;
 
@@ -58,8 +61,9 @@ export async function POST(request: Request): Promise<Response> {
     });
     return answer(said || null);
   } catch (error) {
-    // Tried twice already (voice.ts): the customer is asked to type it, and the team to listen.
+    // Tried twice already (voice.ts). The gateway keeps the note and asks again when the AI is only busy; otherwise, and
+    // in the end, the customer is asked to type it and the team to listen.
     console.error("Voice note not written down", { messageId: note.data.messageId, error: error instanceof Error ? error.message : String(error) });
-    return answer(null);
+    return willAnswerLater(error) ? Response.json({ said: null, waitMs: VOICE_PAUSE_MS } satisfies VoiceNoteResult) : answer(null);
   }
 }

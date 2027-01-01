@@ -1,5 +1,6 @@
 import "server-only";
 import { cache } from "react";
+import { STILL_WAITING, WAITED } from "@/agent/waiting-store";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { timeAgo } from "@/lib/time-ago";
@@ -40,6 +41,8 @@ export type ChatSummary = {
   group: ChatGroup;
   // Why the customer waits for a person, while they do.
   reason: string | null;
+  // The bot's answer waits for the AI, and nobody has replied meanwhile.
+  waitsForAi: boolean;
   preview: string | null;
   from: "customer" | "bot" | "team" | null;
   at: string;
@@ -82,7 +85,7 @@ async function loadChats(onlyWithPerson: boolean): Promise<ChatRow[]> {
 
 // The newest chats, and every one that is with the team however old it is. `more`: there are older ones.
 export async function listChats(now = Date.now()): Promise<{ chats: ChatSummary[]; more: boolean }> {
-  const [newest, withPerson] = await Promise.all([loadChats(false), loadChats(true)]);
+  const [newest, withPerson, forAi] = await Promise.all([loadChats(false), loadChats(true), chatsWaitingForAi().catch(() => new Set<string>())]);
   const rows = new Map([...newest, ...withPerson].map((row) => [row.id, row]));
   const chats = [...rows.values()].map((row): ChatSummary => {
     const last = row.messages[0];
@@ -95,6 +98,7 @@ export async function listChats(now = Date.now()): Promise<{ chats: ChatSummary[
       phone: contactPhone(row.contacts),
       group,
       reason: group === "reply" ? (open?.reason ?? null) : null,
+      waitsForAi: group === "on" && forAi.has(row.id),
       preview: last ? previewOf(last) : null,
       from: last ? FROM[last.source] : null,
       at,
@@ -121,6 +125,7 @@ export type ConversationDetail = {
   id: string;
   state: ConversationState;
   group: ChatGroup;
+  waitsForAi: boolean;
   internalNote: string | null;
   contact: ContactRow & { label: string; phone: string | null };
   lead: (LeadRow & { interestedProducts: { id: string; name: string; sku: string }[] }) | null;
@@ -154,13 +159,16 @@ export async function getConversation(conversationId: string): Promise<Conversat
   if (!data) return null;
 
   // Newest 100, shown oldest-first.
-  const { data: messageRows, error: messagesError } = await supabase
-    .from("messages")
-    .select("id, direction, source, content_type, text_content, media_path, delivery_state, occurred_at")
-    .eq("conversation_id", conversationId)
-    .order("occurred_at", { ascending: false })
-    .limit(100)
-    .returns<MessageRow[]>();
+  const [{ data: messageRows, error: messagesError }, forAi] = await Promise.all([
+    supabase
+      .from("messages")
+      .select("id, direction, source, content_type, text_content, media_path, delivery_state, occurred_at")
+      .eq("conversation_id", conversationId)
+      .order("occurred_at", { ascending: false })
+      .limit(100)
+      .returns<MessageRow[]>(),
+    chatsWaitingForAi().catch(() => new Set<string>()),
+  ]);
   if (messagesError) throw new Error(`Could not load messages: ${messagesError.message}`);
   const messages = [...messageRows].reverse();
 
@@ -180,10 +188,12 @@ export async function getConversation(conversationId: string): Promise<Conversat
     for (const row of rows ?? []) products.set(row.id, row);
   }
 
+  const group = groupOf({ state: data.state, handoffs: data.handoffs, lastFrom: messages.findLast((message) => message.source !== "system")?.direction ?? null });
   return {
     id: data.id,
     state: data.state,
-    group: groupOf({ state: data.state, handoffs: data.handoffs, lastFrom: messages.findLast((message) => message.source !== "system")?.direction ?? null }),
+    group,
+    waitsForAi: group === "on" && forAi.has(data.id),
     internalNote: data.internal_note,
     contact: { ...data.contacts, label: contactLabel(data.contacts), phone: contactPhone(data.contacts) },
     lead: lead ? { ...lead, interestedProducts: lead.interested_product_ids.map((id) => products.get(id)).filter((product) => product !== undefined) } : null,
@@ -227,16 +237,32 @@ export async function countNeedingHuman(): Promise<number> {
   return (await waitingChatIds()).size;
 }
 
-export type RecentProblems = { failedDeliveries: number; aiErrors: number; throttled: number };
+// Chats whose answer waits until the AI works again (agent/waiting.ts). Once per request, as above.
+export const chatsWaitingForAi = cache(async (): Promise<Set<string>> => {
+  const supabase = await createSupabaseServerClient();
+  const { data, error } = await supabase
+    .from("agent_runs")
+    .select("conversation_id, conversations!inner(state)")
+    .in("outcome", STILL_WAITING)
+    .neq("conversations.state", "human_active" satisfies ConversationState)
+    .limit(1_000)
+    .returns<{ conversation_id: string }[]>();
+  if (error) throw new Error(`Could not load the chats that wait for the AI: ${error.message}`);
+  return new Set(data.map((row) => row.conversation_id));
+});
+
+// `waited`: messages that had to wait for the AI, answered by now or not.
+export type RecentProblems = { failedDeliveries: number; aiErrors: number; waited: number; throttled: number };
 
 // Last 24h of things the owner should know about: replies that didn't send and AI calls that failed.
 export async function getRecentProblems(): Promise<RecentProblems> {
   const supabase = await createSupabaseServerClient();
   const since = new Date(Date.now() - 24 * 60 * 60 * 1_000).toISOString();
-  const [failed, aiErrors, throttled] = await Promise.all([
+  const [failed, aiErrors, waited, throttled] = await Promise.all([
     supabase.from("messages").select("id", { count: "exact", head: true }).eq("delivery_state", "failed").gte("created_at", since),
-    supabase.from("agent_runs").select("id", { count: "exact", head: true }).not("error_code", "is", null).gte("created_at", since),
+    supabase.from("agent_runs").select("id", { count: "exact", head: true }).not("error_code", "is", null).not("outcome", "in", `(${WAITED.join()})`).gte("created_at", since),
+    supabase.from("agent_runs").select("id", { count: "exact", head: true }).in("outcome", WAITED).gte("created_at", since),
     supabase.from("agent_runs").select("id", { count: "exact", head: true }).eq("outcome", "throttled").gte("created_at", since),
   ]);
-  return { failedDeliveries: failed.count ?? 0, aiErrors: aiErrors.count ?? 0, throttled: throttled.count ?? 0 };
+  return { failedDeliveries: failed.count ?? 0, aiErrors: aiErrors.count ?? 0, waited: waited.count ?? 0, throttled: throttled.count ?? 0 };
 }

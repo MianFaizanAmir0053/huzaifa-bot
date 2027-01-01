@@ -7,6 +7,8 @@ import {
   OwnerMessageSchema,
   VoiceNoteResultSchema,
   VoiceNoteSchema,
+  WaitingChatsSchema,
+  type BrainResponse,
   type DeliveryAcknowledgement,
   type InboundMessage,
   type MediaUploadGrant,
@@ -14,6 +16,8 @@ import {
   type OwnerMessage,
   type OwnerMessageResult,
   type VoiceNote,
+  type VoiceNoteResult,
+  type WaitingRequest,
 } from "@huzaifa/contracts";
 import { BrainRequestError } from "./retry.js";
 import { createGatewaySignature } from "./signature.js";
@@ -37,10 +41,22 @@ export class BrainClient {
     return BrainResponseSchema.parse(await response.json());
   }
 
-  // What was said in a voice note; null when nobody could make it out. The brain keeps nothing of it.
-  async writeDown(note: VoiceNote): Promise<string | null> {
+  // The chats with a message that the AI couldn't answer yet.
+  async waitingChats(): Promise<string[]> {
+    const response = await this.signedRequest("/api/gateway/waiting", {} satisfies WaitingRequest);
+    return WaitingChatsSchema.parse(await response.json()).chats;
+  }
+
+  // The answer to what waits in one of them. No actions when it has to wait on, or needs none any more.
+  async answerWaiting(chatId: string): Promise<BrainResponse> {
+    const response = await this.signedRequest("/api/gateway/waiting", { chatId } satisfies WaitingRequest);
+    return BrainResponseSchema.parse(await response.json());
+  }
+
+  // What was said in a voice note; null when nobody could make it out, or not yet (waitMs). The brain keeps nothing of it.
+  async writeDown(note: VoiceNote): Promise<VoiceNoteResult> {
     const response = await this.signedRequest("/api/gateway/voice", VoiceNoteSchema.parse(note));
-    return VoiceNoteResultSchema.parse(await response.json()).said;
+    return VoiceNoteResultSchema.parse(await response.json());
   }
 
   async createMediaUpload(request: MediaUploadRequest): Promise<MediaUploadGrant> {
