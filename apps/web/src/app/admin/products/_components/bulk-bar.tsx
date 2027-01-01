@@ -153,8 +153,8 @@ export function BulkBar({ selected, onDone }: { selected: AdminProductSummary[];
                 }}
               >
                 <p className="max-w-prose text-muted-foreground">
-                  This deletes {count} for good, with their photos, sizes and stock. It can&apos;t be undone. To only hide them, archive them
-                  instead.
+                  This deletes {count} for good, with their photos, sizes and stock. It can&apos;t be undone. What Candela has in stock comes
+                  back by itself, as a new product. To keep them off the website, archive them instead.
                 </p>
                 <Field className="max-w-xs">
                   <FieldLabel htmlFor={`${id}-confirm`}>Type DELETE to confirm</FieldLabel>

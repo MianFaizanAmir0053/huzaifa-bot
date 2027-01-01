@@ -2,6 +2,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { InboundMessage, OutboundAction, OwnerMessage, OwnerMessageResult } from "@huzaifa/contracts";
 import type { StoredMessage } from "../agent/memory";
 import { readMark, sentAsOf, withMark } from "../conversations/sent-as";
+import { readPages } from "../lib/supabase/pages";
 import { loadHolds, withoutHeld } from "../orders/holds";
 import type { CatalogItem } from "./search";
 import type { PhotoHit, SemanticHit } from "./semantic";
@@ -366,7 +367,7 @@ export class SupabaseBrainRepository implements BrainRepository {
   }
 
   private selectCatalog(columns: string) {
-    return this.client.from("products").select(columns).eq("status", "active").limit(2_000).returns<ProductRow[]>();
+    return readPages((from, to) => this.client.from("products").select(columns).eq("status", "active").order("id").range(from, to).returns<ProductRow[]>());
   }
 
   async recordAgentRun(run: AgentRunRecord): Promise<void> {

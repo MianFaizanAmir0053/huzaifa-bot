@@ -15,7 +15,8 @@ function fakeClient(products: { id: string; product_images: Image[] }[], options
   const query = {
     select: () => query,
     eq: () => query,
-    limit: () => query,
+    order: () => query,
+    range: () => query,
     in: () => query,
     returns: async () => (options.error ? { data: null, error: options.error } : { data: products, error: null }),
   };

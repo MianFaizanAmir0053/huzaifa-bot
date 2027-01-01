@@ -296,7 +296,7 @@ export function ImportWizard({ aiEnabled }: { aiEnabled: boolean }) {
               </Field>
               <Field orientation="horizontal">
                 <Checkbox id="opt-publish" checked={publish} disabled={Boolean(busy)} onCheckedChange={(checked) => setPublish(checked)} />
-                <FieldLabel htmlFor="opt-publish" className="font-normal">Publish rows that are complete (name, category, price, size and photo)</FieldLabel>
+                <FieldLabel htmlFor="opt-publish" className="font-normal">Publish rows that are complete (name, category, price and size)</FieldLabel>
               </Field>
               <Field orientation="horizontal" data-disabled={!aiEnabled || undefined}>
                 <Checkbox id="opt-ai" checked={useAi} disabled={!aiEnabled || Boolean(busy)} onCheckedChange={(checked) => setUseAi(checked)} />

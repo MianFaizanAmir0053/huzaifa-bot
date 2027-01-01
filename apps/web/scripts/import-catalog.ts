@@ -11,7 +11,7 @@
 // Photos are also found by code: "K12.jpg", "K12-1.jpg", "K12 (2).png", or anything in a folder named "K12".
 //
 // Gemini reads the main photo and fills whatever the sheet left empty: name, category, colour, fabric, tags and
-// description. --publish puts a product live once it has a name, category, price, photo and sizes; otherwise it
+// description. --publish puts a product live once it has a name, category, price and sizes; otherwise it
 // stays a draft and the report says what's missing. --suggest also reads every other new photo.
 //
 // Safe to re-run. Products match by code ("K 12" is K12), an existing product keeps its name and category when the
@@ -550,12 +550,9 @@ async function main() {
       }
 
       if (publish) {
-        const [{ count: imageCount }, { count: variantCount }] = await Promise.all([
-          client.from("product_images").select("id", { count: "exact", head: true }).eq("product_id", productId),
-          client.from("product_variants").select("id", { count: "exact", head: true }).eq("product_id", productId),
-        ]);
+        const { count: variantCount } = await client.from("product_variants").select("id", { count: "exact", head: true }).eq("product_id", productId);
         const status = existing?.status ?? "draft";
-        const blockers = getPublishBlockers({ ...product, imageCount: imageCount ?? 0, variantCount: variantCount ?? 0 });
+        const blockers = getPublishBlockers({ ...product, variantCount: variantCount ?? 0 });
         if (status === "archived") said.push("archived: left as it is");
         else if (blockers.length) said.push(`stays a draft: ${blockers.join(" ")}`);
         else if (status === "draft") {

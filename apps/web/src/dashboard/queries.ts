@@ -4,6 +4,7 @@ import { photoIndexStatus } from "@/catalog/image-embeddings";
 import { getVisionEnvironment } from "@/config/env";
 import { countNeedingHuman } from "@/conversations/admin-queries";
 import { getGatewaySession, type GatewaySession } from "@/gateway/admin-client";
+import { readPages } from "@/lib/supabase/pages";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { countWaitingOrders } from "@/orders/admin-queries";
@@ -80,12 +81,15 @@ export async function loadOverview(now = new Date()): Promise<Overview> {
     ),
     optional(
       (async () => {
-        const { data, error } = await supabase
-          .from("products")
-          .select("status, product_images(sample:ai_attributes->sample), product_variants(stock_qty)")
-          .in("status", ["active", "draft"])
-          .limit(5_000)
-          .returns<{ status: "active" | "draft"; product_images: { sample: unknown }[]; product_variants: { stock_qty: number }[] }[]>();
+        const { data, error } = await readPages((from, to) =>
+          supabase
+            .from("products")
+            .select("status, product_images(sample:ai_attributes->sample), product_variants(stock_qty)")
+            .in("status", ["active", "draft"])
+            .order("id")
+            .range(from, to)
+            .returns<{ status: "active" | "draft"; product_images: { sample: unknown }[]; product_variants: { stock_qty: number }[] }[]>(),
+        );
         if (error) throw new Error(error.message);
         const active = data.filter((row) => row.status === "active");
         return {

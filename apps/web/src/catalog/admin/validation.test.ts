@@ -124,12 +124,8 @@ describe("parseVariantRows", () => {
 
 describe("getPublishBlockers", () => {
   it("lists every missing requirement", () => {
-    expect(getPublishBlockers({ sku: "A", name: "B", category: "c", pricePkr: 0, imageCount: 0, variantCount: 0 })).toEqual([
-      "Set a price above 0.",
-      "Upload at least one image.",
-      "Add at least one size.",
-    ]);
-    expect(getPublishBlockers({ sku: "A", name: "B", category: "c", pricePkr: 10, imageCount: 1, variantCount: 1 })).toEqual([]);
+    expect(getPublishBlockers({ sku: "A", name: "B", category: "c", pricePkr: 0, variantCount: 0 })).toEqual(["Set a price above 0.", "Add at least one size."]);
+    expect(getPublishBlockers({ sku: "A", name: "B", category: "c", pricePkr: 10, variantCount: 1 })).toEqual([]);
   });
 });
 

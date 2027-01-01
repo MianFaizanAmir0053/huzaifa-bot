@@ -17,8 +17,8 @@ export function DeletePanel({ sku, archived, action }: { sku: string; archived: 
   return (
     <Disclosure summary={<span className="text-destructive">Delete permanently</span>}>
       <p className="max-w-[65ch]">
-        Deletes this product for good, with its photos, sizes and stock. It can&apos;t be undone.
-        {archived ? "" : " To only hide it, use Archive above: you can restore it later."}
+        Deletes this product for good, with its photos, sizes and stock. It can&apos;t be undone. While Candela has it in stock, it comes back by itself, as a new product.
+        {archived ? " To keep it off the website, leave it archived." : " To keep it off the website, use Archive above: you can restore it later."}
       </p>
       <form action={formAction} className="flex w-full flex-col gap-3">
         <div className="flex flex-wrap items-end gap-2">

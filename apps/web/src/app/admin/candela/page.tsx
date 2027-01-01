@@ -35,7 +35,7 @@ export default async function CandelaPage({ searchParams }: { searchParams: Prom
     return (
       <PageBody>
         <AutoRefresh intervalMs={30_000} />
-        <PageHeader title="Candela" description="Once it is connected, stock and prices come from Candela on the shop PC by themselves." />
+        <PageHeader title="Candela" description="Once it is connected, stock, prices and new products come from Candela on the shop PC by themselves." />
         <Setup migrated={state.ready} />
       </PageBody>
     );
@@ -44,7 +44,7 @@ export default async function CandelaPage({ searchParams }: { searchParams: Prom
   return (
     <PageBody>
       <AutoRefresh intervalMs={30_000} />
-      <PageHeader title="Candela" description="Stock and prices come from Candela on the shop PC. Change them there: what you type here is replaced at the next sync." />
+      <PageHeader title="Candela" description="Stock, prices and new products come from Candela on the shop PC. Change stock and prices there: what you type here is replaced at the next sync." />
       <Connection heardAt={state.heardAt} changedAt={state.changedAt} items={state.lists.items} />
       <Lists lists={state.lists} {...params} />
     </PageBody>
@@ -138,12 +138,12 @@ function describe({ unmatched, stockDiffers, priceDiffers }: PosReportLists): Re
     new: {
       tab: "Missing",
       total: unmatched.inStock,
-      explanation: `In stock in Candela, but not here yet. Adding makes a draft with Candela's name, price and stock: you add photos and sizes, then publish it. A new size of a product you have goes into that product.${
-        soldOut ? ` ${count(soldOut, "more code")} ${soldOut === 1 ? "is" : "are"} missing too, but sold out in Candela.` : ""
+      explanation: `New stock in Candela goes on the website by itself, but these need you: Candela has no name or price for them, or a product here has the code and its sizes follow other codes. Once Candela has the price, they go online by themselves. Add makes a draft for you to complete.${
+        soldOut ? ` ${count(soldOut, "more code")} ${soldOut === 1 ? "isn't" : "aren't"} here because Candela has none in stock. New pieces bring them online.` : ""
       }`,
       columns: ["In stock", "Price"],
       rows: unmatched.items.map((item) => ({ code: item.code, name: item.name, figures: [pieces(item.till), price(item.price)] })),
-      nothing: "Every code in stock in Candela has a product here.",
+      nothing: "Everything in stock in Candela is here. New stock goes on the website by itself, with the next sync.",
       canAdd: true,
     },
     stock: {

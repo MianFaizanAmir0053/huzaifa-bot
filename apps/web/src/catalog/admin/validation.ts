@@ -208,17 +208,17 @@ export type PublishCandidate = {
   name: string;
   category: string;
   pricePkr: number;
-  imageCount: number;
   variantCount: number;
 };
 
+// A photo isn't among them: until one is added, customers see a drawing and the bot answers in words. Workers add photos to
+// live products only (photos/store.ts).
 export function getPublishBlockers(product: PublishCandidate): string[] {
   const blockers: string[] = [];
   if (!product.sku.trim()) blockers.push("Add a SKU.");
   if (!product.name.trim()) blockers.push("Add a name.");
   if (!product.category.trim()) blockers.push("Add a category.");
   if (!Number.isInteger(product.pricePkr) || product.pricePkr <= 0) blockers.push("Set a price above 0.");
-  if (product.imageCount < 1) blockers.push("Upload at least one image.");
   if (product.variantCount < 1) blockers.push("Add at least one size.");
   return blockers;
 }

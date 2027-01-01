@@ -1,7 +1,8 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { PostgrestError, SupabaseClient } from "@supabase/supabase-js";
 import { isMissingSchema } from "../catalog/repository";
 import { reopenRestocked } from "../photos/sizes";
-import type { TillItem } from "./drafts";
+import { readPages } from "../lib/supabase/pages";
+import type { ProductPlan, ShopProduct, TillItem } from "./drafts";
 import type { PosReport } from "./report";
 
 export const POS_MIGRATION = "202612260001_pos_items.sql";
@@ -89,16 +90,28 @@ export async function readPosState(supabase: SupabaseClient, listed: number | nu
   return { ready: true, heardAt: sync.data?.heard_at ?? null, changedAt: sync.data?.changed_at ?? null, lists: report.data as PosReportLists };
 }
 
-// PostgREST answers at most 1,000 rows per request, and the shop has more items than that.
-const PAGE = 1_000;
+async function readAll<Row>(what: string, read: Parameters<typeof readPages<Row>>[0]): Promise<Row[]> {
+  const { data, error } = await readPages(read);
+  if (error) throw new Error(`Could not read ${what}: ${error.message}`);
+  return data;
+}
 
-// Everything the till has, for a signed-in admin.
-export async function readTillItems(supabase: SupabaseClient): Promise<TillItem[]> {
-  const items: TillItem[] = [];
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await supabase.from("pos_items").select("code, name, category, quantity, customer_price").order("code").range(from, from + PAGE - 1).returns<TillItem[]>();
-    if (error) throw new Error(`Could not read the till's items: ${error.message}`);
-    items.push(...data);
-    if (data.length < PAGE) return items;
+// Everything the till has, and every product with its sizes' codes: for a signed-in admin or the service role.
+export const readTillItems = (supabase: SupabaseClient): Promise<TillItem[]> =>
+  readAll("the till's items", (from, to) => supabase.from("pos_items").select("code, name, category, quantity, customer_price").order("code").range(from, to).returns<TillItem[]>());
+export const readShopProducts = (supabase: SupabaseClient): Promise<ShopProduct[]> =>
+  readAll("the products", (from, to) =>
+    supabase.from("products").select("id, sku, category, status, product_variants(normalized_size, variant_sku)").order("id").range(from, to).returns<ShopProduct[]>(),
+  );
+
+// Products first, then their sizes. Cut off in between, the next plan finds products without any sizes and finishes them.
+export async function saveProductPlan(supabase: SupabaseClient, { products, sizes }: ProductPlan): Promise<PostgrestError | null> {
+  if (products.length) {
+    const { error } = await supabase.from("products").insert(products);
+    if (error) return error;
   }
+  if (!sizes.length) return null;
+  // A size that was typed in without a code is there already, and gets its code and stock.
+  const { error } = await supabase.from("product_variants").upsert(sizes, { onConflict: "product_id,normalized_size" });
+  return error;
 }

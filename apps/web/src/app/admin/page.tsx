@@ -48,7 +48,7 @@ function candelaChecks(pos: PosState, shop: ShopSettings | null): Check[] {
     missedWhileOpen(pos.heardAt, (at) => !shop || shopStatus(shop, at).open)
       ? { done: false, label: "Nothing comes from Candela", detail: `${lastSync}. The website may show old stock and prices.`, href, action: "Open Candela" }
       : { done: true, label: "Candela connected", detail: `${lastSync}.` },
-    ...(unmatched.inStock ? [{ done: false, label: `${unmatched.inStock} product${unmatched.inStock === 1 ? "" : "s"} in stock not on the website`, detail: "Candela has them, but no product here has their code.", href, action: "See which" }] : []),
+    ...(unmatched.inStock ? [{ done: false, label: `${unmatched.inStock} product${unmatched.inStock === 1 ? "" : "s"} in stock not on the website`, detail: "New stock goes online by itself, but these need you: no price in Candela, for example.", href, action: "See which" }] : []),
     ...(differing ? [{ done: false, label: `${differing} difference${differing === 1 ? "" : "s"} from Candela`, detail: "Stock or prices that only you can put right.", href: `${href}?list=${stockDiffers.count ? "stock" : "price"}`, action: "See which" }] : []),
   ];
 }
@@ -82,7 +82,7 @@ function checklist(overview: Overview): Check[] {
         href: "/admin/products",
         action: "Add photos",
       });
-      if (catalog.soldOut) checks.push({ done: false, label: `${catalog.soldOut} product${catalog.soldOut === 1 ? "" : "s"} sold out in every size`, detail: "Update stock or archive them so the bot doesn't keep apologising.", href: "/admin/products", action: "Update stock" });
+      if (catalog.soldOut) checks.push({ done: false, label: `${catalog.soldOut} product${catalog.soldOut === 1 ? "" : "s"} sold out in every size`, detail: pos?.ready && pos.heardAt ? "New pieces in Candela put them back on sale by themselves. Archive only what you won't sell again." : "Update stock or archive them so the bot doesn't keep apologising.", href: "/admin/products", action: pos?.ready && pos.heardAt ? "See products" : "Update stock" });
     }
   }
   if (shop) {

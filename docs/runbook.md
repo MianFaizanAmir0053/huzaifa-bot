@@ -35,7 +35,7 @@ Never put the service-role key in a `NEXT_PUBLIC_` variable.
    - `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` (or `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`), `SUPABASE_SERVICE_ROLE_KEY`
    - `GATEWAY_HMAC_SECRET`, `GATEWAY_ADMIN_TOKEN` — same values as Railway
    - `GATEWAY_BASE_URL` — the Railway public URL (e.g. `https://gateway-production.up.railway.app`)
-   - `SUPPORT_WA_ID` — owner's alert number, `923001234567@c.us` format
+   - `SUPPORT_WA_ID` — owner's alert number, `923001234567@c.us` format. Used until an admin number is saved under **Admin → WhatsApp**
    - `ADMIN_EMAIL`, `STORE_CURRENCY=PKR`
    - `GEMINI_API_KEY` — one key or several comma-separated keys (rotated; a rate-limited key fails over to the next)
    - `GEMINI_MODEL_PRO` (writes every reply, default `gemini-flash-latest`), `GEMINI_MODEL_FALLBACKS` (tried next when that one is slow or overloaded, e.g. `gemini-3.6-flash`), `GEMINI_MODEL_FAST` (chat summaries, and the last resort for replies, default `gemini-flash-lite-latest`)
@@ -145,13 +145,23 @@ From then on Windows starts it within 5 minutes after someone signs in, and agai
 
 **What the website takes over**
 
-- Stock and prices of every code it knows (**Admin → Products**: the product's code, or a size's own). Names, photos and sizes stay as they are, except the size of a last piece (below). A code the website doesn't have changes nothing.
+- Stock and prices of every code it knows (**Admin → Products**: the product's code, or a size's own). Names, photos and sizes stay as they are, except the size of a last piece (below).
+- New stock: a code that no product here has becomes a product, for sale at once (below).
 - What is typed in the admin for these products is replaced at the next report, within 5 minutes. Change it in Candela instead.
 - Customers see the price they pay at the till: after the discount, or the full price without one. No percentage and no crossed-out price: a "was" price typed in the admin goes at the next report. When a discount ends in Candela, the full price is back.
 - A discount counts when it runs now, for everyone, all day and every day. For one that is only for some customers, days or hours, the website shows the full price.
 - Candela's own stock report shows a wrong discounted price for items whose discount is of another kind (rupees or percent) than the discount list they are in. The program reads each item's own discount.
 - Orders from the chat: ring them up in Candela when you mark them as **Dispatched**. Until then the website subtracts their pieces by itself. Rung up earlier, a piece is subtracted twice for that time; never rung up, it is for sale again with the next report. When a parcel comes back, book the return in Candela too, or the next report takes its pieces off again.
 - Below zero in Candela counts as none left. An item without a price in Candela keeps the website's. If one code in Candela stands for several sizes here, only "none left" is taken over: which size was sold is for a person to say.
+
+**New stock**
+
+What is in stock in Candela and has no product here goes on the website by itself, with the report that brings it. The name, the price and the stock are Candela's, and it is filed where the shop has the other products of that group. When Candela's name ends with the size, e.g. `(40)`, the codes of one product become one product, and a new size goes into the product that is here. Otherwise the size is "Ask us" until you enter the real ones.
+
+- It has no photo yet, so customers see a drawing and the bot answers in words. **Workers' photo page** lists it, the ones with most pieces first.
+- To keep one off the website, archive it: it stays away, also when new pieces arrive, until you restore it. One that was deleted comes back while Candela has it in stock.
+- A name that is corrected in Candela later doesn't come over. Change it on the product's page.
+- Some wait for a person, in the list **Missing** (below): those without a name or a price in Candela, those whose code is a product here with sizes that follow other codes, and those that are still a draft without sizes.
 
 **The size of a last piece**
 
@@ -164,7 +174,7 @@ Candela has no sizes, so a product without recorded ones says "Ask us". When one
 
 **Admin → Candela** shows what is still missing before the first report. After it: when the shop PC last reported, when that last changed something, and what a person has to look at.
 
-- **Missing**: in stock in Candela, and no product here has the code. **Add** makes a draft with Candela's name, price and stock; **Add all as drafts** does the whole list. Customers don't see drafts: add photos and sizes, then publish. When Candela's name ends with the size, e.g. `(40)`, the codes of one product become one draft, and a new size of a product that is here goes straight into it. Otherwise the size is "Ask us" until you enter the real ones.
+- **Missing**: in stock in Candela, but it couldn't go online by itself. Once Candela has the name and the price, it does, with the next report. **Add** makes a draft with what Candela knows, for you to complete and publish; **Add all as drafts** does the whole list. Customers don't see drafts.
 - **Stock differs**: one code in Candela for several sizes here. Set those sizes by hand.
 - **Price differs**: the sizes of one product have different prices in Candela, or Candela has no price.
 
@@ -185,4 +195,4 @@ Candela has no sizes, so a product without recorded ones says "Ask us". When one
 
 - Body: `{ "readAt": "2026-12-26T15:00:00+05:00", "items": [{ "code": "HZ602", "name": "Linen shirt", "category": "Shirts", "quantity": 3, "retailPrice": 2990, "discountedPrice": 2240 }] }`, up to 500 items. Only `code` and `quantity` are required. An empty list says the shop PC is there and nothing changed.
 - The numbers are the till's own, never differences. A report that arrives twice changes nothing, and one that arrives late never replaces a newer reading.
-- The answer lists what was `refused`, the till's codes that no size here has (`unmatched`), and what still differs: `stockDiffers` (one till code for several sizes here) and `priceDiffers` (the sizes of one product have different prices at the till: the dearest one in stock is shown).
+- The answer lists what was `refused`, the till's codes that still no size here has (`unmatched`), and what still differs: `stockDiffers` (one till code for several sizes here) and `priceDiffers` (the sizes of one product have different prices at the till: the dearest one in stock is shown).
