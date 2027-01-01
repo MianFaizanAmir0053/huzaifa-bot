@@ -2,6 +2,7 @@ import type { Language } from "@huzaifa/contracts";
 import { describe, expect, it } from "vitest";
 import { ASKS_CHEST_TOO, asksSize } from "../agent/fit";
 import { readCards } from "../agent/memory";
+import { orderInStock } from "../agent/stock";
 import { isSuggestionMessage } from "../agent/suggestions";
 import type { ShopStatus } from "../shop/settings";
 import { hidePrivate, isAccountsMessage } from "./accounts";
@@ -26,11 +27,11 @@ const order: SavedOrder = {
 };
 
 const everyText = (language: Language, status: ShopStatus): string[] => [
-  orderOpening(order.lines, ["name", "address", "city"], language, { usesChatNumber: true, chestToo: true }),
+  orderOpening(order.lines, ["name", "address", "city"], language, { usesChatNumber: true, chestToo: true, stock: orderInStock(2, language, true) }),
   detailsKept(language),
   stillMissing(1001, ["address"], language),
   stillMissing(1001, ["city"], language, true),
-  orderSummary(order, language),
+  orderSummary(order, language, [], orderInStock(1, language, false)),
   orderSummary({ ...order, deliveryFeePkr: null }, language, [chestWanted[language], chestSaysOther(42, "L", order.lines[0]!, language)]),
   chestNoted(1001, 42, language),
   whereToPay(order, ACCOUNTS, language, status),

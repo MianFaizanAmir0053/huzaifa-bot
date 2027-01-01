@@ -14,6 +14,7 @@ import { ABOUT_PICTURE, differentPieces, namedInPicture, pictureReason, saysHasN
 import { asksWhich, WHICH } from "./places";
 import { agentResponseSchema, buildSystemInstruction, describeFilters, LANGUAGE_NAMES, pictureResponseSchema, productLine, videoResponseSchema } from "./prompt";
 import { offersCash, type ShopSettings } from "../shop/settings";
+import { ASKS_SIZE_REASON, asksOnlyStock, leavesStockOpen, withoutStockCheck, withoutTeam } from "./stock";
 
 export type InboundImage = { base64: string; mimeType: string };
 
@@ -118,6 +119,12 @@ export type AgentInput = {
   colourToCheck?: string;
   // The pieces their message is about, when that's certain: the card it replies to, "doosri wali", "3000 wali".
   means?: readonly CatalogItem[];
+  // The one piece the chat is about.
+  about?: CatalogItem;
+  // The pieces an order handed over with this reason is surely for: the system says below the reply whether they are in
+  // stock. `soldOut`: the same, when none of them is.
+  bought?: (reason: string) => readonly CatalogItem[];
+  soldOut?: (reason: string) => readonly CatalogItem[];
   onAttempt?: (attempt: GeminiAttempt) => void;
   fetchImpl?: typeof fetch;
 };
@@ -135,6 +142,8 @@ export type AgentResult = {
   // The pieces in their video, when they didn't say which one they want: still to be asked (whichInVideo). `compose` then
   // has the card of the one that was recognised, or nothing.
   videoPieces?: string[];
+  // Pieces whose stock the reply left to the team although the data has it. That is taken out, and code says it.
+  leftOpen: readonly CatalogItem[];
   // Rule breaks still present after the rewrite (then stripped by the sanitizer).
   issues: string[];
   inputTokens: number;
@@ -159,6 +168,8 @@ export class AgentRejectedError extends Error {
     readonly customer: { name?: string; city?: string } = {},
     // The order can't go to the team yet: the rules ask for the size.
     readonly askSize = false,
+    // Everything they want to order is sold out: the rules say so.
+    readonly soldOut: readonly CatalogItem[] = [],
   ) {
     super(`Every draft broke the fact rules: ${issues.join("; ")}`);
     this.name = "AgentRejectedError";
@@ -204,6 +215,19 @@ async function runTool(call: ToolCall, input: AgentInput): Promise<string> {
   return `search_products(${describeFilters(result)}):\nMatches:\n${matches.join("\n") || "none"}${alternatives.length ? `\nClosest alternatives:\n${alternatives.join("\n")}` : ""}${
     similar.length ? `\nSimilar in meaning (guesses — check they fit):\n${similar.join("\n")}` : ""
   }`;
+}
+
+// The pieces a reply is about: those the team is called in for, else those it names or shows, else those of the chat.
+function spokenOf(output: Pick<z.infer<typeof AgentOutputSchema>, "messages" | "show_products" | "handoff">, input: AgentInput): readonly CatalogItem[] {
+  const said = output.messages.join("\n");
+  const byRef = (refs: readonly string[]) => [...new Set(refs.flatMap((ref) => input.refs.byRef.get(ref.trim().toUpperCase()) ?? []))];
+  const named = (text: string) => productsIn(text, input.refs.byRef.values());
+  const sources = [() => named(output.handoff.reason), () => byRef([...said.matchAll(/\{\{\w+:(\w+)/g)].map(([, ref]) => ref!)), () => named(said), () => byRef(output.show_products), () => input.means ?? [], () => (input.about ? [input.about] : [])];
+  for (const source of sources) {
+    const pieces = source();
+    if (pieces.length) return pieces;
+  }
+  return [];
 }
 
 // "order #1024", "order no. 1024", "#1024", "آرڈر نمبر 1024": a number the customer means as an order's.
@@ -369,9 +393,31 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
     }
     // An order with its size goes to the team now: sending the customer to the website too would have them order twice.
     output.handoff.reason = withoutRefs(withoutTags(output.handoff.reason), input.refs).replace(/\bsize\b[\s,]+size\b/gi, "size");
+    const canRewrite = !repaired && calls < MAX_CALLS && deadline - Date.now() > 5_000;
+    const { requested: toTeam, reason } = output.handoff;
+    const buys = toTeam && WANTS_TO_BUY.test(reason);
+    const soldOut = buys || (toTeam && ASKS_SIZE_REASON.test(reason)) ? (input.soldOut?.(reason) ?? []) : [];
+    // Whether a piece is in stock is never left to the team (stock.ts). Below an order the system says it; any other reply
+    // is written once more, and when it still does, that is taken out.
+    const onlyStock = toTeam && !buys && asksOnlyStock(reason, input.refs.byRef.values());
+    const stockOpen = !input.picture && !input.colourToCheck && !input.askTeam && !/\b(?:colou?r|bulk|wholesale)\b/i.test(reason) && (onlyStock || leavesStockOpen(output.messages));
+    const ofStock = !stockOpen || soldOut.length ? [] : buys ? (input.bought?.(reason) ?? []) : spokenOf(output, input);
+    const cutsStock = ofStock.length > 0 && (buys || !canRewrite);
+    if (cutsStock) {
+      output.messages = withoutStockCheck(output.messages, toTeam && !onlyStock);
+      if (onlyStock) {
+        output.messages = withoutTeam(output.messages);
+        output.handoff = { requested: false, reason: "" };
+      }
+    }
+    // Nobody is called in before they picked their piece, so nothing is promised of the team either.
+    if (unclear && !toTeam && !input.picture) {
+      const asking = withoutTeam(output.messages);
+      if (WHICH.test(asking.join(" "))) output.messages = asking;
+    }
     const handsOver = output.handoff.requested && ORDER_WITH_SIZE.test(output.handoff.reason);
     const words = handsOver ? withoutOrderLinks(output.messages) : output.messages;
-    const saysTeam = !handsOver || /\bteam\b|ٹیم/iu.test(words.join(" ").replace(SIZE_TO_CHECK, " "));
+    const saysTeam = !(handsOver || (cutsStock && buys)) || /\bteam\b|ٹیم/iu.test(words.join(" ").replace(SIZE_TO_CHECK, " "));
     const messages = saysTeam || !input.orderHandoff ? words : [...words.filter((message) => message.length > 25), input.orderHandoff(language)];
     const cards = output.show_products.map((ref) => ref.trim().toUpperCase());
     const forgotten = [input.priceOf, input.photoOf].flatMap((refs) => (refs?.some((ref) => cards.includes(ref)) ? [] : (refs ?? [])));
@@ -424,6 +470,7 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
       toolCalls: toolLog,
       picture,
       videoPieces,
+      leftOpen: cutsStock && !buys ? ofStock : [],
       issues,
       inputTokens,
       outputTokens,
@@ -448,6 +495,14 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
     }
     if (lacks) {
       issues.push(`size: ${lacks.ref} has no size ${lacks.size} in stock, so don't hand the order over (handoff.requested = false) or say the team will confirm it; say so and which sizes it has, with {{size:${lacks.ref}:${lacks.size}}} and {{sizes:${lacks.ref}}}, and ask which of those they want`);
+    }
+    if (soldOut.length) {
+      issues.push(`stock: ${soldOut.map((piece) => refFor(input.refs, piece)).join(", ")} ${soldOut.length > 1 ? "are" : "is"} sold out, so don't hand the order over (handoff.requested = false) or say the team will confirm or check it; say that it's sold out and offer the closest pieces from the data`);
+    }
+    if (ofStock.length && !cutsStock) {
+      issues.push(
+        `stock: by the shop's till ${ofStock.map((piece) => `${refFor(input.refs, piece)} is ${isInStock(piece) ? "in stock" : "sold out"}`).join(", ")} right now: say so yourself, and never that the team checks it${onlyStock ? " (handoff.requested = false)" : ""}`,
+      );
     }
     if (whichProblem) {
       const problem = typeof whichProblem === "string" ? whichProblem : "several pieces were shown or named and the customer hasn't said which one they want: ask which one they want, naming them";
@@ -486,7 +541,7 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
     }
     if (issues.length === 0) return finish(composed, []);
     // A rewrite needs a call left; otherwise sanitize now rather than lose a usable reply.
-    if (!repaired && calls < MAX_CALLS && deadline - Date.now() > 5_000) {
+    if (canRewrite) {
       repaired = true;
       contents.push({
         role: "user",
@@ -502,6 +557,7 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
     // and the model's handoff still reaches the team.
     if (sizeProblem) throw new AgentRejectedError(issues, undefined, customer, true);
     if (lacks) throw new AgentRejectedError(issues, undefined, customer);
+    if (soldOut.length) throw new AgentRejectedError(issues, undefined, customer, false, soldOut);
     if (asksKnown) throw new AgentRejectedError(issues, { requested: true, reason: `Wants to order: ${input.knownSize!.name}, size ${input.knownSize!.size}` }, customer);
     if (guessed) throw new AgentRejectedError(issues, output.handoff.requested ? output.handoff : { requested: true, reason: `Asks about ${askTeam!.about}` }, customer);
     // Not with the wrong piece's name in it: the rules know which one it is. Nor with a photo from the team: they send it.

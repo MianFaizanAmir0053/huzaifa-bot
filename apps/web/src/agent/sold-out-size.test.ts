@@ -37,10 +37,10 @@ describe("a size that is sold out", () => {
   it("still sends the team every order it can go on with", async () => {
     expect((await rules("L order kar dein")).alert).toContain(`Product: BDG Hoodie (11111), Rs 2,500\nSize: L (${L_MEASURES})\n`);
     // Not recorded: the team checks the shelf.
-    expect((await rules("doosri wali M order kar dein", two)).alert).toMatch(/Product: Zara Hoodie \(44444\), Rs 2,500\nSize: M \(chest 38-40 in, [^)]*\)\nSizes: not recorded for this piece, please check the shelf/);
+    expect((await rules("doosri wali M order kar dein", two)).alert).toMatch(/Product: Zara Hoodie \(44444\), Rs 2,500\nSize: M \(chest 38-40 in, [^)]*\)\nIn stock: 3\nSizes: not recorded for this piece, please check the shelf/);
     // Several pieces: the team hears which one is short.
     const both = await rules("hoodie M aur jeans 30 order kar dein", [said("hoodie aur jeans"), card(noM), card(no32)]);
-    expect(both.alert).toContain("1. BDG Hoodie (11111), Rs 2,500 (size M is not in stock by our records)\n2. Levi's 511 Black Jeans (33333), Rs 2,500, size 30\n");
+    expect(both.alert).toContain("1. BDG Hoodie (11111), Rs 2,500, 9 in stock (size M is not in stock by our records)\n2. Levi's 511 Black Jeans (33333), Rs 2,500, size 30, 3 in stock\n");
   });
 
   it("holds the AI to it", async () => {

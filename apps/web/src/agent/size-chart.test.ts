@@ -89,8 +89,8 @@ describe("the measurements of the size they picked", () => {
     expect(asked.alert).toBe("");
     const picked = await rules("L", [said("hoodie hai?"), card(hoodie), said("ye order kar dein"), ...asked.sent]);
     expect(picked.alert).toContain(`Product: BDG Hoodie (11111), Rs 2,500\nSize: L (${L_MEASURES})\n`);
-    expect(picked.said).toMatch(new RegExp(`order confirm kar lenge\\.\\n\\nSize L: ${L_MEASURES}$`));
-    expect((await rules("chest 42 hai", [said("hoodie hai?"), card(hoodie), said("ye order kar dein"), ...asked.sent])).alert).toContain(`Size: L (${L_MEASURES})\nTheir chest: 42 in\n`);
+    expect(picked.said).toMatch(new RegExp(`order confirm kar lenge\\.\\n\\n✅ \\*BDG Hoodie\\*: L size stock mein hai\\.\\n\\nSize L: ${L_MEASURES}$`));
+    expect((await rules("chest 42 hai", [said("hoodie hai?"), card(hoodie), said("ye order kar dein"), ...asked.sent])).alert).toContain(`Size: L (${L_MEASURES})\nIn stock: 3 in size L\nTheir chest: 42 in\n`);
   });
 
   it("come with one request for the exact chest, when the chart didn't make it already", async () => {
@@ -117,7 +117,7 @@ describe("the measurements of the size they picked", () => {
 
   it("name the chart's size too when their chest gives another one", async () => {
     const { alert } = await rules("M order kar dein", [said("chest 42 hai, hoodie hai?"), card(hoodie)]);
-    expect(alert).toContain("Size: M (chest 38-40 in, waist 32-34 in, sleeve 33-34 in)\nTheir chest: 42 in (size L by the chart)\n");
+    expect(alert).toContain("Size: M (chest 38-40 in, waist 32-34 in, sleeve 33-34 in)\nIn stock: 3 in size M\nTheir chest: 42 in (size L by the chart)\n");
   });
 
   it("follow the size the order names, not one they said before", async () => {
@@ -130,10 +130,10 @@ describe("the measurements of the size they picked", () => {
 
   it("are left out where the size says it all, or nobody wrote them down", async () => {
     const denim = await turn("32 order kar dein", [said("jeans?"), card(jeans)], [order("Levi's 511 Black Jeans, size 32")], true, shop);
-    expect(denim.alert).toMatch(/Product: Levi's 511 Black Jeans .*\nMessage:/);
+    expect(denim.alert).toMatch(/Product: Levi's 511 Black Jeans .*\nIn stock: 3 in size 32\nMessage:/);
     expect(denim.said).not.toMatch(/Size 32:/);
     const none = await turn("L order kar dein", [said("hoodie?"), card(hoodie)], undefined, false, shop);
-    expect(none.alert).toMatch(/Size: L\nMessage:/);
+    expect(none.alert).toMatch(/Size: L\nIn stock: 3 in size L\nMessage:/);
     expect(none.said).not.toContain("Size L:");
   });
 });

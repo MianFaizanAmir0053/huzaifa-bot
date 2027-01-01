@@ -91,6 +91,8 @@ export interface BrainRepository {
   matchProductImages(embedding: readonly number[], count: number, minSimilarity: number): Promise<PhotoHit[]>;
   // False while match_product_images is known to be missing, so the customer's photo isn't embedded for nothing.
   photoSearchReady?(): boolean;
+  // When the shop's till last reported its stock (pos/); null while it never has.
+  stockHeardAt?(): Promise<string | null>;
 }
 
 // After match_products turns out to be missing, don't ask again for a while.
@@ -320,6 +322,11 @@ export class SupabaseBrainRepository implements BrainRepository {
       occurredAt: row.occurred_at,
       deliveryState: row.delivery_state,
     }));
+  }
+
+  async stockHeardAt(): Promise<string | null> {
+    const { data, error } = await this.client.from("pos_sync").select("heard_at").maybeSingle<{ heard_at: string }>();
+    return error ? null : (data?.heard_at ?? null);
   }
 
   async loadCatalog(): Promise<CatalogItem[]> {

@@ -428,6 +428,7 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
     { en: "What's your waist in inches, or which size do you wear?", roman_ur: "Aap ki waist kitne inches hai, ya aap kaunsa size pehente hain?", ur: "آپ کی کمر کتنے انچ ہے، یا آپ کون سا سائز پہنتے ہیں؟" },
     language,
   );
+  const somethingElse = pick({ en: "What else can I show you?", roman_ur: "Kuch aur dikhaun?", ur: "کچھ اور دکھاؤں؟" }, language);
   const ownSize = pick({ en: "Which size do you wear?", roman_ur: "Aap kaunsa size pehente hain?", ur: "آپ کون سا سائز پہنتے ہیں؟" }, language);
   // Children's sizes go by age.
   const pieces = (shown: readonly string[]) => shown.flatMap((ref) => input.refs.byRef.get(ref) ?? []);
@@ -723,7 +724,7 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
             : pick({ en: "That's all we have like that right now.", roman_ur: "Is tarah ki abhi itni hi hain.", ur: "اس طرح کی ابھی اتنی ہی ہیں۔" }, language),
           input.website
             ? pick({ en: "Everything we have is here: {{catalog}}", roman_ur: "Baaki sab yahan dekh lein: {{catalog}}", ur: "باقی سب یہاں دیکھ لیں: {{catalog}}" }, language)
-            : pick({ en: "What else can I show you?", roman_ur: "Kuch aur dikhaun?", ur: "کچھ اور دکھاؤں؟" }, language),
+            : somethingElse,
         );
       }
     } else if (kind === "chart" || (kind === "fit" && askFit(refs))) {
@@ -747,7 +748,7 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
             ? pick({ en: `Send your size from here and our team will check it: {{order:${one}}}`, roman_ur: `Yahan se apna size bhej dein, team check kar legi: {{order:${one}}}`, ur: `یہاں سے اپنا سائز بھیج دیں، ٹیم چیک کر لے گی: {{order:${one}}}` }, language)
             : pick({ en: `Pick your size and order it here: {{order:${one}}}`, roman_ur: `Yahan apna size chun kar order kar dein: {{order:${one}}}`, ur: `یہاں اپنا سائز چن کر آرڈر کر دیں: {{order:${one}}}` }, language),
         );
-      else messages.push(sizeQuestion(refs));
+      else messages.push(isSoldOut(input.refs.byRef.get(one)) ? somethingElse : sizeQuestion(refs));
     } else if (kind === "this" && input.website) {
       messages.push([openYours(language), ...refs.slice(0, 3).map((ref) => `• {{product:${ref}}}: {{order:${ref}}}`)].join("\n"));
     } else {

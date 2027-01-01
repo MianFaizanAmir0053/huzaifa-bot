@@ -23,7 +23,7 @@ describe("a number after a numbered list", () => {
     const priced = await rules("no 3 ki price?");
     expect(priced.said).toContain("*Nike Hoodie*\nQeemat: Rs 3,500");
     expect(priced.said).not.toMatch(/BDG|Gap/);
-    expect((await rules("2 mein L hai?")).said).toBe(`*Gap Hoodie* mein L size team se confirm karna hoga.\nYahan se order bhej dein, team aap ka size check kar legi: ${page(gap)}?size=L`);
+    expect((await rules("2 mein L hai?")).said).toBe(`*Gap Hoodie* stock mein hai, bas L size team se confirm karna hoga.\nYahan se order bhej dein, team aap ka size check kar legi: ${page(gap)}?size=L`);
     // "3 order kar dein" may be how many: the team reads it next to the same numbers.
     expect((await rules("3 L order kar dein")).alert).toMatch(/They were just shown:\n1\. BDG Hoodie .*\n2\. Gap Hoodie .*\n3\. Nike Hoodie .*\nSize L: chest 41-43 in, .*\nMessage: "3 L order kar dein"/);
   });
@@ -88,7 +88,7 @@ describe("a size they gave already", () => {
     const { said: out, bodies, alert } = await withAi("order karna hai", asked32, [reply({ messages: ["Ji zaroor! Aap ka waist size kya hai?"] }), hands]);
     expect(bodies[0]).toMatch(/They want to order P\d+ and already told you their size for it: 32\. Don't ask for it again/);
     expect(bodies[1]).toMatch(/size: they already told you they want P\d+ in size 32/);
-    expect(out).toBe("Zabardast! Team isi chat mein aap ka order confirm karegi.");
+    expect(out).toBe("Zabardast! Team isi chat mein aap ka order confirm karegi.\n\n✅ *Levi's 511 Black Jeans*: 32 size stock mein hai.");
     expect(alert).toMatch(/Wants to order: Levi's 511 Black Jeans, size 32\nProduct: Levi's 511 Black Jeans/);
   });
 
@@ -163,9 +163,9 @@ describe("shopping for a child", () => {
     const [list, picked, aged, more, order] = await talk("bachon ki jacket hai?", "2", "8", "aur dikhao", "starz wali order kar dein");
     expect(list!.said).toMatch(/1\. \*Boys Leather Jacket\*[^]*2\. \*Starz Kids Jacket\*[^]*Bachay ki age yahan bata dein/);
     expect(picked!.said).toBe(`*Starz Kids Jacket* stock mein hai, size team se confirm karna hoga.\nBachay ki age bata dein, ya yahan size chun kar bhej dein, team check kar legi: ${page(jacket)}`);
-    expect(aged!.said).toBe(`*Starz Kids Jacket* mein 7-8 years size team se confirm karna hoga.\nYahan se order bhej dein, team aap ka size check kar legi: ${page(jacket)}?size=7-8-years`);
+    expect(aged!.said).toBe(`*Starz Kids Jacket* stock mein hai, bas 7-8 years size team se confirm karna hoga.\nYahan se order bhej dein, team aap ka size check kar legi: ${page(jacket)}?size=7-8-years`);
     expect(more!.said).toMatch(/^Ji, ye bhi dekhein 👇[^]*?\*Ted Baker Jeans\*[^]*8Y size order karein/);
-    expect(order!.alert).toMatch(/Product: Starz Kids Jacket \(KID1\)[^\n]*\nSize: 7-8 years\nSizes: not recorded/);
+    expect(order!.alert).toMatch(/Product: Starz Kids Jacket \(KID1\)[^\n]*\nSize: 7-8 years\nIn stock: 3\nSizes: not recorded/);
     for (const { said: out } of [list, picked, aged, more] as { said: string }[]) expect(out).not.toMatch(adults);
   });
 

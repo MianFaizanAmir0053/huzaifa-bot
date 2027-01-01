@@ -191,13 +191,13 @@ describe("fact checker (review findings)", () => {
       expect(result.issues).toEqual([]);
       return result.actions.map((action) => (action.type === "text" ? action.text : (action.caption ?? ""))).join("\n");
     };
-    expect(say("Ji, {{size:P1:L}} hai.", "roman_ur")).toBe("Ji, *Ruby Kurta* mein L size team se confirm karna hoga.");
+    expect(say("Ji, {{size:P1:L}} hai.", "roman_ur")).toBe("Ji, *Ruby Kurta* stock mein hai, bas L size team se confirm karna hoga.");
     expect(say("{{sizes:P1}}.", "roman_ur")).toBe("*Ruby Kurta* stock mein hai, size team se confirm karna hoga.");
-    expect(say("{{size:P1:L}}.", "en")).toBe("*Ruby Kurta*: size L needs a quick check with our team.");
+    expect(say("{{size:P1:L}}.", "en")).toBe("*Ruby Kurta* is in stock, only size L needs a quick check with our team.");
     expect(say("{{product:P1}}: {{sizes:P1}}.", "en")).toBe("*Ruby Kurta*: in stock, but its sizes need a quick check with our team.");
     // Both tags would say it twice.
-    expect(say("{{size:P1:L}}, aur {{sizes:P1}}. Order karna ho to bata dein.", "roman_ur")).toBe("*Ruby Kurta* mein L size team se confirm karna hoga. Order karna ho to bata dein.");
-    expect(say("{{sizes:P1}}, {{size:P1:L}}.", "roman_ur")).toBe("*Ruby Kurta* mein L size team se confirm karna hoga.");
+    expect(say("{{size:P1:L}}, aur {{sizes:P1}}. Order karna ho to bata dein.", "roman_ur")).toBe("*Ruby Kurta* stock mein hai, bas L size team se confirm karna hoga. Order karna ho to bata dein.");
+    expect(say("{{sizes:P1}}, {{size:P1:L}}.", "roman_ur")).toBe("*Ruby Kurta* stock mein hai, bas L size team se confirm karna hoga.");
     for (const language of ["en", "ur", "roman_ur"] as const) {
       const card = say("👇", language, ["P1"]);
       expect(card).toMatch(/size|سائز/i);

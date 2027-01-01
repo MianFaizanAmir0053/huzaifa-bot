@@ -93,7 +93,7 @@ const STOP_WORD_LIST = [
   "a", "an", "the", "my", "mine", "is", "are", "am", "do", "does", "you", "your", "have", "has", "any", "some", "show", "me", "i", "want",
   "need", "please", "pls", "plz", "for", "of", "in", "on", "with", "and", "or", "to", "it", "this", "that", "what", "which",
   "available", "availabe", "avail", "stock", "size", "sizes", "price", "rate", "much", "how", "can", "get", "send", "pic", "pics",
-  "hai", "ha", "hain", "hy", "he", "ho", "hoga", "hogi", "ka", "ki", "ke", "ko", "mein", "me", "mai", "main", "se", "sy", "koi",
+  "hai", "ha", "hain", "hy", "he", "ho", "na", "hoga", "hogi", "ka", "ki", "ke", "ko", "mein", "me", "mai", "main", "se", "sy", "koi",
   "kuch", "kya", "kia", "aap", "ap", "apke", "apka", "apki", "aapke", "aapka", "paas", "pas", "pass", "chahiye", "chahye",
   "chaiye", "dikhao", "dikha", "dikhayen", "bhejo", "bhej", "dein", "do", "de", "abhi", "yr", "yar", "yaar", "bhai", "bro",
   "brother", "sis", "sister", "sir", "madam", "maam", "ji", "jee", "g", "hy", "wala", "wali", "walay", "wale", "bhi", "b",

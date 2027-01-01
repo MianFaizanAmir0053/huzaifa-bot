@@ -483,7 +483,7 @@ describe("orders go to the team", () => {
     expect(body.systemInstruction.parts[0].text).toContain('reason "Wants to order: <item>, size <X>"');
     expect(body.systemInstruction.parts[0].text).toContain("Never say an order is booked, placed or confirmed.");
     expect(body.generationConfig.responseJsonSchema.required).toEqual(["language", "tool_calls", "messages", "show_products", "handoff", "customer"]);
-    expect(texts(toCustomer(response.actions))).toEqual(["Ji zaroor! Team aap se isi chat mein order confirm karegi."]);
+    expect(texts(toCustomer(response.actions))).toEqual(["Ji zaroor! Team aap se isi chat mein order confirm karegi.\n\n✅ *Ruby Kurta (red)*: S size stock mein hai."]);
     expect(alertText(response.actions)).toBe(
       [
         "A customer needs you",
@@ -491,6 +491,7 @@ describe("orders go to the team", () => {
         "WhatsApp: +923001234567 (https://wa.me/923001234567)",
         "Reason: Wants to order: Ruby Kurta, size S",
         `Product: Ruby Kurta (${redKurta.sku}), Rs 3,200`,
+        "In stock: 1 in size S",
         'Message: "S wala le lunga"',
         "The bot keeps helping until you reply in that chat; once you reply it steps back. Resume it from the admin when done.",
       ].join("\n"),
@@ -522,7 +523,7 @@ describe("orders go to the team", () => {
     repository.history = kurtaShown;
     const fetchImpl = vi.fn<typeof fetch>(async () => overloaded());
     const response = await processInboundMessage(message("S wala le lunga"), deps(repository, { agent: agentDeps(fetchImpl) }));
-    expect(texts(toCustomer(response.actions))).toEqual(["Ji zaroor — maine team ko bata diya hai, wo jald isi chat mein aap se order confirm kar lenge."]);
+    expect(texts(toCustomer(response.actions))).toEqual(["Ji zaroor — maine team ko bata diya hai, wo jald isi chat mein aap se order confirm kar lenge.\n\n✅ *Ruby Kurta (red)*: S size stock mein hai."]);
     expect(alertText(response.actions)).toContain("Reason: Wants to order (AI unavailable)");
     // The product under discussion, from the chat.
     expect(alertText(response.actions)).toContain(`Product: Ruby Kurta (${redKurta.sku}), Rs 3,200`);
@@ -543,16 +544,16 @@ describe("orders go to the team", () => {
     const blue = `Oxford Shirt (${blueShirt.sku}), Rs 2,800`;
     // Without the AI: the cards they answered, in the order they came.
     const vague = await order("ye wali final kar dein");
-    expect(vague.alert).toContain(`They were just shown:\n1. ${green}\n2. ${red}\n3. ${blue}\nMessage: "ye wali final kar dein"`);
+    expect(vague.alert).toContain(`They were just shown:\n1. ${green}, 3 in stock\n2. ${red}, 1 in stock\n3. ${blue}, 3 in stock\nMessage: "ye wali final kar dein"`);
     expect(vague.ids).toEqual([greenKurta.id, redKurta.id, blueShirt.id]);
     // By place or price: that one.
     for (const [text, piece] of [["pehli wali order kar dein", green], ["doosri wali final kar dein", red], ["last wali final kar dein", blue], ["2 number wali order kar dein", red], ["2,800 wali order kar dein", blue], ["دوسری والی آرڈر کر دیں", red]] as const) {
       expect((await order(text)).alert, text).toContain(`\nProduct: ${piece}\n`);
     }
-    expect((await order("pehli aur teesri wali order kar dein")).alert).toContain(`They were just shown:\n1. ${green}\n2. ${blue}\nMessage`);
+    expect((await order("pehli aur teesri wali order kar dein")).alert).toContain(`They were just shown:\n1. ${green}, 3 in stock\n2. ${blue}, 3 in stock\nMessage`);
     expect((await order("pehli baar order kar raha hoon, ye final kar dein")).alert).toContain(`3. ${blue}`);
     // Their words fit some of them, or one.
-    expect((await order("kurta final kar dein")).alert).toContain(`They were just shown:\n1. ${green}\n2. ${red}\nMessage`);
+    expect((await order("kurta final kar dein")).alert).toContain(`They were just shown:\n1. ${green}, 3 in stock\n2. ${red}, 1 in stock\nMessage`);
     expect((await order("kurta aur shirt dono final kar dein")).alert).toContain(`3. ${blue}`);
     expect((await order("ruby wala order kar dein")).alert).toContain(`\nProduct: ${red}\n`);
     // One they name that wasn't on the cards, from the website or a list.
@@ -561,7 +562,7 @@ describe("orders go to the team", () => {
     expect(alertText((await processInboundMessage(message("ruby wala order kar dein"), deps(elsewhere))).actions)).toContain(`\nProduct: ${red}\n`);
     // The model named two.
     const both = await order("ruby kurta aur oxford shirt dono M mein bhej dein", async () => gemini({ messages: ["Ji, team confirm karegi."], handoff: { requested: true, reason: "Wants to order: Oxford Shirt, size M and Ruby Kurta, size M" } }));
-    expect(both.alert).toContain(`Products:\n1. ${blue}\n2. ${red} (size M is not in stock by our records)\n`);
+    expect(both.alert).toContain(`Products:\n1. ${blue}, size M, 3 in stock\n2. ${red}, 1 in stock (size M is not in stock by our records)\n`);
     expect(both.ids?.slice(0, 2)).toEqual([blueShirt.id, redKurta.id]);
   });
 
@@ -598,7 +599,7 @@ describe("orders go to the team", () => {
     const response = await processInboundMessage(message("S wala order kar do"), deps(repository, { agent: agentDeps(fetchImpl) }));
     expect(bodies).toHaveLength(2);
     expect(bodies[1]).toContain("don't say an order is placed, booked or confirmed");
-    expect(texts(toCustomer(response.actions))).toEqual(["Ji zaroor! Team aap se isi chat mein order confirm karegi."]);
+    expect(texts(toCustomer(response.actions))).toEqual(["Ji zaroor! Team aap se isi chat mein order confirm karegi.\n\n✅ *Ruby Kurta (red)*: S size stock mein hai."]);
     expect(alertText(response.actions)).toContain("Reason: Wants to order: Ruby Kurta, size S");
   });
 
@@ -753,7 +754,7 @@ describe("photo search", () => {
     expect(response.actions.map((action) => action.type)).toEqual(["text", "image", "text"]);
     expect(texts(response.actions)[1]).toBe("Ye bhi pasand aa sakte hain:\n• Emerald Lawn Kurta (green) – Rs 4,500");
     expect(repository.runs[0]?.diagnostics).toMatchObject({ photo: { hits: ["Ruby Kurta (red) 0.72"], compared: 1 } });
-    expect(repository.runs[0]?.promptVersion).toBe("agent-v22");
+    expect(repository.runs[0]?.promptVersion).toBe("agent-v23");
   });
 
   it("leaves the photo to the model alone when nothing looks like it", async () => {
@@ -1034,7 +1035,7 @@ describe("the website's chat button and product codes", () => {
     );
     expect(systemOf(bodies[0]!)).toContain("never swap in a different product");
     expect(systemOf(bodies[0]!)).toContain("write {{catalog}}");
-    expect(repository.runs[0]?.promptVersion).toBe("agent-v22");
+    expect(repository.runs[0]?.promptVersion).toBe("agent-v23");
   });
 
   it("treats an unknown code like any other words", async () => {
@@ -1184,10 +1185,11 @@ describe("leading a customer to the order page", () => {
       return texts(response.actions.filter((action) => action.recipientChatId !== "923249469424@c.us"));
     };
     const sized = "Wants to order: Booti Lawn Kurta (Maroon), size M";
-    expect(await say(["Ji bilkul, iska order yahan se confirm kar dein: {{order:P1:M}}"], sized)).toEqual(["Ji zaroor — maine team ko bata diya hai, wo jald isi chat mein aap se order confirm kar lenge."]);
-    expect(await say(["Zabardast! Team isi chat mein aap se order confirm karegi. Ya yahan se: {{order:P1:M}}"], sized)).toEqual(["Zabardast! Team isi chat mein aap se order confirm karegi."]);
+    const inStock = "✅ *Booti Lawn Kurta (Maroon)*: M size stock mein hai.";
+    expect(await say(["Ji bilkul, iska order yahan se confirm kar dein: {{order:P1:M}}"], sized)).toEqual([`Ji zaroor — maine team ko bata diya hai, wo jald isi chat mein aap se order confirm kar lenge.\n\n${inStock}`]);
+    expect(await say(["Zabardast! Team isi chat mein aap se order confirm karegi. Ya yahan se: {{order:P1:M}}"], sized)).toEqual([`Zabardast! Team isi chat mein aap se order confirm karegi.\n\n${inStock}`]);
     // The size is still open: they can pick it there.
-    expect(await say(["Size yahan chun lein: {{order:P1}}"], "Wants to order: Booti Lawn Kurta (Maroon)")).toEqual([`Size yahan chun lein: ${site}/product/hz101-mar`]);
+    expect(await say(["Size yahan chun lein: {{order:P1}}"], "Wants to order: Booti Lawn Kurta (Maroon)")).toEqual([`Size yahan chun lein: ${site}/product/hz101-mar\n\n✅ *Booti Lawn Kurta (Maroon)* stock mein hai.`]);
   });
 
   it("leaves it out when the model asks which piece they mean", async () => {
