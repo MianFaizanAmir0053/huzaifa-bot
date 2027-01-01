@@ -3,15 +3,16 @@ import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { isPhotoKey } from "@/photos/link";
 import { listPhotoProducts } from "@/photos/list";
 import { PICKS_PER_PAGE } from "@/photos/types";
-import { PhotoDesk } from "./photo-desk";
+import { WorkerTabs } from "./worker-tabs";
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = { title: "Add product photos", robots: { index: false, follow: false }, referrer: "no-referrer" };
+export const metadata: Metadata = { title: "Product photos and sizes", robots: { index: false, follow: false }, referrer: "no-referrer" };
 
-// The one page workers use: add a picture, choose the product it shows, save. The address is the pass.
-export default async function PhotoPage({ params }: { params: Promise<{ key: string }> }) {
-  const { key } = await params;
+// The one page workers use: add a picture, choose the product it shows, save. Or, in its other tab, note the size of a
+// product's last piece. The address is the pass.
+export default async function PhotoPage({ params, searchParams }: { params: Promise<{ key: string }>; searchParams: Promise<{ tab?: string | string[] }> }) {
+  const [{ key }, { tab }] = await Promise.all([params, searchParams]);
   if (!(await isPhotoKey(createSupabaseServiceClient(), key))) {
     return (
       <main className="flex min-h-svh flex-col justify-center gap-3 p-6 sm:p-12">
@@ -20,5 +21,5 @@ export default async function PhotoPage({ params }: { params: Promise<{ key: str
       </main>
     );
   }
-  return <PhotoDesk photoKey={key} first={await listPhotoProducts("", PICKS_PER_PAGE)} />;
+  return <WorkerTabs photoKey={key} first={await listPhotoProducts("", PICKS_PER_PAGE)} start={tab === "sizes" ? "sizes" : "photos"} />;
 }

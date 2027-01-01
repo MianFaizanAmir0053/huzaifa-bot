@@ -2,6 +2,7 @@ import "server-only";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { describeDatabaseError, migrationNeeded, readStoreFields, readWithStoreColumns, writeWithStoreFields, type StoreColumns } from "./catalog-data";
 import { copySkuBase, nextCopySku } from "./copy-sku";
+import { notedIn } from "../last-piece";
 import { isMissingSchema } from "../repository";
 
 type CopyRow = StoreColumns & {
@@ -14,15 +15,16 @@ type CopyRow = StoreColumns & {
   style_tags: string[];
   aliases: string[];
   price_pkr: number;
-  product_variants: { size_label: string; normalized_size: string }[];
+  product_variants: { size_label: string; normalized_size: string; stock_qty: number; variant_sku: string | null }[];
 };
 
 // Copies a product into a new draft: every field and size, but no photos, no stock and no size codes (those are
-// unique). Never featured: that is for the owner to choose. Callers must requireAdmin first.
+// unique). The size that was noted for a last piece is only that piece's, so it isn't copied. Never featured: that is for
+// the owner to choose. Callers must requireAdmin first.
 export async function copyProduct(productId: string, mode: "copy" | "color"): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
   const supabase = await createSupabaseServerClient();
   const { data: source, error: sourceError } = await readWithStoreColumns(
-    "sku, name, description, category, color, material, style_tags, aliases, price_pkr, product_variants(size_label, normalized_size)",
+    "sku, name, description, category, color, material, style_tags, aliases, price_pkr, product_variants(size_label, normalized_size, stock_qty, variant_sku)",
     (columns) => supabase.from("products").select(columns).eq("id", productId).maybeSingle<CopyRow>(),
   );
   if (sourceError || !source) return { ok: false, error: "Product not found." };
@@ -72,10 +74,12 @@ export async function copyProduct(productId: string, mode: "copy" | "color"): Pr
       return { ok: false, error: describeDatabaseError(error, "Could not copy the product.") };
     }
 
-    if (source.product_variants.length) {
+    const lastPiece = notedIn(source.product_variants);
+    const sizes = lastPiece ? [lastPiece.unknown] : source.product_variants;
+    if (sizes.length) {
       const { error: sizesError } = await supabase
         .from("product_variants")
-        .insert(source.product_variants.map((variant) => ({ product_id: created.id, size_label: variant.size_label, normalized_size: variant.normalized_size, stock_qty: 0 })));
+        .insert(sizes.map((variant) => ({ product_id: created.id, size_label: variant.size_label, normalized_size: variant.normalized_size, stock_qty: 0 })));
       // The draft is still worth opening; its sizes can be added there.
       if (sizesError) console.error("Copying sizes failed", { productId, code: sizesError.code, message: sizesError.message });
     }

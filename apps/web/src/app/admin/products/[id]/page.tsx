@@ -121,7 +121,10 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
 
       <SuggestionsPanel productId={product.id} productName={product.name} category={product.category} images={product.images} aiEnabled={aiEnabled} />
 
-      <Section title="Sizes and stock" description="Customers are told a size is available only when stock is above 0. Exact counts are never shared.">
+      <Section
+        title="Sizes and stock"
+        description={`Customers are told a size is available only when stock is above 0. Exact counts are never shared.${product.notedSize ? ` Keep "Ask us" in the list at 0: new pieces are counted there, not as ${product.notedSize}.` : ""}`}
+      >
         {/* Keyed by the saved values: after a save the editor restarts from the new stock. */}
         <VariantsEditor key={JSON.stringify(product.variants)} action={saveVariants.bind(null, product.id)} variants={product.variants} />
       </Section>

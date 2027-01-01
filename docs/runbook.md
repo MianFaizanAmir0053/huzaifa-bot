@@ -145,13 +145,22 @@ From then on Windows starts it within 5 minutes after someone signs in, and agai
 
 **What the website takes over**
 
-- Stock and prices of every code it knows (**Admin → Products**: the product's code, or a size's own). Names, photos and sizes stay as they are. A code the website doesn't have changes nothing.
+- Stock and prices of every code it knows (**Admin → Products**: the product's code, or a size's own). Names, photos and sizes stay as they are, except the size of a last piece (below). A code the website doesn't have changes nothing.
 - What is typed in the admin for these products is replaced at the next report, within 5 minutes. Change it in Candela instead.
 - Customers see the price they pay at the till: after the discount, or the full price without one. No percentage and no crossed-out price: a "was" price typed in the admin goes at the next report. When a discount ends in Candela, the full price is back.
 - A discount counts when it runs now, for everyone, all day and every day. For one that is only for some customers, days or hours, the website shows the full price.
 - Candela's own stock report shows a wrong discounted price for items whose discount is of another kind (rupees or percent) than the discount list they are in. The program reads each item's own discount.
 - Orders from the chat: ring them up in Candela when you mark them as **Dispatched**. Until then the website subtracts their pieces by itself. Rung up earlier, a piece is subtracted twice for that time; never rung up, it is for sale again with the next report. When a parcel comes back, book the return in Candela too, or the next report takes its pieces off again.
 - Below zero in Candela counts as none left. An item without a price in Candela keeps the website's. If one code in Candela stands for several sizes here, only "none left" is taken over: which size was sold is for a person to say.
+
+**The size of a last piece**
+
+Candela has no sizes, so a product without recorded ones says "Ask us". When one piece of it is left, a worker can note its size: **Products → Workers' photo page**, tab **Sizes**. From then on customers are offered that size only.
+
+- Sold at the till: the product is sold out with the next report.
+- New pieces arrive: the next report removes the noted size, and all of them are "Ask us" again. An old size never comes back by itself. For this, "Ask us" stays in the list on the product's page with 0: don't remove it there, or new pieces count as the noted size.
+- A worker can undo it while the piece is there. Once a customer has ordered it, only you can change it (the product's page), because the customer has to be told.
+- Nobody can notice one case: the piece is sold and another one arrives between two reports, or while the shop PC is off. Candela still says 1, and the old size stays until a worker undoes it.
 
 **Admin → Candela** shows what is still missing before the first report. After it: when the shop PC last reported, when that last changed something, and what a person has to look at.
 

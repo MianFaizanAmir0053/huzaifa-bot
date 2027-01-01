@@ -1,9 +1,12 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isMissingSchema } from "../catalog/repository";
+import { reopenRestocked } from "../photos/sizes";
 import type { TillItem } from "./drafts";
 import type { PosReport } from "./report";
 
 export const POS_MIGRATION = "202612260001_pos_items.sql";
+// As much as sync_pos_items writes at most.
+const MAX_STOCK = 999_999;
 
 // The till has this code in stock, and no size on the website follows it. No price: the till has none.
 export type UnmatchedPosItem = { code: string; name: string; till: number; price: number | null };
@@ -35,7 +38,40 @@ export async function savePosReport(supabase: SupabaseClient, report: PosReport)
   const { data, error } = await supabase.rpc("sync_pos_items", { p_read_at: report.readAt, p_items: report.items });
   if (error && isMissingSchema(error)) return { ok: false, error: `The till's stock needs the database migration ${POS_MIGRATION}. Apply it in Supabase first.` };
   if (error) throw new Error(`Could not save the till's report: ${error.message}`);
-  return { ok: true, sync: data as PosSync };
+  const sync = data as PosSync;
+  try {
+    return { ok: true, sync: await withReopened(supabase, sync) };
+  } catch (failure) {
+    // The report itself is saved, and the next one tries this again.
+    console.error("Products with new pieces kept the size of their last one", { error: failure });
+    return { ok: true, sync };
+  }
+}
+
+// A product whose last piece had its size noted has two sizes under one code, which the database doesn't touch while the
+// till has pieces: it only says that the two differ. More pieces there than here means that new ones have come.
+async function withReopened(supabase: SupabaseClient, sync: PosSync): Promise<PosSync> {
+  const { count, items } = sync.stockDiffers;
+  let all = items;
+  // The answer names only the first ones.
+  if (count > items.length) {
+    const { data, error } = await supabase.rpc("pos_report", { p_limit: null });
+    if (error) throw new Error(`Could not read which counts differ: ${error.message}`);
+    all = (data as PosReportLists).stockDiffers.items;
+  }
+  const pieces = new Map(
+    all.flatMap(({ productId, till, website }) => {
+      const counted = Math.min(MAX_STOCK, Math.floor(till ?? 0));
+      return website <= 1 && counted > website ? [[productId, counted] as const] : [];
+    }),
+  );
+  if (!pieces.size) return sync;
+  const reopened = await reopenRestocked(supabase, pieces);
+  return {
+    ...sync,
+    stockChanged: sync.stockChanged + reopened.length,
+    stockDiffers: { count: count - reopened.length, items: items.filter(({ productId }) => !reopened.includes(productId)) },
+  };
 }
 
 // How the till's connection stands, for the admin. Not ready: the migration isn't applied.

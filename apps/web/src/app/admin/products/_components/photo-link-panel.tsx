@@ -45,8 +45,8 @@ export async function PhotoLinkPanel() {
       }
     >
       <p className="max-w-[65ch]">
-        Send this link to your workers. They add a picture and choose the product, with no sign-in. Anyone who has the link can add photos to
-        products, but can&apos;t see or change anything else.
+        Send this link to your workers. They add a picture and choose the product, with no sign-in. Under Sizes they note the size of products
+        that have one piece left. Anyone who has the link can do both, but can&apos;t see or change anything else.
       </p>
       {key ? <CopyField label="Photo page link" value={`${site}/photos/${key}`} /> : null}
       <div className="flex flex-wrap gap-2">
@@ -57,7 +57,7 @@ export async function PhotoLinkPanel() {
           variant={key ? "secondary" : "primary"}
           confirmText={key ? "The old link stops working. You'll need to send the new one to your workers." : undefined}
         />
-        {key ? <ActionButton action={turnOffPhotoLink} label="Turn off" pendingLabel="Turning off…" variant="secondary" confirmText="The link stops working until you make a new one. Photos already added stay." /> : null}
+        {key ? <ActionButton action={turnOffPhotoLink} label="Turn off" pendingLabel="Turning off…" variant="secondary" confirmText="The link stops working until you make a new one. Photos and sizes already added stay." /> : null}
       </div>
     </Disclosure>
   );

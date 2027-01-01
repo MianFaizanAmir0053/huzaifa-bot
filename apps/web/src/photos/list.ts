@@ -1,9 +1,10 @@
 import "server-only";
 import { createSupabaseServiceClient, productImagePublicUrl } from "@/lib/supabase/service";
-import { loadStoreItems } from "@/storefront/catalog";
+import { getShop, loadStoreItems } from "@/storefront/catalog";
 import { pickProducts } from "./pick";
+import { lastPieces } from "./sizes";
 import { countRealPhotos } from "./store";
-import { MAX_PICKS, type PhotoPicks } from "./types";
+import { MAX_PICKS, type PhotoPicks, type SizeProduct } from "./types";
 
 export async function listPhotoProducts(q: string, limit: number): Promise<PhotoPicks> {
   const [items, photos] = await Promise.all([loadStoreItems(), countRealPhotos(createSupabaseServiceClient())]);
@@ -25,4 +26,20 @@ export async function listPhotoProducts(q: string, limit: number): Promise<Photo
     done: items.filter((item) => photos.get(item.id)).length,
     all: items.length,
   };
+}
+
+// As it is now, not as the website last read it: pieces are sold all day.
+export async function listSizeProducts(): Promise<SizeProduct[]> {
+  const [items, shop] = await Promise.all([loadStoreItems({ fresh: true }), getShop()]);
+  return lastPieces(items, shop.storefront.sizeGuide).map(({ item, sizes, noted }) => ({
+    id: item.id,
+    sku: item.sku,
+    name: item.name,
+    category: item.category,
+    color: item.color,
+    pricePkr: item.pricePkr,
+    image: item.imagePaths[0] ? productImagePublicUrl(item.imagePaths[0]) : null,
+    sizes,
+    noted,
+  }));
 }

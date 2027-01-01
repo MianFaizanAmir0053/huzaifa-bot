@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
+import { callShop } from "@/photos/call";
 import { isExactly } from "@/photos/pick";
 import { MAX_PHOTOS_AT_ONCE, MAX_PICKS, PHOTO_KEY_HEADER, PICKS_PER_PAGE, type PhotoPicks, type PhotoProduct, type SavedPhoto } from "@/photos/types";
 import { formatRs, titleCase } from "@/storefront/types";
@@ -34,12 +35,7 @@ export function PhotoDesk({ photoKey, first }: { photoKey: string; first: PhotoP
   const topRef = useRef<HTMLDivElement>(null);
   const q = text.trim();
 
-  async function call<T>(method: string, params: string, init: { body?: Blob; signal?: AbortSignal } = {}): Promise<T> {
-    const response = await fetch(`/api/photos?${params}`, { method, headers: { [PHOTO_KEY_HEADER]: photoKey }, ...init });
-    const body = (await response.json().catch(() => null)) as (T & { error?: string }) | null;
-    if (!response.ok || !body) throw new Error(body?.error ?? "Something went wrong. Try again.");
-    return body;
-  }
+  const call = <T,>(method: string, params: string, init: { body?: Blob } = {}) => callShop<T>(photoKey, `/api/photos?${params}`, { method, ...init });
 
   useEffect(() => {
     // The page came with the first list.
@@ -155,7 +151,7 @@ export function PhotoDesk({ photoKey, first }: { photoKey: string; first: PhotoP
   const missing = !pictures.length && !chosen ? "Add a photo and choose the product" : !pictures.length ? "Add a photo first" : !chosen ? "Choose the product" : null;
 
   return (
-    <div className="min-h-svh">
+    <>
       <main ref={topRef} className="mx-auto flex w-full max-w-xl flex-col gap-4 px-4 pt-6 pb-28">
         <header className="flex flex-col gap-2 pb-2">
           <h1 className="text-3xl">Add product photos</h1>
@@ -292,7 +288,7 @@ export function PhotoDesk({ photoKey, first }: { photoKey: string; first: PhotoP
           </Button>
         </div>
       </div>
-    </div>
+    </>
   );
 }
 
@@ -312,7 +308,7 @@ function PictureButton({ icon, label, capture = false, disabled, onPick }: { ico
 }
 
 // Names repeat in this shop, so the code, colour and price are always there to tell two apart.
-function ProductLine({ product }: { product: PhotoProduct }) {
+export function ProductLine({ product }: { product: Omit<PhotoProduct, "photos"> & Partial<Pick<PhotoProduct, "photos">> }) {
   return (
     <>
       {product.image ? (

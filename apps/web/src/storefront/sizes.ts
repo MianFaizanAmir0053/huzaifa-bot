@@ -1,4 +1,4 @@
-import { compareSizes, isUnknownSize, normalizeSize, sizeKey } from "../catalog/admin/validation";
+import { compareSizes, isUnknownSize, letterSize, normalizeSize, sizeKey } from "../catalog/admin/validation";
 import { hasUnknownSizes, type CatalogItem } from "../catalog/search";
 import { traitsOf } from "../catalog/traits";
 import { isUpper, parseSizeChart } from "../agent/fit";
@@ -45,6 +45,7 @@ const ONE_SIZE = /\b(?:socks?|caps?|hats?|beanies?|scar(?:f|ves)|mufflers?|shawl
 const BY_WAIST = /\b(?:jeans?|pants?|chinos?|cargos?|belts?)\b/i;
 const IN_INCHES = /^(?:2[2-9]|[345]\d)$/;
 const IN_LETTERS = /^(?:\dXL|X*[SL]|M)$/;
+export const isLetterSize = (label: string): boolean => IN_LETTERS.test(letterSize(label));
 // Joggers and the like come in letters; the guide's waist tells which.
 const LETTER_BOTTOMS = /\b(?:trousers?|shorts?|boxers?|joggers?|pajamas?|pyjamas?)\b/i;
 export const isBottom = (item: Pick<CatalogItem, "category">): boolean => BY_WAIST.test(item.category) || LETTER_BOTTOMS.test(item.category);
