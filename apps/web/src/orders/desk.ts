@@ -1,6 +1,7 @@
 import type { Language } from "@huzaifa/contracts";
 import { formatPrice } from "../agent/compose";
 import { asksSize, parseSizeChart, sizeForChest } from "../agent/fit";
+import { orderInStock } from "../agent/stock";
 import { letterSize, sizeKey } from "../catalog/admin/validation";
 import { codeKey } from "../catalog/codes";
 import type { CatalogItem } from "../catalog/search";
@@ -79,6 +80,8 @@ export type DeskContext = {
   earlier?: readonly string[];
   // Whether we asked for their chest in this chat.
   chestAsked?: boolean;
+  // The catalog's stock is the till's own, as of now (agent/stock.ts).
+  checkedNow?: boolean;
   // The website's address, when it has a public one: the team's alerts link to the order's page in the admin.
   siteUrl?: string;
   // Our last message with the accounts never reached them.
@@ -1049,10 +1052,11 @@ export class OrderDesk {
     const chestToo = taken && wishes.chest === undefined && !this.context.chestAsked && this.byChest(order.lines, order);
     const other = chest === undefined ? null : this.otherByChest(order, chest);
     const aboutChest = other ? [chestSaysOther(chest!, other.size, other.line, language)] : [];
+    const stock = paid ? undefined : orderInStock(order.lines.length, language, this.context.checkedNow ?? false);
 
     if (missing.length) {
       const opens = !paid && (taken || !before);
-      const text = opens ? orderOpening(order.lines, missing, language, { usesChatNumber: details.phone !== null && details.phone === this.chatNumber(), chestToo, colour: wishes.colour, cash: cod, offered: allowed }) : stillMissing(order.number, missing, language);
+      const text = opens ? orderOpening(order.lines, missing, language, { usesChatNumber: details.phone !== null && details.phone === this.chatNumber(), chestToo, colour: wishes.colour, cash: cod, offered: allowed, stock }) : stillMissing(order.number, missing, language);
       return { messages: [...keep, text, ...aboutChest], keep, productIds, outcome: before ? "order_details" : "order_opened" };
     }
     // The accounts stand above already, and nothing on them changes with it.
@@ -1068,7 +1072,7 @@ export class OrderDesk {
     }
 
     const lastOnes = (cod && !asksYes) || paid ? [] : this.lastOnes(order).map((line) => lastOfIt(line, language, asksYes));
-    const summary = orderSummary(order, language, [...lastOnes, ...aboutChest, ...(chestToo ? [chestWanted[language]] : [])]);
+    const summary = orderSummary(order, language, [...lastOnes, ...aboutChest, ...(chestToo ? [chestWanted[language]] : [])], stock);
     // Who pays the courier has nothing to show first.
     if (paid && (!cod || hasProof(order))) return this.changedAfterPaying(before, order, [...keep, summary]);
     if (cod && !asksYes) return this.onDelivery(order, [...keep, summary]);

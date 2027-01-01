@@ -33,11 +33,11 @@ describe("pieces without a photo", () => {
 
   it("say once, below the list, that nobody recorded their sizes, unless the reply asks for the size itself", () => {
     const [list] = send([plainHoodie, gap], ["Here you go 👇", "Which one do you like?"], {}, "en").sent;
-    expect(list).toBe(`Here you go 👇\n\n1. *Zara Hoodie*\nPrice: Rs 2,500\n${page(plainHoodie)}\n\n2. *Gap Hoodie*\nPrice: Rs 2,500\n${page(gap)}\n\nTell us your size here, or open a link to pick it and order.`);
-    expect(send([plainHoodie, gap], ["Here you go 👇", "Which size do you wear?"], {}, "en").sent[0]).toMatch(/\n\nOpen a link to pick your size and order\.$/);
+    expect(list).toBe(`Here you go 👇\n\n1. *Zara Hoodie*\nPrice: Rs 2,500\n${page(plainHoodie)}\n\n2. *Gap Hoodie*\nPrice: Rs 2,500\n${page(gap)}\n\nAll in stock. Tell us your size here, or open a link to pick it and order.`);
+    expect(send([plainHoodie, gap], ["Here you go 👇", "Which size do you wear?"], {}, "en").sent[0]).toMatch(/\n\nAll in stock\. Open a link to pick your size and order\.$/);
     // Without a website there's nothing to open.
     expect(send([plainHoodie, gap], ["Ye dekhein 👇", "Koi pasand aye?"], { siteUrl: undefined }).sent[0]).toBe(
-      "Ye dekhein 👇\n\n1. *Zara Hoodie*\nQeemat: Rs 2,500\n\n2. *Gap Hoodie*\nQeemat: Rs 2,500\n\nApna size bata dein, hum check kar lenge.",
+      "Ye dekhein 👇\n\n1. *Zara Hoodie*\nQeemat: Rs 2,500\n\n2. *Gap Hoodie*\nQeemat: Rs 2,500\n\nYe sab stock mein hain. Apna size bata dein, hum check kar lenge.",
     );
   });
 
@@ -45,7 +45,7 @@ describe("pieces without a photo", () => {
     const sizeFor = (product: CatalogItem) => choiceFor(sizePicker(product)!, "L");
     const [list] = send([plainHoodie, gap], ["Ye dekhein 👇"], { sizeFor }).sent;
     expect(list).toContain(`${page(plainHoodie)}?size=L\n`);
-    expect(list).toMatch(/\n\nLink khol kar L size mein order karein, hum check kar lenge\.$/);
+    expect(list).toMatch(/\n\nYe sab stock mein hain\. Link khol kar L size mein order karein, size hum check kar lenge\.$/);
     expect(send([hoodie, { ...hoodie, id: gap.id, sku: "HD2", name: "Puma Hoodie" }], ["Ye dekhein 👇"], { sizeFor }).sent[0]).toMatch(/\n\nLink khol kar L size mein order karein\.$/);
   });
 
@@ -91,16 +91,16 @@ describe("kids' pieces nobody recorded the sizes of", () => {
   it("ask for the child's age, on one card and once below a list", () => {
     expect(send([boys], ["Ye dekhein 👇"]).sent[0]).toContain("Sizes: bachay ki age batayein, hum check karenge");
     const [list] = send([boys, kids], ["Ye dekhein 👇", "Koi pasand aye to bata dein."]).sent;
-    expect(list).toMatch(/\n\nBachay ki age yahan bata dein, ya link khol kar size chunein aur order karein\.$/);
+    expect(list).toMatch(/\n\nYe sab stock mein hain\. Bachay ki age yahan bata dein, ya link khol kar size chunein aur order karein\.$/);
     expect(list).not.toMatch(/Sizes:/);
-    expect(send([boys, kids], ["Here you go 👇", "Which one do you like?"], { siteUrl: undefined }, "en").sent[0]).toMatch(/\n\nTell us the child's age and we'll check the size\.$/);
+    expect(send([boys, kids], ["Here you go 👇", "Which one do you like?"], { siteUrl: undefined }, "en").sent[0]).toMatch(/\n\nAll in stock\. Tell us the child's age and we'll check the size\.$/);
     // Next to an adult's piece each says its own.
     expect(send([boys, plainHoodie], ["Ye dekhein 👇", "Koi pasand aye to bata dein."]).sent[0]).not.toContain("Bachay ki age yahan");
   });
 
   it("have the size of the child's age picked on their page", () => {
     const sizeFor = (product: CatalogItem) => choiceFor(sizePicker(product)!, "8Y");
-    expect(send([boys, kids], ["Ye dekhein 👇"], { sizeFor }).sent[0]).toMatch(/\/product\/aaaaa\?size=7-8-years[^]*Link khol kar 7-8 years size mein order karein, hum check kar lenge\.$/);
+    expect(send([boys, kids], ["Ye dekhein 👇"], { sizeFor }).sent[0]).toMatch(/\/product\/aaaaa\?size=7-8-years[^]*Ye sab stock mein hain\. Link khol kar 7-8 years size mein order karein, size hum check kar lenge\.$/);
   });
 
   it("answer an age with the size that covers it, never with 1-2 years for twelve", () => {

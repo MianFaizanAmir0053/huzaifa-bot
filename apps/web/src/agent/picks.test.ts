@@ -61,6 +61,16 @@ describe("an order for a name that several pieces have", () => {
     expect(bodies[1]).toContain("order: the shop has 2 pieces of that name");
   });
 
+  it("doesn't promise them the team before they picked", async () => {
+    const promises = reply({ messages: ["Ye dekhein, kaunsi wali chahiye, pehli ya doosri?", "Team aap se size confirm karne ke liye yahan rabta karegi."], show_products: ["P1", "P2"] });
+    const { said: out, alert, bodies } = await turn("zara hoodie M order karna hai", [], [zara(), promises], true, shop);
+    expect(alert).toBe("");
+    expect(out).toContain("kaunsi wali chahiye, pehli ya doosri?");
+    expect(out).not.toMatch(/rabta/);
+    // A typed price would be cut out of the question.
+    expect(bodies[1]).toContain("ask which one without typing a price");
+  });
+
   it("reaches the team as the piece they picked, by place, price or code", async () => {
     for (const [text, piece] of [["doosri wali M order kar dein", cheap], ["1850 wali M order kar dein", cheap], ["sasti wali M order kar dein", cheap], ["pehli wali M mein order kar dein", dear], [`${cheap.sku} M order kar dein`, cheap]] as const) {
       const { alert } = await turn(text, shown, [zara()], true, shop);
@@ -85,7 +95,7 @@ describe("an order for a name that several pieces have", () => {
   it("goes to the team with all of them when they didn't say, and as the only one they saw", async () => {
     const asked = [said("zara hoodie M order karna hai"), list(dear, cheap), bot("Kaunsi wali chahiye?")];
     const { alert } = await turn("jo bhi achi ho order kar dein", asked, [zara()], true, shop);
-    expect(alert).toContain(`${both} (sizes not recorded, please check the shelf)\n2. Zara Hoodie (${cheap.sku}), Rs 1,850, size M`);
+    expect(alert).toContain(`${both}, 3 in stock (sizes not recorded, please check the shelf)\n2. Zara Hoodie (${cheap.sku}), Rs 1,850, size M, 3 in stock`);
     const one = await turn("zara wali M order kar dein", [said("hoodies?"), list(hoodie, cheap)], [zara()], true, shop);
     expect(one.alert).toContain(product(cheap));
   });

@@ -57,8 +57,9 @@ export const order = (item: string) => reply({ messages: ["Ji zaroor! Team isi c
 // `request`: what the team was called for already. `more`: how the message came, when it wasn't just typed, and whose it is;
 // what the shop filled in, and where the bot keeps the orders it takes itself. `paused`: the owner has the chat;
 // `ownerWrites`: they type in it while the bot prepares its reply; `tooFast`: the customer wrote more than it answers.
+// `tillAt`: when the shop's till last reported its stock, or why nobody can tell.
 type Around = { paused?: boolean; ownerWrites?: boolean; tooFast?: boolean };
-type More = Around & { message?: Partial<InboundMessage>; usuallyWrites?: Language; firstContact?: boolean; shop?: Partial<ShopSettings>; orders?: MemoryOrderStore; activeProductId?: string };
+type More = Around & { message?: Partial<InboundMessage>; usuallyWrites?: Language; firstContact?: boolean; shop?: Partial<ShopSettings>; orders?: MemoryOrderStore; activeProductId?: string; tillAt?: string | Error };
 export async function turn(text: string, history: StoredMessage[], answers?: Response[], guide = true, catalog = [hoodie, kidsTee, jeans], siteUrl?: string, quoted?: string[], request?: string, more: More = {}) {
   const bodies: string[] = [];
   const handoffs: string[] = [];
@@ -69,7 +70,7 @@ export async function turn(text: string, history: StoredMessage[], answers?: Res
     ingestInbound: async () => ({ duplicate: false, conversation: { id: "c", state: more.paused ? "human_active" : request ? "handoff_requested" : "bot_active", activeProductId: activeProductId ?? null, summary: null }, contact: more.usuallyWrites ? { preferredLanguage: more.usuallyWrites } : null, inboundMessageId: "now", firstContact: more.firstContact ?? false, recentInboundCount: more.tooFast ? 9 : 1 }),
     loadRecentMessages: async () => history, loadCatalog: async () => catalog.map((product) => ({ ...product, variants: withoutHeld(product.id, product.variants, holds) })), matchProducts: async () => [], matchProductImages: async () => [],
     saveActions: async () => {}, beginHandoff: async (_id: string, reason: string) => void handoffs.push(reason), markHandoffPending: async () => {}, rememberProduct: async (_id: string, productId: string) => void (activeProductId = productId), saveCustomerDetails: async () => {}, saveSummary: async () => {}, recordAgentRun: async () => {},
-    ownerRepliedSince: async () => more.ownerWrites ?? false, openHandoff: async () => (request ? { requestedAt: new Date().toISOString(), notificationError: null, reason: request } : null), replayPendingActions: async () => [],
+    ownerRepliedSince: async () => more.ownerWrites ?? false, stockHeardAt: async () => (more.tillAt instanceof Error ? Promise.reject(more.tillAt) : (more.tillAt ?? null)), openHandoff: async () => (request ? { requestedAt: new Date().toISOString(), notificationError: null, reason: request } : null), replayPendingActions: async () => [],
   } as unknown as BrainRepository;
   const message: InboundMessage = { eventId: "e", messageId: "m", chatId: CUSTOMER, occurredAt: "2026-09-28T16:00:00.000Z", type: "text", text, quoted, ...more.message };
   const fetchImpl = (async (_url: unknown, init?: RequestInit) => {

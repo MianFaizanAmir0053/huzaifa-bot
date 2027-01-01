@@ -31,7 +31,7 @@ const AGE = /^(\S+)\s+(years?)$/;
 
 function noteFor(choice: SizeChoice): string {
   if (choice.state === "gone") return `${choice.label} is sold out right now. Please pick another size.`;
-  return choice.state === "check" ? "We check it's in stock and confirm on WhatsApp." : choice.state === "low" ? "Only a few left." : "In stock.";
+  return choice.state === "check" ? "In stock. We'll confirm this size on WhatsApp." : choice.state === "low" ? "Only a few left." : "In stock.";
 }
 
 // How to read the sizes.
@@ -82,7 +82,7 @@ export function OrderBox({ whatsappNumber, origin, product, inStock, picker, che
       : reminded
         ? "Tap your size first, then order."
         : picker?.choices.every((entry) => entry.state === "check")
-          ? "Pick what you usually wear. We check it's in stock and confirm on WhatsApp."
+          ? "In stock. Pick the size you usually wear and we'll confirm it on WhatsApp."
           : "";
 
   return (
