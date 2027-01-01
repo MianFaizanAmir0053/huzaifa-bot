@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { requireAdmin } from "@/auth/admin";
 import { paginate, type RawParams } from "@/catalog/admin/product-list";
+import { CandelaState } from "@/components/admin/candela-status";
 import { PageBody, PageHeader } from "@/components/admin/page-header";
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -11,7 +12,9 @@ import { siteOrigin } from "@/lib/site-origin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { timeAgo } from "@/lib/time-ago";
 import { cn } from "@/lib/utils";
-import { isQuiet, parsePosParams } from "@/pos/overview";
+import { loadCandelaStatus } from "@/pos/load-status";
+import { parsePosParams } from "@/pos/overview";
+import type { CandelaStatus } from "@/pos/status";
 import { POS_MIGRATION, readPosState, type PosReportLists } from "@/pos/store";
 import { formatRs } from "@/storefront/types";
 import { AutoRefresh } from "../_components/auto-refresh";
@@ -23,20 +26,19 @@ import { addFromCandela } from "./actions";
 export const metadata: Metadata = { title: "Candela" };
 
 const PATH = "/admin/candela";
-const MOMENT = new Intl.DateTimeFormat("en-PK", { weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit", timeZone: "Asia/Karachi" });
 
 const count = (value: number, noun: string) => `${value.toLocaleString("en-PK")} ${noun}${value === 1 ? "" : "s"}`;
 
 export default async function CandelaPage({ searchParams }: { searchParams: Promise<RawParams> }) {
   await requireAdmin();
   const params = parsePosParams(await searchParams);
-  const state = await readPosState(await createSupabaseServerClient(), null);
+  const [state, status] = await Promise.all([createSupabaseServerClient().then((supabase) => readPosState(supabase, null)), loadCandelaStatus()]);
   if (!state.ready || !state.heardAt) {
     return (
       <PageBody>
         <AutoRefresh intervalMs={30_000} />
         <PageHeader title="Candela" description="Once it is connected, stock, prices and new products come from Candela on the shop PC by themselves." />
-        <Setup migrated={state.ready} />
+        <Setup migrated={state.ready} status={status} />
       </PageBody>
     );
   }
@@ -45,47 +47,30 @@ export default async function CandelaPage({ searchParams }: { searchParams: Prom
     <PageBody>
       <AutoRefresh intervalMs={30_000} />
       <PageHeader title="Candela" description="Stock, prices and new products come from Candela on the shop PC. Change stock and prices there: what you type here is replaced at the next sync." />
-      <Connection heardAt={state.heardAt} changedAt={state.changedAt} items={state.lists.items} />
+      <Connection status={status} changedAt={state.changedAt} items={state.lists.items} />
       <Lists lists={state.lists} {...params} />
     </PageBody>
   );
 }
 
-function Status({ on, children }: { on: boolean; children: React.ReactNode }) {
-  return (
-    <h2 className="type-wide flex items-center gap-3 text-2xl leading-tight font-bold">
-      <span className={cn("size-3 shrink-0 rounded-full", on ? "bg-foreground" : "bg-muted-foreground")} aria-hidden="true" />
-      {children}
-    </h2>
-  );
-}
-
 const Code = ({ children }: { children: React.ReactNode }) => <code className="bg-muted px-1.5 py-0.5 font-mono text-xs break-words text-foreground">{children}</code>;
 
-function Connection({ heardAt, changedAt, items }: { heardAt: string; changedAt: string | null; items: number }) {
-  const facts = `${changedAt ? `Last change ${timeAgo(changedAt)}. ` : ""}${count(items, "item")} in Candela.`;
-  if (!isQuiet(heardAt)) {
-    return (
-      <section aria-label="Connection" className="flex flex-col gap-2 border-t pt-6">
-        <Status on>Connected</Status>
-        <p className="text-muted-foreground">Last sync {timeAgo(heardAt)}. {facts}</p>
-      </section>
-    );
-  }
+function Connection({ status, changedAt, items }: { status: CandelaStatus; changedAt: string | null; items: number }) {
+  const { lastUpdate } = status;
   return (
-    <section aria-label="Connection" className="flex flex-col gap-2 border-t pt-6">
-      <Status on={false}>Last sync {timeAgo(heardAt)}</Status>
-      <p className="max-w-[65ch] text-muted-foreground">{MOMENT.format(new Date(heardAt))}. The website keeps the stock and prices from then. {facts}</p>
+    <section aria-label="Connection" className="flex flex-col gap-3 border-t pt-6">
+      <CandelaState status={status} />
       <p className="max-w-[65ch] text-muted-foreground">
-        This is normal while the shop PC is off. If it is on, press Windows + R there, type <Code>%LOCALAPPDATA%\candela-sync\log.txt</Code> and press Enter: the last lines
-        say what is wrong.
+        {lastUpdate ? `Last update ${lastUpdate.ago} (${lastUpdate.at}). ` : null}
+        {changedAt ? `Last change ${timeAgo(changedAt)}. ` : null}
+        {count(items, "item")} in Candela.
       </p>
     </section>
   );
 }
 
 // Before the first report: what is still missing, in the order to do it.
-async function Setup({ migrated }: { migrated: boolean }) {
+async function Setup({ migrated, status }: { migrated: boolean; status: CandelaStatus }) {
   const address = await siteOrigin();
   // Of no use on another PC.
   const onlyHere = /^https?:\/\/(localhost|127\.|\[::1\])/.test(address);
@@ -110,7 +95,7 @@ async function Setup({ migrated }: { migrated: boolean }) {
   ];
   return (
     <section aria-label="Connection" className="flex flex-col gap-5 border-t pt-6">
-      <Status on={false}>Not connected yet</Status>
+      <CandelaState status={status} />
       <ol className="flex max-w-[65ch] flex-col gap-3">
         {steps.map((step, index) => (
           <li key={index} className={cn("flex items-start gap-3", step.done && "text-muted-foreground")}>

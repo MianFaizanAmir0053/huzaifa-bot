@@ -19,6 +19,7 @@ function signed(body: string, options: { secret?: string; ageSeconds?: number; s
   });
 }
 
+const quietly = async () => {};
 const saver = () => vi.fn(async (report: PosReport) => ({ ok: true as const, sync: { ...sync, saved: report.items.length } }));
 
 afterEach(() => vi.restoreAllMocks());
@@ -26,7 +27,7 @@ afterEach(() => vi.restoreAllMocks());
 describe("the address the till reports to", () => {
   it("saves a signed report and answers what became of it", async () => {
     const save = saver();
-    const response = await receivePosReport(signed(reportOf({ code: "sb1", quantity: 4, retailPrice: 990 }, { code: "SB2" })), secret, save);
+    const response = await receivePosReport(signed(reportOf({ code: "sb1", quantity: 4, retailPrice: 990 }, { code: "SB2" })), secret, save, quietly);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ...sync, refused: [{ code: "SB2", reason: expect.stringContaining("quantity") }] });
     expect(save).toHaveBeenCalledOnce();
@@ -42,25 +43,38 @@ describe("the address the till reports to", () => {
       signed(body, { ageSeconds: 6 * 60 }),
       signed(body, { sentBody: body.replace("4", "9") }),
     ];
-    for (const request of requests) expect((await receivePosReport(request, secret, save)).status).toBe(401);
+    const note = vi.fn(quietly);
+    const noted = [];
+    for (const request of requests) {
+      note.mockClear();
+      expect((await receivePosReport(request, secret, save, note)).status).toBe(401);
+      noted.push(note.mock.calls.flat());
+    }
     expect(save).not.toHaveBeenCalled();
+    // A stray request and a clock that is off are no wrong key.
+    expect(noted).toEqual([[], ["key"], [], ["key"]]);
   });
 
   it("refuses what isn't a report", async () => {
     const save = saver();
-    expect((await receivePosReport(signed("{"), secret, save)).status).toBe(400);
-    expect((await receivePosReport(signed("{}"), secret, save)).status).toBe(400);
-    expect((await receivePosReport(signed(reportOf({ code: "SB1", quantity: 1, name: "x".repeat(300_000) })), secret, save)).status).toBe(413);
+    const note = vi.fn(quietly);
+    expect((await receivePosReport(signed("{"), secret, save, note)).status).toBe(400);
+    expect((await receivePosReport(signed("{}"), secret, save, note)).status).toBe(400);
+    expect(note.mock.calls).toEqual([["format"], ["format"]]);
+    expect((await receivePosReport(signed(reportOf({ code: "SB1", quantity: 1, name: "x".repeat(300_000) })), secret, save, note)).status).toBe(413);
     expect(save).not.toHaveBeenCalled();
   });
 
   it("says when it could not save, without the database's own words", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
+    const note = vi.fn(quietly);
     const response = await receivePosReport(signed(reportOf()), secret, async () => {
       throw new Error("connection to 10.0.0.5 refused");
-    });
+    }, note);
     expect(response.status).toBe(500);
     expect(await response.text()).not.toContain("10.0.0.5");
+    expect((await receivePosReport(signed(reportOf()), secret, async () => ({ ok: false, error: "no table" }), note)).status).toBe(503);
+    expect(note.mock.calls).toEqual([["save"], ["save"]]);
   });
 });
 
@@ -79,7 +93,7 @@ describe("saving a report", () => {
 
   it("names the migration while the database doesn't have it, and the shop PC tries again later", async () => {
     const { client } = database({ data: null, error: { code: "PGRST202", message: "Could not find the function public.sync_pos_items in the schema cache" } });
-    const response = await receivePosReport(signed(reportOf()), secret, (parsed) => savePosReport(client, parsed));
+    const response = await receivePosReport(signed(reportOf()), secret, (parsed) => savePosReport(client, parsed), quietly);
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: expect.stringContaining(POS_MIGRATION) });
   });

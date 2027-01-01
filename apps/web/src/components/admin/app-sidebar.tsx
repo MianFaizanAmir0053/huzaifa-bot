@@ -8,6 +8,7 @@ import { WhatsAppIcon } from "@/app/(store)/_components/whatsapp-icon";
 import { ThemeIcon, ThemeLabel } from "@/components/theme-switch";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { switchTheme } from "@/lib/theme";
+import { CandelaMenuStatus } from "./candela-status";
 import { Wordmark } from "./wordmark";
 
 type NavItem = { href: string; label: string; icon: ComponentType };
@@ -38,7 +39,7 @@ function isActive(pathname: string, href: string): boolean {
   return href === "/admin" ? pathname === href : pathname === href || pathname.startsWith(`${href}/`);
 }
 
-function MenuEntry({ label, icon: Icon, count, ...button }: { label: ReactNode; icon: ComponentType; count?: number } & ComponentProps<typeof SidebarMenuButton>) {
+function MenuEntry({ label, icon: Icon, count, status, ...button }: { label: ReactNode; icon: ComponentType; count?: number; status?: ReactNode } & ComponentProps<typeof SidebarMenuButton>) {
   return (
     <SidebarMenuItem>
       <SidebarMenuButton tooltip={{ children: label }} {...button}>
@@ -51,6 +52,7 @@ function MenuEntry({ label, icon: Icon, count, ...button }: { label: ReactNode; 
           <span className="sr-only"> waiting for you</span>
         </SidebarMenuBadge>
       ) : null}
+      {status}
     </SidebarMenuItem>
   );
 }
@@ -77,7 +79,7 @@ export function AppSidebar({ counts, signOut }: { counts: Partial<Record<string,
         {NAV.map((items) => (
           <SidebarGroup key={items[0]!.href} className="py-0">
             <SidebarMenu>
-              {items.map(({ href, label, icon }) => <MenuEntry key={href} label={label} icon={icon} count={counts[href]} {...page(href)} />)}
+              {items.map(({ href, label, icon }) => <MenuEntry key={href} label={label} icon={icon} count={counts[href]} status={href === "/admin/candela" ? <CandelaMenuStatus /> : null} {...page(href)} />)}
             </SidebarMenu>
           </SidebarGroup>
         ))}

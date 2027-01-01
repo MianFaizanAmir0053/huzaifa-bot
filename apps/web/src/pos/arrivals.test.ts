@@ -100,11 +100,11 @@ describe("addArrivals", () => {
     const { report, products, state } = shop([item("A1", "HOODIE M"), item("A2", "HOODIE L")]);
     state.broken = "product_variants";
     const first = await report();
-    expect([first.productIds, first.sync.unmatched.inStock, products.length, log.mock.calls.length]).toEqual([[], 2, 1, 1]);
+    expect([first.productIds, first.failed, first.sync.unmatched.inStock, products.length, log.mock.calls.length]).toEqual([[], true, 2, 1, 1]);
 
     state.broken = "";
     const second = await report();
-    expect([second.productIds, second.sync.unmatched.inStock]).toEqual([[products[0]!.id], 0]);
+    expect([second.productIds, second.failed, second.sync.unmatched.inStock]).toEqual([[products[0]!.id], undefined, 0]);
     expect(products).toMatchObject([{ sku: "A1", product_variants: [{ size_label: "M", variant_sku: "A1" }, { size_label: "L", variant_sku: "A2" }] }]);
   });
 

@@ -7,8 +7,8 @@ import { readShopProducts, readTillItems, saveProductPlan, type PosSync } from "
 // one that was deleted comes back while the till has it in stock.
 
 // What the report's answer then says, and the products that are new here or have a new size. Never throws: the report
-// itself is saved, and the next one tries this again.
-export async function addArrivals(supabase: SupabaseClient, sync: PosSync): Promise<{ sync: PosSync; productIds: string[] }> {
+// itself is saved, and the next one tries this again. `failed`: for the admin to show until then.
+export async function addArrivals(supabase: SupabaseClient, sync: PosSync): Promise<{ sync: PosSync; productIds: string[]; failed?: boolean }> {
   try {
     if (!(await somethingToAdd(supabase, sync.unmatched))) return { sync, productIds: [] };
     const [items, products] = await Promise.all([readTillItems(supabase), readShopProducts(supabase)]);
@@ -22,7 +22,7 @@ export async function addArrivals(supabase: SupabaseClient, sync: PosSync): Prom
     return { sync: { ...sync, unmatched }, productIds: [...new Set(plan.sizes.map((size) => size.product_id))] };
   } catch (error) {
     console.error("The till's new items are not on the website yet", { inStock: sync.unmatched.inStock, error });
-    return { sync, productIds: [] };
+    return { sync, productIds: [], failed: true };
   }
 }
 
