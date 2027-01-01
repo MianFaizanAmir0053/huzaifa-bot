@@ -28,7 +28,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
   if (!product) notFound();
 
   const aiEnabled = getVisionEnvironment().chatKeys.length > 0;
-  const blockers = getPublishBlockers({ ...product, imageCount: product.images.length, variantCount: product.variants.length });
+  const blockers = getPublishBlockers({ ...product, variantCount: product.variants.length });
 
   return (
     <PageBody>
@@ -87,7 +87,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
         description={
           product.images.some((image) => image.sample)
             ? "This is a sample picture. It goes when you add a real photo."
-            : `${product.images.length ? "" : "No images yet. "}The first image is the cover the bot sends.`
+            : `${product.images.length ? "" : "No photo yet: customers see a drawing until you add one. "}The first image is the cover the bot sends.`
         }
       >
         {product.images.length ? (

@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { embedText } from "../ai/gemini";
+import { readPages } from "../lib/supabase/pages";
 import { isMissingSchema } from "./repository";
 import { embeddingSourceHash, productEmbeddingText } from "./semantic";
 
@@ -34,19 +35,20 @@ export async function refreshProductEmbeddings(
   options: { apiKey: string | readonly string[]; model: string; productIds?: readonly string[]; budgetMs?: number; fetchImpl?: typeof fetch },
 ): Promise<IndexResult> {
   const result: IndexResult = { available: true, updated: 0, unchanged: 0, failed: 0, remaining: 0 };
-  let query = client
-    .from("products")
-    .select("id, name, category, color, material, style_tags, aliases, description, embedding_source_hash, product_images(ai_description, sort_order)")
-    .eq("status", "active")
-    .limit(2_000);
-  if (options.productIds) query = query.in("id", [...options.productIds]);
-  const { data, error } = await query.returns<ProductRow[]>();
+  const { data, error } = await readPages((from, to) => {
+    let query = client
+      .from("products")
+      .select("id, name, category, color, material, style_tags, aliases, description, embedding_source_hash, product_images(ai_description, sort_order)")
+      .eq("status", "active");
+    if (options.productIds) query = query.in("id", [...options.productIds]);
+    return query.order("id").range(from, to).returns<ProductRow[]>();
+  });
   if (error) {
     if (isMissingSchema(error)) return { ...result, available: false };
     throw error;
   }
 
-  const stale = (data ?? []).flatMap((row) => {
+  const stale = data.flatMap((row) => {
     const text = productEmbeddingText({
       name: row.name,
       category: row.category,

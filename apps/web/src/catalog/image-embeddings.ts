@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { InboundImage } from "../agent/agent";
 import { embedImage } from "../ai/gemini";
+import { readPages } from "../lib/supabase/pages";
 import { isMissingSchema } from "./repository";
 import { embeddingSourceHash } from "./semantic";
 
@@ -55,9 +56,11 @@ export async function refreshProductImageEmbeddings(
   options: { apiKey: string | readonly string[]; model: string; productIds?: readonly string[]; budgetMs?: number; fetchImpl?: typeof fetch },
 ): Promise<PhotoIndexResult> {
   const result: PhotoIndexResult = { available: true, updated: 0, unchanged: 0, failed: 0, remaining: 0 };
-  let query = client.from("products").select("id, product_images(id, storage_path, sort_order, image_embedding_hash, sample:ai_attributes->sample)").eq("status", "active").limit(2_000);
-  if (options.productIds) query = query.in("id", [...options.productIds]);
-  const { data, error } = await query.returns<ProductRow[]>();
+  const { data, error } = await readPages((from, to) => {
+    let query = client.from("products").select("id, product_images(id, storage_path, sort_order, image_embedding_hash, sample:ai_attributes->sample)").eq("status", "active");
+    if (options.productIds) query = query.in("id", [...options.productIds]);
+    return query.order("id").range(from, to).returns<ProductRow[]>();
+  });
   if (error) {
     if (isMissingSchema(error)) return { ...result, available: false };
     throw error;
@@ -65,7 +68,7 @@ export async function refreshProductImageEmbeddings(
 
   const stale: { image: ImageRow; hash: string }[] = [];
   const unwanted: string[] = [];
-  for (const product of data ?? []) {
+  for (const product of data) {
     const wanted = new Set(photosToIndex(product.product_images).map((image) => image.id));
     for (const image of product.product_images) {
       const hash = photoEmbeddingHash(image.storage_path, options.model);
@@ -122,17 +125,20 @@ export async function refreshProductImageEmbeddings(
 
 // How many of the photos customers' pictures are compared with are embedded with the current model.
 export async function photoIndexStatus(client: SupabaseClient, model: string): Promise<{ available: boolean; indexed: number; total: number }> {
-  const { data, error } = await client
-    .from("products")
-    .select("id, product_images(storage_path, sort_order, image_embedding_hash, sample:ai_attributes->sample)")
-    .eq("status", "active")
-    .limit(2_000)
-    .returns<{ id: string; product_images: Omit<ImageRow, "id">[] }[]>();
+  const { data, error } = await readPages((from, to) =>
+    client
+      .from("products")
+      .select("id, product_images(storage_path, sort_order, image_embedding_hash, sample:ai_attributes->sample)")
+      .eq("status", "active")
+      .order("id")
+      .range(from, to)
+      .returns<{ id: string; product_images: Omit<ImageRow, "id">[] }[]>(),
+  );
   if (error) {
     if (isMissingSchema(error)) return { available: false, indexed: 0, total: 0 };
     throw error;
   }
-  const photos = (data ?? []).flatMap((product) => photosToIndex(product.product_images));
+  const photos = data.flatMap((product) => photosToIndex(product.product_images));
   const indexed = photos.filter((photo) => photo.image_embedding_hash === photoEmbeddingHash(photo.storage_path, model)).length;
   return { available: true, indexed, total: photos.length };
 }

@@ -72,7 +72,7 @@ async function loadCounts(productId: string) {
   const supabase = await createSupabaseServerClient();
   const { data, error } = await supabase
     .from("products")
-    .select("sku, name, category, price_pkr, status, product_images(count), product_variants(count)")
+    .select("sku, name, category, price_pkr, status, product_variants(count)")
     .eq("id", productId)
     .maybeSingle<{
       sku: string;
@@ -80,7 +80,6 @@ async function loadCounts(productId: string) {
       category: string;
       price_pkr: number;
       status: "draft" | "active" | "archived";
-      product_images: { count: number }[];
       product_variants: { count: number }[];
     }>();
   if (error || !data) return null;
@@ -91,7 +90,6 @@ async function loadCounts(productId: string) {
       name: data.name,
       category: data.category,
       pricePkr: data.price_pkr,
-      imageCount: data.product_images[0]?.count ?? 0,
       variantCount: data.product_variants[0]?.count ?? 0,
     },
   };
@@ -310,12 +308,6 @@ export async function addProductImage(productId: string, photo: File): Promise<A
 
 export async function deleteProductImage(productId: string, imageId: string): Promise<ActionState> {
   await requireAdmin();
-  const current = await loadCounts(productId);
-  if (!current) return { error: "Product not found." };
-  if (current.status === "active" && current.candidate.imageCount <= 1) {
-    return { error: "A live product needs at least one image. Upload another first." };
-  }
-
   const supabase = await createSupabaseServerClient();
   const { data: image, error } = await supabase
     .from("product_images")

@@ -77,25 +77,58 @@ export function readWaist(text: string): string | undefined {
   return numbers.length === 1 && tokens.every((token) => WAIST.test(token) || WAIST_WORD.test(token) || isStopWord(token)) ? numbers[0] : undefined;
 }
 
-// A child's age, for kids' pieces: "8 saal", "8-9 years", "my son is 8", "umar 8 hai", or just "8" when asked for it.
-const AGE_IN_YEARS = new RegExp(
-  String.raw`(?<![\p{L}\p{N}.,])${NO_TIME_BEFORE}(\d{1,2})(?:\s*(?:-|–|se|to|ya|or)\s*(\d{1,2}))?\s*(?:(?:saal|sal|years?|yrs?|y/?o|سال)(?!\p{L})|y(?![\p{L}\p{N}]))${NO_TIME_AFTER}`,
-  "iu",
+// A child's age, for kids' pieces: "8 saal", "8-9 years", "my son is 8", "umar 8 hai", or just "8" when asked for it. And
+// those of several children: "2 aur 6 saal ke", "ek dedh do saal ka hai aur ek paanch saal ka".
+const YEARS = String.raw`(?:saal|sal|years?|yrs?|سال)(?!\p{L})`;
+const UP_TO = String.raw`(?:-|–|_|/|se|to|ya|or|سے|یا)`;
+// Said in words, as voice notes have them: half a year more takes the next size. "Do" and "char" also mean other things, so
+// they count right before the years only.
+const AGE_WORDS: Record<string, number> = {
+  sava: 2, sawa: 2, dedh: 2, derh: 2, dehr: 2, "ڈیڑھ": 2, "سوا": 2, dhai: 3, dhaai: 3, dhayi: 3, "ڈھائی": 3, ek: 1, aik: 1, one: 1, "ایک": 1, do: 2, two: 2, "دو": 2,
+  teen: 3, three: 3, "تین": 3, char: 4, chaar: 4, four: 4, "چار": 4, panch: 5, paanch: 5, five: 5, "پانچ": 5, che: 6, chay: 6, chhe: 6, chhay: 6, six: 6, "چھ": 6, "چھے": 6, sat: 7, saat: 7, seven: 7, "سات": 7,
+  ath: 8, aath: 8, aanth: 8, eight: 8, "آٹھ": 8, nau: 9, no: 9, nine: 9, "نو": 9, das: 10, dus: 10, ten: 10, "دس": 10, gyara: 11, giyara: 11, eleven: 11, "گیارہ": 11, bara: 12, baara: 12, twelve: 12, "بارہ": 12, tera: 13, thirteen: 13, "تیرہ": 13, chauda: 14, choda: 14, fourteen: 14, "چودہ": 14,
+};
+const AGE_WORD = Object.keys(AGE_WORDS).sort((a, b) => b.length - a.length).join("|");
+const BEFORE_YEARS = String.raw`(?=\s*(?:${UP_TO}?\s*(?:(?:saa?dh[ei]|ساڑھے)\s+)?(?:\d{1,2}(?:[.,]5)?|${AGE_WORD})\s*)?${YEARS})`;
+const AGE_IN_WORDS = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:(saa?dh[ei]|ساڑھے)\s+)?(${AGE_WORD})(?!\p{L})${BEFORE_YEARS}`, "giu");
+const AND_A_HALF = new RegExp(String.raw`(?<![\p{N}.,])(\d{1,2})[.,]5${BEFORE_YEARS}`, "giu");
+// "5 saal se thora upar".
+const A_BIT_MORE = new RegExp(String.raw`(?<![\p{N}.,])(\d{1,2})\s*${YEARS}\s*(?:se|say|سے)\s+(?:(?:thor[aei]|تھوڑ[اےی])\s+)?(?:zy?ada|ziy?ada|upar|ooper|oper|bar[aei]|over|زیادہ|اوپر|بڑ[اےی])(?!\p{L})`, "giu");
+const agesInDigits = (text: string): string =>
+  text
+    .replace(AGE_IN_WORDS, (_, half: string | undefined, word: string) => String(AGE_WORDS[word.toLowerCase()]! + (half ? 1 : 0)))
+    .replace(AND_A_HALF, (_, years: string) => String(Number(years) + 1))
+    .replace(A_BIT_MORE, (_, years: string) => `${Number(years) + 1} years`);
+const ONE_AGE = String.raw`\d{1,2}(?:\s*${UP_TO}\s*\d{1,2}(?!\d)|\s+\d{1,2}(?!\d))?`;
+const AGES_IN_YEARS = new RegExp(
+  String.raw`(?<![\p{L}\p{N}.,])${NO_TIME_BEFORE}(${ONE_AGE}(?:\s*(?:,|،|&|aur|and|اور)\s*${ONE_AGE})*)\s*(?:(?:saal|sal|years?|yrs?|y/?o|سال)(?!\p{L})|y(?![\p{L}\p{N}]))${NO_TIME_AFTER}`,
+  "giu",
 );
+// The larger of "5-6", so it lasts. "1 2 years" is a range too, "32 8 saal" isn't.
+function ageOf(said: string): number {
+  const [from = 0, to] = (said.match(/\d+/g) ?? []).map(Number);
+  return to === undefined ? from : /[^\d\s]/.test(said) || (to > from && to - from <= 2) ? Math.max(from, to) : to;
+}
 const AGE_NAMED = /(?:\b(?:age|umar|umr)\b|عمر)[^\d\n]{0,15}(\d{1,2})(?!\d)()/iu;
 const CHILD_IS = /(?:\b(?:sons?|daughters?|bet[aeiy]\w*|ba?ch[aei]\w*|kids?|child|boy|girl|baby)\b|بیٹ[اےی]|بچ[ہےی])(?:\s+(?:is|turning|abhi|ab|hai|he|k[aiey]|ہے|کی|کا))*\s+(\d{1,2})(?![\d,]|\s*(?:piece|pcs|inch|din|days?))()/iu;
 const KIDS_SIZE = /(?:\bsize|سائز)\s*(\d{1,2})(?!\d)()/iu;
 const PLAIN_AGE = /^\D{0,12}(\d{1,2})(?!\d)()\D{0,12}$/;
 // "8", "size 8", "8 ka": right after kids' pieces, whatever we asked.
 const ONLY_A_NUMBER = /^[^\p{L}\p{N}]*(?:size\s*)?\p{N}{1,2}(?:\s*(?:size|number|no|k[aie]|wal[aiey]|hai|he))?[^\p{L}\p{N}]*$/iu;
+const isChildsAge = (age: number): boolean => age >= 1 && age <= 17;
 // `plainFrom`: after our question, a number from there on is an age by itself.
-export function readAge(text: string, plainFrom?: number): number | undefined {
-  const plain = asciiDigits(text);
+export function readAges(text: string, plainFrom?: number): number[] {
+  const plain = agesInDigits(asciiDigits(text));
+  const inYears = [...plain.matchAll(AGES_IN_YEARS)].flatMap(([, ages]) => ages!.split(/\s*(?:,|،|&|aur|and|اور)\s*/iu).map(ageOf));
+  if (inYears.length) return [...new Set(inYears.filter(isChildsAge))];
   const alone = plainFrom === undefined ? null : plain.match(PLAIN_AGE);
-  const match =
-    plain.match(AGE_IN_YEARS) ?? plain.match(AGE_NAMED) ?? plain.match(CHILD_IS) ?? (tokenize(text).some(isKidsWord) ? plain.match(KIDS_SIZE) : null) ?? (alone && Number(alone[1]) >= plainFrom! ? alone : null);
-  const age = match ? Math.max(Number(match[1]), Number(match[2] || 0)) : 0;
-  return age >= 1 && age <= 17 ? age : undefined;
+  const match = plain.match(AGE_NAMED) ?? plain.match(CHILD_IS) ?? (tokenize(text).some(isKidsWord) ? plain.match(KIDS_SIZE) : null) ?? (alone && Number(alone[1]) >= plainFrom! ? alone : null);
+  return match && isChildsAge(Number(match[1])) ? [Number(match[1])] : [];
+}
+// The one child they speak of.
+export function readAge(text: string, plainFrom?: number): number | undefined {
+  const [age, ...others] = readAges(text, plainFrom);
+  return others.length ? undefined : age;
 }
 
 function readLetter(text: string): string | undefined {
@@ -121,8 +154,10 @@ export type CustomerFit = {
   chestSaid: boolean;
   // The chart's size for their chest.
   chartSize?: string;
-  // The age of the child they buy for, when they said it, and whether this message did.
+  // The age of the child they buy for, when they said it, and whether this message did. `ages`: of every child they
+  // spoke of; `age` is open while that's several at once.
   age?: number;
+  ages: number[];
   ageSaid: boolean;
   // Everything they wrote lately, newest first: kids' and numbered sizes are looked up in it per product.
   said: string[];
@@ -211,10 +246,13 @@ export function customerFit(text: string, rows: readonly StoredMessage[], chart:
     size = noted ? letterSize(noted) : chartSize;
   }
   const settled = askedAtOrder || said.some((entry) => entry.afterQuestion && UNSURE.test(entry.text));
-  const ages = said.map((entry) => readAge(entry.text, entry.ageFrom));
-  const age = ages.find((years) => years !== undefined);
+  const agesSaid = said.map((entry) => readAges(entry.text, entry.ageFrom));
+  const [age, ...otherAges] = agesSaid.find((years) => years.length > 0) ?? [];
+  // "1-2 years" after "ek 2 saal ka hai aur ek 6 ka": one of those two.
+  const several = agesSaid.findIndex((years) => years.length > 1);
+  const ages = several < 0 ? (age === undefined ? [] : [age]) : [...new Set(agesSaid.slice(0, several + 1).flat())].sort((a, b) => a - b);
   const picks = (entry: (typeof said)[number]) => picksFrom(entry.wrote, entry.pieces);
-  return { size, chest, chestSaid, chartSize, age, ageSaid: ages[0] !== undefined, said: said.filter((entry) => !picks(entry)).map((entry) => entry.text), justAsked, settled };
+  return { size, chest, chestSaid, chartSize, age: otherAges.length ? undefined : age, ages, ageSaid: agesSaid[0]!.length > 0, said: said.filter((entry) => !picks(entry)).map((entry) => entry.text), justAsked, settled };
 }
 
 const UPPER_CONCEPTS = new Set(["shirt", "tshirt", "polo", "kurta", "jacket", "hoodie", "zipper", "sweatshirt", "sweater", "waistcoat", "tracksuit"]);
@@ -260,7 +298,7 @@ function namesNumberedSize(said: readonly string[], product: CatalogItem): boole
 export function needsSize(product: CatalogItem, fit: CustomerFit): boolean {
   const unknown = hasUnknownSizes(product);
   if (!isUpper(product) || (product.variants.length < 2 && !unknown)) return false;
-  if (fit.settled || (fit.age !== undefined && traitsOf(product).age === "kids")) return false;
+  if (fit.settled || (fit.ages.length > 0 && traitsOf(product).age === "kids")) return false;
   if (usesChart(product)) return !fit.size && fit.chest === undefined;
   if (unknown && fit.size) return false;
   return (unknown || sizesOf(product).some((size) => /\d/.test(size))) && !namesNumberedSize(fit.said, product);
@@ -273,7 +311,9 @@ export function chartLines(chart: SizeChart): string {
 // What the model is told about this customer's size, every turn.
 export function fitLine(fit: CustomerFit): string {
   const line = sizeLine(fit);
-  return fit.age === undefined ? line : `${line} They also asked for a child of ${fit.age}: kids' sizes go by age, so don't ask the age again.`;
+  if (!fit.ages.length) return line;
+  const children = fit.ages.length > 1 ? `children of ${fit.ages.join(" and ")}: each needs their own piece in their own size. Kids'` : `a child of ${fit.ages[0]}: kids'`;
+  return `${line} They also asked for ${children} sizes go by age, so don't ask the age again.`;
 }
 
 function sizeLine(fit: CustomerFit): string {

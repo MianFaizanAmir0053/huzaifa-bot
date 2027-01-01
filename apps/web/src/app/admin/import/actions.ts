@@ -61,7 +61,7 @@ export type ImportedRow = {
   outcome: "created" | "updated" | "unchanged" | "skipped" | "error";
   message: string;
   productId: string | null;
-  // Drafts can be published once their photos are there.
+  // Drafts are published at the end, when their photos are there too.
   draft: boolean;
   hasPhotos: boolean;
 };

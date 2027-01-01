@@ -35,7 +35,7 @@ const languageLabel: Record<string, string> = { en: "English", ur: "Urdu", roman
 const LINK = "font-medium text-foreground underline underline-offset-4 hover:text-signal";
 
 function formatTime(iso: string) {
-  return new Date(iso).toLocaleString("en-PK", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+  return new Date(iso).toLocaleString("en-PK", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone: "Asia/Karachi" });
 }
 
 export default async function ConversationPage({ params }: { params: Promise<{ id: string }> }) {
@@ -91,7 +91,7 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
           <Alert variant="destructive">
             <AlertTriangle aria-hidden="true" />
             <AlertDescription>
-              The alert to your support number did not send ({openHandoff.notification_error}). Check the WhatsApp connection.
+              The alert to your admin number did not send ({openHandoff.notification_error}). Check the WhatsApp connection.
             </AlertDescription>
           </Alert>
         ) : null}

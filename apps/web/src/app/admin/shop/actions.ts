@@ -19,16 +19,16 @@ function optionalAmount(value: string): number | null {
 export async function saveShopSettingsAction(_previous: ActionState, formData: FormData): Promise<ActionState> {
   await requireAdmin();
   const field = (name: string) => String(formData.get(name) ?? "");
-  let storefront;
+  let current;
   try {
-    // Edited on its own page; saving this form must not reset it.
-    storefront = (await loadShopSettings(createSupabaseServiceClient(), { fresh: true })).storefront;
+    // What this form doesn't ask for (the website, the admin number) has its own page, and stays as it is.
+    current = await loadShopSettings(createSupabaseServiceClient(), { fresh: true });
   } catch (error) {
     console.error("Loading shop settings failed", error);
     return { error: "Could not save. Try again." };
   }
   const parsed = ShopSettingsSchema.safeParse({
-    storefront,
+    ...current,
     shopName: field("shopName"),
     botName: field("botName"),
     about: field("about"),

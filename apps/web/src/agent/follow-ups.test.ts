@@ -254,7 +254,7 @@ describe("follow-ups in the chat", () => {
     it("tells them the team knows of their order, once", async () => {
       const unsaid = reply({ messages: ["{{size:P1:L}}, team se confirm karna hoga."], handoff: { requested: true, reason: "Wants to order: Zara Hoodie, size L" } });
       const { said: out, alert } = await withAi("pehli wali pasand hai, L", two, [unsaid]);
-      expect(out).toMatch(/^\*Zara Hoodie\* stock mein hai, bas L size team se confirm karna hoga\.\nJi zaroor — maine team ko bata diya hai, wo jald isi chat mein aap se order confirm kar lenge\.\n\nSize L: chest [^\n]*\nRecommended: apna exact chest [^\n]*$/);
+      expect(out).toMatch(/^\*Zara Hoodie\* stock mein hai, bas L size team se confirm karna hoga\.\nJi zaroor — maine team ko bata diya hai, wo jald isi chat mein aap se order confirm kar lenge\.\n\nSize L: chest [^\n]*\nRecommended: apna exact chest [^\n]*\n\*Order status\*: [^\n]*$/);
       expect(alert).toContain(`Product: Zara Hoodie (44444), Rs 2,500\nSize: L (${L_MEASURES})\nIn stock: 3\n`);
     });
 
@@ -268,7 +268,7 @@ describe("follow-ups in the chat", () => {
     it("tells the team the very piece its reason names, whatever the order of the words", async () => {
       const plain = item("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "Levi's 511 Jeans", "jeans", ["Ask us"]);
       const smoke = { ...item("cccccccc-cccc-4ccc-8ccc-cccccccccccc", "Levi's 511 (Smoke Grey) Jeans", "jeans", ["Ask us"]), color: "Smoke Grey" };
-      const second = (answers: Response[]) => turn("doosri wali 32 order kar dein", [said("levis 511 jeans dikhao"), card(plain), card(smoke)], answers, true, [plain, smoke], site);
+      const second = (answers: Response[]) => turn("doosri wali 32 order kar dein, COD hai?", [said("levis 511 jeans dikhao"), card(plain), card(smoke)], answers, true, [plain, smoke], site);
       const right = `Product: Levi's 511 (Smoke Grey) Jeans (${smoke.sku})`;
       expect((await second([order("Levi's 511 Jeans (Smoke Grey), size 32")])).alert).toContain(right);
       // The first one, where they said the second: asked again, and never sent like that.

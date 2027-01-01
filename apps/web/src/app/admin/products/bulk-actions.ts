@@ -22,13 +22,13 @@ export type BulkInput = z.input<typeof BulkSchema>;
 // `details`: one line per product that was left out, and why.
 export type BulkResult = ActionState & { details?: string[] };
 
-type BulkProduct = StoreFields & { id: string; sku: string; name: string; category: string; pricePkr: number; status: string; imageCount: number; variantCount: number };
+type BulkProduct = StoreFields & { id: string; sku: string; name: string; category: string; pricePkr: number; status: string; hasPhoto: boolean; variantCount: number };
 
 async function loadProducts(productIds: readonly string[]): Promise<BulkProduct[]> {
-  type Row = { id: string; sku: string; name: string; category: string; price_pkr: number; status: string; product_images: { count: number }[]; product_variants: { count: number }[] };
+  type Row = { id: string; sku: string; name: string; category: string; price_pkr: number; status: string; product_images: { sample: unknown }[]; product_variants: { count: number }[] };
   const products: BulkProduct[] = [];
   for (const batch of batches(productIds)) {
-    const rows = await readAllProducts<Row>("id, sku, name, category, price_pkr, status, product_images(count), product_variants(count)", { column: "id", in: batch });
+    const rows = await readAllProducts<Row>("id, sku, name, category, price_pkr, status, product_images(sample:ai_attributes->sample), product_variants(count)", { column: "id", in: batch });
     products.push(
       ...rows.map((row) => ({
         id: row.id,
@@ -38,7 +38,8 @@ async function loadProducts(productIds: readonly string[]): Promise<BulkProduct[
         pricePkr: row.price_pkr,
         status: row.status,
         ...readStoreFields(row),
-        imageCount: row.product_images[0]?.count ?? 0,
+        // A sample picture ("photo coming soon") isn't a photo of the product.
+        hasPhoto: row.product_images.some((image) => image.sample !== true),
         variantCount: row.product_variants[0]?.count ?? 0,
       })),
     );
@@ -61,15 +62,21 @@ async function updateAll(productIds: readonly string[], values: Record<string, u
 async function publish(productIds: readonly string[]): Promise<BulkResult> {
   const ready: string[] = [];
   const details: string[] = [];
+  let withoutPhoto = 0;
   for (const product of await loadProducts(productIds)) {
     const blockers = getPublishBlockers(product);
-    if (blockers.length) details.push(`${product.sku}: ${blockers.join(" ")}`);
-    else ready.push(product.id);
+    if (blockers.length) {
+      details.push(`${product.sku}: ${blockers.join(" ")}`);
+      continue;
+    }
+    ready.push(product.id);
+    if (!product.hasPhoto) withoutPhoto += 1;
   }
   const error = ready.length ? await updateAll(ready, { status: "active" }) : null;
   if (error) return { error };
   if (!ready.length) return { error: `Nothing published: ${products(details.length)} still need something.`, details };
-  return { message: `Published ${products(ready.length)}.${details.length ? ` ${products(details.length)} skipped:` : ""}`, details };
+  const noPhoto = withoutPhoto ? ` ${withoutPhoto} ${withoutPhoto === 1 ? "has" : "have"} no photo yet: customers see a drawing until one is added.` : "";
+  return { message: `Published ${products(ready.length)}.${noPhoto}${details.length ? ` ${products(details.length)} skipped:` : ""}`, details };
 }
 
 // Prices differ, so each product is saved on its own, and only if its price is still the one the change was worked

@@ -89,17 +89,24 @@ describe("the measurements of the size they picked", () => {
     expect(asked.alert).toBe("");
     const picked = await rules("L", [said("hoodie hai?"), card(hoodie), said("ye order kar dein"), ...asked.sent]);
     expect(picked.alert).toContain(`Product: BDG Hoodie (11111), Rs 2,500\nSize: L (${L_MEASURES})\n`);
-    expect(picked.said).toMatch(new RegExp(`order confirm kar lenge\\.\\n\\n✅ \\*BDG Hoodie\\*: L size stock mein hai\\.\\n\\nSize L: ${L_MEASURES}$`));
+    expect(picked.said).toMatch(new RegExp(`^Aap ki order request mil gayi 👍\\n\\n\\*BDG Hoodie\\* \\(11111\\)\\nSize: L \\(${L_MEASURES}\\)\\n`));
+    // Below the model's answer or that of the rules, when there is something else to say.
+    const besides = await rules("L, COD hai?", [said("hoodie hai?"), card(hoodie), said("ye order kar dein"), ...asked.sent]);
+    expect(besides.said).toContain(`✅ *BDG Hoodie*: L size stock mein hai.\n\nSize L: ${L_MEASURES}\n`);
     expect((await rules("chest 42 hai", [said("hoodie hai?"), card(hoodie), said("ye order kar dein"), ...asked.sent])).alert).toContain(`Size: L (${L_MEASURES})\nIn stock: 3 in size L\nTheir chest: 42 in\n`);
   });
 
   it("come with one request for the exact chest, when the chart didn't make it already", async () => {
     const history = [said("mera size L hai, hoodie hai?"), card(hoodie)];
     const ordered = await rules("ye order kar dein", history);
-    expect(ordered.said.endsWith(`Size L: ${L_MEASURES}\n${CHEST_INVITE}`)).toBe(true);
+    expect(ordered.said).toContain(`\nSize: L (${L_MEASURES})\n`);
+    expect(ordered.said.match(/exact chest/g)).toHaveLength(1);
+    expect(ordered.said).toContain(`\n\n${CHEST_INVITE}\nKuch badalna`);
+    const besides = await rules("ye order kar dein, COD hai?", history);
+    expect(besides.said).toContain(`Size L: ${L_MEASURES}\n${CHEST_INVITE}\n`);
     // The order is with the team already. A bare number is the chest now.
     expect(ordered.alert).toContain("Size: L (");
-    const after = await turn("44", [...history, said("ye order kar dein"), ...ordered.sent], [reply({ messages: ["Ji, note kar liya."] })], true, shop);
+    const after = await turn("44", [...history, said("ye order kar dein"), ...ordered.sent], [reply({ messages: ["Ji, note kar liya."] })], true, shop, undefined, undefined, ordered.handoffs[0]);
     expect(after.bodies[0]).toContain("they named size L, but for their chest (44 in) the chart says XL");
     // Known already, no chart for it, or for a child.
     expect((await rules("ye order kar dein", [said("chest 42 hai, hoodie hai?"), card(hoodie)])).said).not.toContain("exact chest");
@@ -109,8 +116,10 @@ describe("the measurements of the size they picked", () => {
   });
 
   it("come back with their own chest once they gave it, and a reason in tags reads as words", async () => {
-    const { said: out, alert } = await turn("L, chest 42", [said("hoodie order karna hai"), card(hoodie), bot(ASK)], [order("{{product: BDG Hoodie}}, size {{size:P1:L}}")], true, shop);
-    expect(out.endsWith(`Size L: ${L_MEASURES}\nAap ka chest: 42 in`)).toBe(true);
+    const asked = [said("hoodie order karna hai"), card(hoodie), bot(ASK)];
+    expect((await rules("L, chest 42", asked)).said).toContain(`Size: L (${L_MEASURES})\nAap ka chest: 42 in\n`);
+    const { said: out, alert } = await turn("L, chest 42, COD hai?", asked, [order("{{product: BDG Hoodie}}, size {{size:P1:L}}")], true, shop);
+    expect(out).toContain(`Size L: ${L_MEASURES}\nAap ka chest: 42 in\n`);
     expect(alert).toContain("Reason: Wants to order: BDG Hoodie, size L\n");
     expect(alert).toContain("Their chest: 42 in\n");
   });
@@ -133,7 +142,7 @@ describe("the measurements of the size they picked", () => {
     expect(denim.alert).toMatch(/Product: Levi's 511 Black Jeans .*\nIn stock: 3 in size 32\nMessage:/);
     expect(denim.said).not.toMatch(/Size 32:/);
     const none = await turn("L order kar dein", [said("hoodie?"), card(hoodie)], undefined, false, shop);
-    expect(none.alert).toMatch(/Size: L\nIn stock: 3 in size L\nMessage:/);
-    expect(none.said).not.toContain("Size L:");
+    expect(none.alert).toMatch(/Wants to order: BDG Hoodie, size L\nProduct: BDG Hoodie .*\nIn stock: 3 in size L\nMessage:/);
+    expect(none.said).toContain("\nSize: L\n");
   });
 });

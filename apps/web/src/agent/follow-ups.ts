@@ -6,10 +6,12 @@ import { shopTopicsIn } from "./shop-topics";
 
 // "fit" asks which size they need, "no" turns the piece down, "this" is any other word about it: "ye chahiye", "available
 // hai?", "nice".
-export type FollowUp = "no" | "chart" | "cheaper" | "colours" | "more" | "price" | "fit" | "sizes" | "this";
+export type FollowUp = "no" | "chart" | "cheaper" | "colours" | "more" | "price" | "fit" | "sizes" | "outfit" | "this";
 
 const FOLLOW_UPS: readonly (readonly [FollowUp, RegExp])[] = [
-  ["no", /\b(?:nah?i+n?|nai|nhi)\s+(?:chah\w+|chaiy?e\w*|pasand|lena|leni|lene)\b|\bpasand\s+(?:nah?i+n?|nai|nhi)\b|\b(?:do\s?n[o']?t|not)\s+(?:want|need|like|interested)\b|^\W*(?:kuch\s+)?(?:no|nope|nah?i+n?|nai|nhi)\W*$|نہیں\s*چاہیے|پسند\s*نہیں/iu],
+  // "Ye nahi chahiye, aur dikhao", "aur kuch nahi hai?"
+  ["more", /(?<![\p{L}\p{N}])(?:nah?i+n?|nai|nhi|نہیں)(?![\p{L}\p{N}]).*(?<![\p{L}\p{N}])(?:aur|or|koi|kuch|dusr\w*|doosr\w*|اور|کوئی|کچھ)\s.*(?:\bdikh\w*|\bshow\b|دکھا)|\b(?:aur|or)\s+kuch\s+(?:nah?i+n?|nai|nhi)\s+(?:hai|he|h)\b[^?؟]*[?؟]/iu],
+  ["no", /\b(?:nah?i+n?|nai|nhi)\s+(?:chah\w+|chaiy?e\w*|pasand|lena|leni|lene)\b|\bpasand\s+(?:nah?i+n?|nai|nhi)\b|\b(?:do\s?n[o']?t|not)\s+(?:want|need|like|interested)\b|^\W*(?:kuch\s+)?(?:no|nope|nah?i+n?|nai|nhi)(?:\s+(?:bhai|sir|yaar|abhi|thanks?|thank\s+you|shukriy?a))*\W*$|\b(?:rehn[ey]|rhn[ey])\s*(?:do|de|dein|den|dain|dijiye)\b|\bchh?o[rd]+\s*(?:do|de|dein|den|dain)\b|^\W*abhi\s+(?:nah?i+n?|nai|nhi)\W*$|نہیں\s*چاہیے|پسند\s*نہیں|رہنے\s*د|چھوڑ\s*د/iu],
   ["chart", /\bsize\s*(?:chart|guide|table)\b|\bmeasurements?\b|\bnaa?p\b|سائز\s*(?:چارٹ|گائیڈ)|ناپ/iu],
   ["cheaper", /\bsast\w+|\bcheap\w*|\b(?:kam|low|lower|less)\s+(?:price|qeemat|keemat|rate|range|budget|paisa?y?e?n?|expensive)\b|\bme?a?hn?g\w+|\b(?:expensive|costly)\b|سست|مہنگ/iu],
   ["colours", /\b(?:colou?rs?|clrs?|rang|shades?)\b|رنگ|کلر/iu],
@@ -45,6 +47,11 @@ export function followUpIn(text: string): FollowUp | undefined {
 
 // "Pics bhejo", "is ki tasveer?": a picture of a piece.
 export const asksForPhoto = (text: string): boolean => /\b(?:pics?|pix|pictures?|photos?|photu|fotos?|images?|tasveer\w*|tasweer\w*)\b|تصویر|تصاویر|فوٹو|پکچر/iu.test(text);
+
+// "Is ke saath kya pehnun?", "iske sath konsi pant achi lagegi", "what goes with this": what to wear with a piece.
+const WORN_WITH =
+  /\b(?:is|iss|us|in|un|ye|yeh|this|it)\s*k(?:e|ay|i)?\s*s(?:aa?|aat)th?\b(?=[^.!?؟\n]*\b(?:kya|kia|kau?n\w*|kon\w*|koi|kuch|ach\w+|jach\w*|match\w*|pehn\w*|dikh\w*|suit)\b)|\b(?:go(?:es)?|wear|match(?:es)?|pair)\s+(?:well\s+|nicely\s+|it\s+|this\s+)?with\s+(?:it|this|these)\b|اس\s*کے\s*ساتھ(?=[^۔؟\n]*(?:کیا|کون|کوئی|کچھ|اچھ|میچ|پہن|دکھا))/iu;
+export const asksWhatGoesWith = (text: string): boolean => WORN_WITH.test(text);
 
 // Words that point at a piece instead of looking for one: "ye hoodie", "bdg wali".
 export const POINTS_AT = /\b(?:ye|yeh|yh|yehi|yahi|is|iss|isme|isk[aie]|ismein|in|ink[aie]|inmein|this|these|it|its|that|those|wo|woh|us|usk[aie]|wal[aiey])\b|یہ|اس\s|ان\s|والا|والی|والے/iu;

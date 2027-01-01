@@ -151,7 +151,11 @@ function inventedAmounts(masked: string, allowed: ReadonlySet<string>, readBack:
   return bare.some((amount) => !allowed.has(amount) && !readBack.has(amount));
 }
 
-type Violation = "price" | "quantity" | "size" | "tag" | "copied" | "link" | "order" | "pointed_up";
+type Violation = "price" | "quantity" | "size" | "tag" | "copied" | "link" | "order" | "pointed_up" | "button";
+
+// "Order place karein ka button dabayein": nobody finds a button that isn't there. The one on a piece's page says WhatsApp;
+// a "button down" shirt is a piece.
+const NAMES_BUTTON = /(?<![\p{L}\p{N}])(?:butt?ons?(?![\s-]+(?:down|up|front|collar))|batt?an|click\w*|press(?:ed|ing)?|tap(?:ped|ping)?|dab[ae]\w*)(?![\p{L}\p{N}])|بٹن|کلک|دبا(?:ئیں|یں|نا|کر)/iu;
 
 function normalizeForCopyCheck(text: string): string {
   return text.toLowerCase().replace(/\s+/g, " ").trim();
@@ -200,6 +204,7 @@ const VIOLATION_MESSAGES: Record<Violation, string> = {
   tag: "wrote a broken tag; use exactly {{product:P1}} or {{size:P1:M}}",
   copied: "copied a line from the example chats; write your own words and never repeat other customers' details",
   link: "typed a link or web address; never write links yourself",
+  button: 'told them to press a button or option; this chat has none, and the only one on a piece\'s page says "Order size … on WhatsApp". Say that they can write the piece and their size right here instead',
   order: "linked the order page of an item that is sold out or not in the data; use {{order:P1}} only for an item in stock",
   pointed_up:
     "said the items are above or already sent; the customer asked to see them, so put their refs in show_products again (one colour per design) or ask which one they mean by its colour",
@@ -446,6 +451,8 @@ export type ComposeInput = {
   // Products the customer asked for themselves: by code or name, a confident match for their photo, or the piece under
   // discussion. Only these get a card while sold out (its caption says so); any other sold-out piece is never offered.
   askedFor?: ReadonlySet<string>;
+  // The model wrote it, not code: then it names no button or option to press.
+  byModel?: boolean;
 };
 
 // The customer asks to see a product (again): its photo, price or details.
@@ -651,6 +658,7 @@ function renderMessage(written: string, input: ComposeInput, issues: Set<string>
     if (linksInSentence(sentence, guarded.links).some((url) => !input.allowedLinks?.has(linkKey(url)))) found.push("link");
     if ([...sentence.matchAll(ORDER_TAG)].some((match) => !orderable(match[1]!))) found.push("order");
     if (input.resend && !context.cardsSent && POINTS_UP.test(sentence)) found.push("pointed_up");
+    if (input.byModel && NAMES_BUTTON.test(sentence) && !/whats\s?app/i.test(sentence)) found.push("button");
     // Quoting the sentence tells the rewrite exactly what to fix.
     for (const violation of found) {
       const message =
@@ -786,6 +794,13 @@ const BEHIND_THE_ARROW = /^([\s\S]*\p{L}[\s\S]*👇)\s*(\S+\s+\S[\s\S]*)$/u;
 // "Here are some hoodies. Which one do you like?": pointing in words only, and what comes behind that sentence.
 const SAYS_LOOK = "(?:\\b(?:here(?:'s|\\s+is|\\s+are|\\s+you\\s+go)|(?:have|take)\\s+a\\s+look|(?:ye|yeh|inhein?)\\s+(?:[^\\s.!?,]+\\s+){0,4}?(?:dekh(?:ein|en|iye|iyay|\\s+l\\w+)|hain)|ye\\s+rah[aei])\\b|دیکھیں|دیکھ\\s*لیں|یہ\\s*رہ)";
 const POINTS_IN_WORDS = new RegExp(SAYS_LOOK, "iu");
+// "Ji bilkul, ye dekhein 👇", "Here are some hoodies:": words that have to have pieces below them. Not "ye stock mein hain",
+// nor a line with a link of its own.
+const PROMISES_CARDS = /👇|\b(?:ye|yeh|inhein?)\s+(?:[^\s.!?,]+\s+){0,4}?dekh(?:ein|en|iye|iyay|\s+l\w+)\b|\bhere\s+(?:are|is|you\s+go)\b|یہ\s*(?:\S+\s+){0,4}?(?:دیکھیں|دیکھ\s*لیں)/iu;
+const promises = (words: string) => PROMISES_CARDS.test(words) && !/\{\{|https?:/.test(words);
+export const promisesCards = (messages: readonly string[]): boolean => messages.some(promises);
+export const withoutPromises = (message: string): string => message.split(SENTENCE_SPLIT).filter((sentence) => !promises(sentence)).join(" ").trim();
+
 // The dots of "S. Oliver" and "N.s.r" end no sentence.
 const BEHIND_THE_SENTENCE = new RegExp(`^([\\s\\S]*?${SAYS_LOOK}[^\\n]*?(?:(?<=[\\p{L}\\p{N}*)]{2})[.!?۔]+|\\n))\\s+(\\S[\\s\\S]*)$`, "iu");
 

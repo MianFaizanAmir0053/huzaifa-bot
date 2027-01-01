@@ -170,7 +170,7 @@ const AGE_SIZE = /^(\d{1,2})Y$/;
 const OLDEST = 20;
 
 // The ages a child's size is for: 7 and 8 for "7-8 years", none for one in letters.
-function agesIn(label: string): number[] {
+export function agesIn(label: string): number[] {
   const years = yearsOf(label);
   return years && years[1] <= OLDEST ? Array.from({ length: years[1] - years[0] + 1 }, (_, index) => years[0] + index) : [];
 }

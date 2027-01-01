@@ -1,6 +1,6 @@
 import { UNKNOWN_SIZE_LABEL, isUnknownSize, letterSize, normalizeSize } from "../catalog/admin/validation";
 
-// The till's items that the website doesn't have, as drafts: name, price and stock are the till's, photos and the rest
+// The till's items that the website doesn't have, as products: name, price and stock are the till's, photos and the rest
 // are for a person to add. Of some products the till has a code for each size, and the size at the end of the name
 // ("LEVI'S 511 GREY (40)"): those become one product. A size that can't be read is left open, never guessed.
 
@@ -15,29 +15,39 @@ export type ShopProduct = {
 };
 
 // Rows to save, as the database has them.
-export type DraftPlan = {
-  drafts: { id: string; sku: string; name: string; category: string; price_pkr: number; status: "draft" }[];
-  // Of the drafts, and of products that are here already and only miss this size.
+export type ProductPlan = {
+  products: { id: string; sku: string; name: string; category: string; price_pkr: number; status: "draft" | "active" }[];
+  // Of these products, and of some that are here already and only miss this size.
   sizes: { product_id: string; size_label: string; normalized_size: string; stock_qty: number; variant_sku: string }[];
   // Products that need nothing added: the item is here already, or its code is a product here whose sizes were given other
   // codes, and only a person can say why.
   here: string[];
 };
 
-// What adding does: the item with this code, or everything in stock that isn't here yet.
-export function planDrafts(items: readonly TillItem[], products: readonly ShopProduct[], only: string | null = null): DraftPlan {
+// What a person adds, as drafts to look over: the item with this code, or everything in stock that isn't here yet.
+export const planDrafts = (items: readonly TillItem[], products: readonly ShopProduct[], only: string | null = null): ProductPlan => planProducts(items, products, "draft", only);
+
+// What goes on sale by itself: everything in stock that isn't here yet, and that the till has a name and a price for.
+export const planArrivals = (items: readonly TillItem[], products: readonly ShopProduct[]): ProductPlan => planProducts(items, products, "active", null);
+
+function planProducts(items: readonly TillItem[], products: readonly ShopProduct[], status: "draft" | "active", only: string | null): ProductPlan {
   const bySku = new Map(products.map((product) => [product.sku.toUpperCase(), product]));
   const followed = new Map(products.flatMap((product) => codesOf(product).map((code) => [code, product] as const)));
-  const categories = usualCategories(items, followed);
+  const usual = usualCategories(items, followed);
+  const kinds = new Map([...products.map(({ category }) => [category, category] as const), ...usual]);
+  const fileUnder = ({ category, name }: TillItem): string => (category === null ? kindIn(name, kinds) : (usual.get(category) ?? category.toLowerCase()));
 
-  const read = items.map((item) => ({ ...item, ...readSize(item.name), category: categories.get(item.category) ?? item.category?.toLowerCase() ?? "" }));
+  const read = items.map((item) => ({ ...item, ...readSize(item.name), category: fileUnder(item) }));
   // One product has one price, so another price is another product.
   const familyOf = (item: (typeof read)[number]) => JSON.stringify([item.category, item.base, item.customer_price]);
   const families = Map.groupBy(read.filter((item) => item.size), familyOf);
 
-  const wanted = read.filter((item) => (only === null ? item.quantity >= 1 && !followed.has(item.code) : item.code === only));
+  const arrives = status === "active";
+  const wanted = read.filter((item) =>
+    only === null ? item.quantity >= 1 && !followed.has(item.code) && (!arrives || (item.name !== "" && item.customer_price !== null)) : item.code === only,
+  );
 
-  const plan: DraftPlan = { drafts: [], sizes: [], here: [] };
+  const plan: ProductPlan = { products: [], sizes: [], here: [] };
   // The product that a family's sizes go into, once its first one has been seen to.
   const started = new Map<string, string>();
   for (const item of wanted.sort((a, b) => a.code.localeCompare(b.code, "en", { numeric: true }))) {
@@ -50,6 +60,11 @@ export function planDrafts(items: readonly TillItem[], products: readonly ShopPr
 
     // Without any sizes: made by hand, or left behind when adding was cut off.
     const sameCode = bySku.get(item.code);
+    // By itself nothing goes into one that somebody is still making, or has put away.
+    if (arrives && sameCode && !sameCode.product_variants.length && sameCode.status !== "active") {
+      plan.here.push(sameCode.id);
+      continue;
+    }
     const target = sameCode && !sameCode.product_variants.length ? sameCode : missesIt;
     const already = followed.get(item.code) ?? (target ? undefined : sameCode);
     if (already) {
@@ -61,7 +76,9 @@ export function planDrafts(items: readonly TillItem[], products: readonly ShopPr
     if (!productId) {
       productId = crypto.randomUUID();
       const name = draftName((sized ? item.base : item.name) || item.code, item.category, sized && family.every((member) => isAge(member.size!)));
-      plan.drafts.push({ id: productId, sku: item.code, name, category: item.category, price_pkr: item.customer_price ?? 0, status: "draft" });
+      // Nobody looks at it before it is for sale, so it isn't left without a category.
+      const category = item.category || (arrives ? "other" : "");
+      plan.products.push({ id: productId, sku: item.code, name, category, price_pkr: item.customer_price ?? 0, status });
     }
     // Not for a product that is here already: whether it misses a size is a question for each one.
     if (sized && !missesIt) started.set(key, productId);
@@ -91,14 +108,24 @@ const missesSize = (product: ShopProduct, normalized: string): boolean =>
   product.product_variants.every((size) => !isUnknownSize(size.normalized_size) && (size.normalized_size !== normalized || !size.variant_sku));
 
 // The shop's own word for each of the till's groups ("SWEAT" is "sweatshirt" here): what most of its products have.
-function usualCategories(items: readonly TillItem[], followed: ReadonlyMap<string, ShopProduct>): Map<string | null, string> {
-  const known = items.filter((item) => followed.has(item.code));
+function usualCategories(items: readonly TillItem[], followed: ReadonlyMap<string, ShopProduct>): Map<string, string> {
+  const known = items.flatMap(({ code, category }) => (category !== null && followed.has(code) ? [{ group: category, here: followed.get(code)!.category }] : []));
   return new Map(
-    [...Map.groupBy(known, (item) => item.category)].map(([group, members]) => {
-      const votes = [...Map.groupBy(members, (item) => followed.get(item.code)!.category)].sort(([, a], [, b]) => b.length - a.length);
+    [...Map.groupBy(known, ({ group }) => group)].map(([group, members]) => {
+      const votes = [...Map.groupBy(members, ({ here }) => here)].sort(([, a], [, b]) => b.length - a.length);
       return [group, votes[0]![0]];
     }),
   );
+}
+
+const plain = (text: string): string => ` ${text.toLowerCase().replace(/[^a-z\d]+/g, " ").trim()} `;
+
+// An item that has no group in the till, by the first kind of clothing in its name: "MIX HOODIE /ZIPPER" is a hoodie.
+// `kinds`: the till's groups and the shop's own categories, each with the category it stands for.
+function kindIn(name: string, kinds: ReadonlyMap<string, string>): string {
+  const words = plain(name);
+  const found = [...kinds].map(([word, category]) => ({ at: words.indexOf(plain(word)), length: word.length, category })).filter(({ at }) => at >= 0);
+  return found.sort((a, b) => a.at - b.at || b.length - a.length)[0]?.category ?? "";
 }
 
 // `sure` is false for a letter in brackets: "(L)" is also how the shop writes "ladies", so it only counts when the same

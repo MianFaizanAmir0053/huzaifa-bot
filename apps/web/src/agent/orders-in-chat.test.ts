@@ -163,11 +163,15 @@ describe("the link to order a piece", () => {
   it("never follows them where the team takes the orders, but does a wish", async () => {
     const history = [wrote("bdg hoodie hai?"), card(hoodie), wrote("L order kar dein"), bot("Ji zaroor! Team isi chat mein aap se order confirm karegi.")];
     const asks = async (text: string, request?: string) => (await turn(text, [...history], answered(), true, catalog, SITE, undefined, request, { activeProductId: hoodie.id })).said;
+    const request = "Wants to order: BDG Hoodie, size L";
     for (const text of ["mera order kahan hai?", "order confirm ho gaya?", "order cancel kar dein", "payment kar di hai L size ki"]) {
-      for (const request of ["Wants to order: BDG Hoodie, size L", undefined]) expect(await asks(text, request), text).toBe("Team jald bata degi.");
+      expect(await asks(text), text).toBe("Team jald bata degi.");
+      expect(await asks(text, request), text).not.toContain(SITE);
     }
-    expect(await asks("size change karna hai, M bhej dein", "Wants to order: BDG Hoodie, size L")).toBe("Team jald bata degi.");
-    for (const text of ["M order karna hai", "order karun to kab tak milega?"]) expect(await asks(text), text).toContain(`${SITE}/product/11111`);
+    expect(await asks("size change karna hai, M bhej dein", request)).not.toContain(SITE);
+    expect(await asks("order karun to kab tak milega?")).toContain(`${SITE}/product/11111`);
+    // An order with its size is with the team at once.
+    expect(await asks("M order karna hai")).toMatch(/^Aap ki order request mil gayi 👍\n\n\*BDG Hoodie\* \(11111\)\nSize: M\b/);
   });
 
   it("still comes with a question about the piece itself", async () => {
@@ -719,7 +723,7 @@ describe("where the bot can't take it", () => {
     const { said, handoffs } = await last(["bdg hoodie L order kar dein"]);
     expect(said).toContain("team");
     expect(said).not.toContain("Aap ka order:");
-    expect(handoffs).toEqual(["Wants to order (AI unavailable)"]);
+    expect(handoffs).toEqual(["Wants to order: BDG Hoodie, size L"]);
   });
 
   it("hands over a bulk order, and more pieces than one parcel holds", async () => {

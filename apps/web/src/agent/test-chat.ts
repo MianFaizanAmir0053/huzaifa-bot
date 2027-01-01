@@ -59,7 +59,8 @@ export const order = (item: string) => reply({ messages: ["Ji zaroor! Team isi c
 // `ownerWrites`: they type in it while the bot prepares its reply; `tooFast`: the customer wrote more than it answers.
 // `tillAt`: when the shop's till last reported its stock, or why nobody can tell.
 type Around = { paused?: boolean; ownerWrites?: boolean; tooFast?: boolean };
-type More = Around & { message?: Partial<InboundMessage>; usuallyWrites?: Language; firstContact?: boolean; shop?: Partial<ShopSettings>; orders?: MemoryOrderStore; activeProductId?: string; tillAt?: string | Error };
+// `teamStays`: nobody of the team has answered yet when the next message comes, as in the shop where the bot takes no orders.
+type More = Around & { teamStays?: boolean; message?: Partial<InboundMessage>; usuallyWrites?: Language; firstContact?: boolean; shop?: Partial<ShopSettings>; orders?: MemoryOrderStore; activeProductId?: string; tillAt?: string | Error };
 export async function turn(text: string, history: StoredMessage[], answers?: Response[], guide = true, catalog = [hoodie, kidsTee, jeans], siteUrl?: string, quoted?: string[], request?: string, more: More = {}) {
   const bodies: string[] = [];
   const handoffs: string[] = [];
@@ -105,8 +106,8 @@ export async function chat(messages: readonly Said[], catalog: CatalogItem[], si
     const { answers, text = "", paused, ownerWrites, tooFast, lost, ...message } = typeof one === "string" ? { text: one } : one;
     const answer = await turn(text, [...history], answers, true, catalog, siteUrl, undefined, request, { ...more, paused, ownerWrites, tooFast, activeProductId, message: { ...more.message, ...message } });
     ({ activeProductId } = answer);
-    history.push({ ...said(text), ...(message.media ? { contentType: "image", mediaPath: message.media.objectPath } : {}) }, ...answer.sent.map((row) => (lost ? { ...row, deliveryState: "failed" as const } : row)));
-    if (more.orders) request = answer.handoffs.at(-1) ?? request;
+    history.push({ ...said(text), occurredAt: message.occurredAt ?? "2026-09-28T16:00:00.000Z", ...(message.media ? { contentType: "image", mediaPath: message.media.objectPath } : {}) }, ...answer.sent.map((row) => (lost ? { ...row, deliveryState: "failed" as const } : row)));
+    if (more.orders || more.teamStays) request = answer.handoffs.at(-1) ?? request;
     replies.push(answer);
   }
   return replies;

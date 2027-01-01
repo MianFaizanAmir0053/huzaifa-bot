@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { botTakesOrders, DEFAULT_SHOP_SETTINGS, karachiDayStart, offersCash, offersCashFor, parseShopSettings, settingsHints, ShopSettingsSchema } from "./settings";
+import { adminChat, botTakesOrders, DEFAULT_SHOP_SETTINGS, karachiDayStart, offersCash, offersCashFor, parseShopSettings, settingsHints, ShopSettingsSchema } from "./settings";
 
 describe("shop settings", () => {
   it("starts the day at midnight Pakistan time", () => {
@@ -19,6 +19,15 @@ describe("shop settings", () => {
     };
     // Not the defaults: a file that failed to parse would come back as DEFAULT_SHOP_SETTINGS.
     expect(parseShopSettings(saved)).toStrictEqual({ ...DEFAULT_SHOP_SETTINGS, deliveryFeePkr: 250, storefront: { ...DEFAULT_SHOP_SETTINGS.storefront, heroTitle: "Eid edit" } });
+  });
+
+  it("sends alerts to the admin number, or to the server's while none is saved", () => {
+    // Settings saved before there was a field for it.
+    const before = parseShopSettings({ shopName: "Test Shop" });
+    expect(adminChat(before, "923000000001@c.us")).toBe("923000000001@c.us");
+    expect(adminChat(before, undefined)).toBeUndefined();
+    expect(adminChat({ adminNumber: "923001234567" }, "923000000001@c.us")).toBe("923001234567@c.us");
+    for (const wrong of ["0300 1234567", "+923001234567", "92300"]) expect(ShopSettingsSchema.safeParse({ adminNumber: wrong }).success).toBe(false);
   });
 
   it("takes orders only with the switch on and accounts to send", () => {

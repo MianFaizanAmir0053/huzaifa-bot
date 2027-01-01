@@ -405,8 +405,13 @@ export const namedParts = (text: string): SearchFilters[] =>
 
 // "Hoodie aur jeans dikhao", "nike hoodie aur adidas hoodie": each piece asked for, when one message names several.
 // Empty when it names one ("red aur black hoodie", "kurta shalwar").
+// "Trouser 34 socks", "shirt L jeans 32": a size ends the piece it belongs to.
+const SIZE_THEN = /(?<=\s(?:\d{2}|x{0,3}[sl]|m|[2-5]xl))\s+(?=(\p{L}{3,}))/giu;
+export const namesKind = (text: string): boolean => tokenize(text).some((token) => categoryOf(token));
+const apartAfterSize = (text: string): string => text.replace(SIZE_THEN, (gap: string, next: string, at: number) => (namesKind(next) && namesKind(text.slice(0, at)) ? ", " : gap));
+
 export function separateAsks(text: string): Ask[] {
-  const asks = text.split(BETWEEN_ASKS).flatMap((part): Ask[] => {
+  const asks = apartAfterSize(text).split(BETWEEN_ASKS).flatMap((part): Ask[] => {
     const filters = extractFilters(part);
     const asked = tokenize(part).findLast((token) => categoryOf(token) === filters.category);
     return asked && filters.category && filters.category !== "kids" ? [{ asked, filters }] : [];

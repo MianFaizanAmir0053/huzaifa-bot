@@ -57,7 +57,7 @@ function ageFor(item: Described, name: readonly string[], tags: readonly string[
 
 const LADIES = /^(?:ladies|lady|wom[ae]ns?|female)$/;
 type Wearer = "adults" | "ladies" | "kids" | "boys" | "girls";
-function wearerOf(item: Described): Wearer {
+export function wearerOf(item: Described): Wearer {
   const name = tokenize(item.name);
   if (traitsOf(item).age === "adult") return name.some((word) => LADIES.test(word)) ? "ladies" : "adults";
   return name.some((word) => /^boys?$/.test(word)) ? "boys" : name.some((word) => /^girls?$/.test(word)) ? "girls" : "kids";

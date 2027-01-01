@@ -5,7 +5,8 @@ import { cache } from "react";
 import { siteOrigin } from "@/lib/site-origin";
 import { colorwaysOf, getShop, loadStoreItems, toStoreProduct } from "@/storefront/catalog";
 import { productChatHref } from "@/storefront/chat";
-import { relatedItems, type StoreItem } from "@/storefront/filter";
+import type { StoreItem } from "@/storefront/filter";
+import { shelvesOf } from "@/storefront/shelves";
 import { sizeKey } from "@/catalog/admin/validation";
 import { chestSizes, choiceFor, guideFor, sizePicker, sizeToOpen } from "@/storefront/sizes";
 import { categoryName, formatRs, shopCategoryHref, titleCase } from "@/storefront/types";
@@ -20,8 +21,6 @@ import { OrderBox } from "./order-box";
 import { ColourLink, ProductLayout, SizeTag } from "./size-choice";
 
 type Props = { params: Promise<{ sku: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> };
-
-const RELATED = 10;
 
 const findItem = cache(async (param: string) => {
   let sku: string;
@@ -59,8 +58,7 @@ export default async function ProductPage({ params, searchParams }: Props) {
   const [shop, origin, { size: wanted }] = await Promise.all([getShop(), siteOrigin(), searchParams]);
   const product = toStoreProduct(item);
   const colorways = colorwaysOf(items, item);
-  // The closest ones, those with a photo first.
-  const related = relatedItems(items, item, RELATED).sort((a, b) => Number(b.imagePaths.length > 0) - Number(a.imagePaths.length > 0));
+  const { wornWith, related } = shelvesOf(items, item);
   const { whatsappNumber, sizeGuide } = shop.storefront;
   const askHref = productChatHref(whatsappNumber, product, origin);
   const picker = sizePicker(item, sizeGuide);
@@ -69,6 +67,7 @@ export default async function ProductPage({ params, searchParams }: Props) {
   const asked = (picker && typeof wanted === "string" && choiceFor(picker, wanted)?.value) || null;
   // Their size goes along to the other pieces.
   const size = asked && typeof wanted === "string" ? sizeKey(wanted) : null;
+  const card = (other: StoreItem) => <ProductCard key={other.id} product={toStoreProduct(other)} colorways={colorwaysOf(items, other)} size={sizeToOpen(other, size)} whatsapp={{ number: whatsappNumber, origin }} />;
 
   return (
     <main className="product-page">
@@ -186,10 +185,16 @@ export default async function ProductPage({ params, searchParams }: Props) {
         </div>
       </ProductLayout>
 
+      {wornWith.length ? (
+        <section className="related wrap">
+          <SlidingShelf title={<h2>Goes well <em>with it</em></h2>}>{wornWith.map(card)}</SlidingShelf>
+        </section>
+      ) : null}
+
       {related.length ? (
         <section className="related wrap">
           <SlidingShelf title={<h2>You may <em>also like</em></h2>} link={<StoreLink href={shopCategoryHref(product.category)} className="more-link">All {categoryName(product.category).toLowerCase()}</StoreLink>}>
-            {related.map((other) => <ProductCard key={other.id} product={toStoreProduct(other)} colorways={colorwaysOf(items, other)} size={sizeToOpen(other, size)} whatsapp={{ number: whatsappNumber, origin }} />)}
+            {related.map(card)}
           </SlidingShelf>
         </section>
       ) : null}

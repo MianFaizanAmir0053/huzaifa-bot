@@ -1,6 +1,7 @@
 import type { Language } from "@huzaifa/contracts";
 import { garmentSaid, hasProductIntent, hasSizeInStock, hasUnknownSizes, inStockSizes, isInStock, type CatalogItem, type CatalogOverview, type SearchFilters, type SearchResult } from "../catalog/search";
 import { traitsOf } from "../catalog/traits";
+import { only } from "../orders/read";
 import { asksForAccounts } from "../orders/words";
 import type { ShopStatus } from "../shop/settings";
 import { refFor, type DraftReply, type ProductRefs } from "./compose";
@@ -80,9 +81,17 @@ const GREETING = /^(?:hi+|hello+|hey+|helo|hy|salam|salaam|slam|assalam|asalam|a
 const SMALL_TALK = /\b(how are you|kaise ho|kese ho|kya haal|kia haal|hal chal)\b|کیسے ہیں/i;
 const ACKNOWLEDGES = /\b(thanks|thank you|shukriya|shukria|jazakallah|ok|okay|okk|theek|thik|achh?a|done)\b|شکریہ|ٹھیک|اچھا/i;
 const WHO_ARE_YOU = /\b(who are you|who r u|are you (?:a )?(?:bot|robot|human|real)|is this a bot|kon ho|kaun ho|aap kon|ap kon|bot ho|robot)\b(?!\s+s[aie]\b)|کون ہیں|کون ہو/i;
-const BROWSE = /\b(kya available|kia available|what do you have|what you have|collection|new arrivals?|naya|nayi|kya kya|what's available|whats available|show me|catalog|catalogue|kya hai aap ke paas|kya mil)\b/i;
+const BROWSE =
+  /\b(?:suggest\w*|recommend\w*|something\s+(?:nice|good|new|warm)|kya available|kia available|what do you have|what you have|collection|new arrivals?|naya|nayi|kya kya|what's available|whats available|show me|catalog|catalogue|kya hai aap ke paas|kya mil|(?:kuch|koi|achh?[aei]|kap[rd]\w*|cheez\w*|items?|variety|stock|maal)\s+(?:\S+\s+){0,3}(?:dikha|dekha)\w*|kap[rd]\w*\s+(?:\S+\s+){0,2}(?:hain?|chah\w*))\b|(?:کچھ|کوئی|کپڑ\S*|چیز\S*|مال)\s+(?:\S+\s+){0,3}دکھا|کیا\s*کیا\s*(?:ہے|ہیں)/iu;
 // "Website ka link bhej do", "do you have a site?", "catalog link": the website, when its address is known.
 const WEBSITE = /\b(?:website|web\s*site|site|link|links|catalog|catalogue|online\s+(?:store|shop)|web\s*page)\b|ویب\s*سائٹ|لنک|کیٹلاگ/iu;
+// "Kuch acha sa dikhao", "what do you have?": they want to be shown something, and say no more.
+export const asksForAnything = (text: string): boolean => BROWSE.test(text);
+// "Assalam o alaikum", "hi, kaise hain?", and nothing else yet.
+const ONLY_GREETS = only(
+  String.raw`hi+|hello+|hey+|helo|hy|(?:as+)?ala+m|as+alam\w*|sa?laa?m|wa?|o|u|wale?ikum|ale?ikum|alaikum|alikum|a\.?o\.?a|good|morning|evening|afternoon|dear|bhai|bhaijan|brother|bro|sir|madam|ji|jee|how|are|you|kaise|kese|kaisay|ho|hain|hai|hein|ha+l|chal|kya|kia|aap|ap|theek|thik|thak|السلام|وعلیکم|علیکم|سلام|بھائی|جی|کیسے|ہیں|ہے|آپ|کیا|حال`,
+);
+export const onlyGreets = (text: string): boolean => (GREETING.test(text.trim()) || SMALL_TALK.test(text)) && ONLY_GREETS.test(text);
 
 // "Order kaise karna hai?", "how do I order?": the website's order button is the answer, not a sale for the team yet.
 const ORDERING = String.raw`(?:order|buy|khareed\w*|mangwa\w*)`;
@@ -550,17 +559,17 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
       ref
         ? pick(
             {
-              en: `Easy: pick your size here and tap the order button, it comes straight to this chat: {{order:${ref}}}`,
-              roman_ur: `Bohat aasan hai: yahan apna size chun kar order ka button dabayein, order isi chat mein aa jayega: {{order:${ref}}}`,
-              ur: `بہت آسان ہے: یہاں اپنا سائز چن کر آرڈر کا بٹن دبائیں، آرڈر اسی چیٹ میں آ جائے گا: {{order:${ref}}}`,
+              en: `Easy: pick your size here and tap "Order on WhatsApp", it comes straight to this chat: {{order:${ref}}}`,
+              roman_ur: `Bohat aasan hai: yahan apna size chun kar "Order on WhatsApp" dabayein, order isi chat mein aa jayega: {{order:${ref}}}`,
+              ur: `بہت آسان ہے: یہاں اپنا سائز چن کر "Order on WhatsApp" دبائیں، آرڈر اسی چیٹ میں آ جائے گا: {{order:${ref}}}`,
             },
             language,
           )
         : pick(
             {
-              en: "Easy: open the piece you like, pick your size and tap the order button, it comes straight to this chat: {{catalog}}",
-              roman_ur: "Bohat aasan hai: jo pasand aaye us ka page kholein, size chunein aur order ka button dabayein, order isi chat mein aa jayega: {{catalog}}",
-              ur: "بہت آسان ہے: جو پسند آئے اس کا صفحہ کھولیں، سائز چنیں اور آرڈر کا بٹن دبائیں، آرڈر اسی چیٹ میں آ جائے گا: {{catalog}}",
+              en: 'Easy: open the piece you like, pick your size and tap "Order on WhatsApp", it comes straight to this chat: {{catalog}}',
+              roman_ur: 'Bohat aasan hai: jo pasand aaye us ka page kholein, size chunein aur "Order on WhatsApp" dabayein, order isi chat mein aa jayega: {{catalog}}',
+              ur: 'بہت آسان ہے: جو پسند آئے اس کا صفحہ کھولیں، سائز چنیں اور "Order on WhatsApp" دبائیں، آرڈر اسی چیٹ میں آ جائے گا: {{catalog}}',
             },
             language,
           );
@@ -589,7 +598,15 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
       },
       language,
     );
-    messages.push([input.website && onWebsite, input.takesOrders && `${here} ${payment}`].filter(Boolean).join("\n\n"));
+    const toTeam = pick(
+      {
+        en: "Or just write the piece and your size here, and our team gets your order request.",
+        roman_ur: "Ya yahin piece aur size likh dein, aap ki order request team ko mil jayegi.",
+        ur: "یا یہیں پیس اور سائز لکھ دیں، آپ کی آرڈر ریکویسٹ ٹیم کو مل جائے گی۔",
+      },
+      language,
+    );
+    messages.push([input.website && onWebsite, input.takesOrders ? `${here} ${payment}` : toTeam].filter(Boolean).join("\n\n"));
   } else if (input.shopAnswers?.length) {
     showPrice();
     messages.push(input.shopAnswers.join("\n\n"));
@@ -707,13 +724,15 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
     } else if (kind === "price") {
       showPrice();
       messages.push(forSize(refs));
-    } else if (kind === "more" || kind === "cheaper" || kind === "one_colour") {
+    } else if (kind === "more" || kind === "cheaper" || kind === "one_colour" || (kind === "outfit" && matches.length)) {
       showProducts = cardsFrom(matches, input.refs);
       if (kind === "one_colour") messages.push(pick({ en: "That design has no other colour right now.", roman_ur: "Is design mein aur colour abhi nahi hai.", ur: "اس ڈیزائن میں اور رنگ ابھی نہیں ہے۔" }, language));
       if (showProducts.length) {
         messages.push(
           kind === "cheaper"
             ? pick({ en: "These cost less 👇", roman_ur: "Ji, ye kam qeemat mein hain 👇", ur: "جی، یہ کم قیمت میں ہیں 👇" }, language)
+            : kind === "outfit"
+            ? pick({ en: "These go well with it 👇", roman_ur: "Ji, is ke saath ye acha lagega 👇", ur: "جی، اس کے ساتھ یہ اچھا لگے گا 👇" }, language)
             : pick({ en: "Have a look at these too 👇", roman_ur: "Ji, ye bhi dekhein 👇", ur: "جی، یہ بھی دیکھیں 👇" }, language),
           forSize(showProducts),
         );

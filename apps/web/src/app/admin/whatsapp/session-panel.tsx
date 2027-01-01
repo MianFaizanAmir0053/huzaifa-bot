@@ -3,7 +3,7 @@
 import { CircleAlert } from "lucide-react";
 import { useEffect, useState, useTransition } from "react";
 import type { GatewayResult, GatewaySession } from "@/gateway/admin-client";
-import { FormStatus } from "@/components/admin/form-status";
+import { FormStatus, type ActionState } from "@/components/admin/form-status";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -20,8 +20,9 @@ import { Button } from "@/components/ui/button";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
+import { formatPhone } from "@/lib/phone";
 import { cn } from "@/lib/utils";
-import { refreshGatewaySession, requestPairingCode, runGatewayCommand } from "./actions";
+import { putBotOnWebsite, refreshGatewaySession, requestPairingCode, runGatewayCommand } from "./actions";
 
 const reasonText: Record<string, string> = {
   elsewhere: "The bot runs on your PC. Open this page there.",
@@ -78,9 +79,10 @@ function Problem({ children }: { children: React.ReactNode }) {
   );
 }
 
-export function SessionPanel({ initial }: { initial: GatewayResult<GatewaySession> }) {
+// `websiteNumber`: the one the website's buttons open, "" for none; undefined when that couldn't be read.
+export function SessionPanel({ initial, websiteNumber }: { initial: GatewayResult<GatewaySession>; websiteNumber?: string }) {
   const [result, setResult] = useState(initial);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<ActionState>({});
   const [confirmUnlink, setConfirmUnlink] = useState(false);
   const [pending, startTransition] = useTransition();
   const ready = result.ok && result.data.state === "ready";
@@ -95,7 +97,7 @@ export function SessionPanel({ initial }: { initial: GatewayResult<GatewaySessio
   function run(command: "logout" | "reinitialize") {
     startTransition(async () => {
       const outcome = await runGatewayCommand(command);
-      setNotice(outcome.ok ? (command === "logout" ? "Unlinking… a new QR code will appear." : "Restarting the WhatsApp session…") : reasonText[outcome.reason ?? ""] ?? "Command failed.");
+      setNotice(outcome.ok ? { message: command === "logout" ? "Unlinking… a new QR code will appear." : "Restarting the WhatsApp session…" } : { error: reasonText[outcome.reason ?? ""] ?? "Command failed." });
       setResult(await refreshGatewaySession());
     });
   }
@@ -149,6 +151,17 @@ export function SessionPanel({ initial }: { initial: GatewayResult<GatewaySessio
         </div>
       </div>
 
+      {connected && session.phoneNumber && websiteNumber !== undefined && websiteNumber !== session.phoneNumber ? (
+        <div className="flex flex-col items-start gap-3">
+          <Problem>
+            {websiteNumber
+              ? `The website's WhatsApp buttons open ${formatPhone(websiteNumber)}, not this number. Customers who press them don't reach the bot.`
+              : "The website shows no WhatsApp buttons, because it has no number yet."}
+          </Problem>
+          <Button type="button" onClick={() => startTransition(async () => setNotice(await putBotOnWebsite()))} disabled={pending}>Use this number on the website</Button>
+        </div>
+      ) : null}
+
       {session.state === "qr_pending" && session.qrDataUrl ? (
         <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
           {/* On white with a margin: phones can't read a code that touches the black page. */}
@@ -182,7 +195,7 @@ export function SessionPanel({ initial }: { initial: GatewayResult<GatewaySessio
                 const phone = String(new FormData(event.currentTarget).get("phone") ?? "");
                 startTransition(async () => {
                   const outcome = await requestPairingCode(phone);
-                  setNotice(outcome.ok ? null : outcome.error);
+                  setNotice(outcome.ok ? {} : { error: outcome.error });
                   setResult(await refreshGatewaySession());
                 });
               }}
@@ -196,7 +209,7 @@ export function SessionPanel({ initial }: { initial: GatewayResult<GatewaySessio
           )}
         </div>
       ) : null}
-      {notice ? <FormStatus state={{ message: notice }} /> : null}
+      <FormStatus state={notice} />
 
       <div className="flex flex-wrap items-center gap-2 border-t pt-6">
         <Button type="button" variant="secondary" onClick={() => run("reinitialize")} disabled={pending}>Restart session</Button>
