@@ -1,16 +1,30 @@
 "use client";
 
+import { ArrowLeft, ArrowRight } from "lucide-react";
 import Image from "next/image";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Drawing } from "@/storefront/garments";
 import { Garment } from "../../_components/garment";
 
 type Props = { images: string[]; name: string; drawing: Drawing; children?: React.ReactNode };
 
-// The photos: a strip to swipe on phones, all of them under each other on wider screens.
+// The same for the photo and its small copy, so the browser loads one file for both.
+const SIZES = "(min-width: 900px) 50vw, 100vw";
+
+// One photo at a time: swiped on phones, with arrows and small copies to click on wider screens.
 // `children` lie over the photo.
 export function Gallery({ images, name, drawing, children }: Props) {
   const [current, setCurrent] = useState(0);
+  const strip = useRef<HTMLDivElement>(null);
+  const thumbs = useRef<HTMLUListElement>(null);
+  // The photo an arrow or a small copy is sliding to. The ones passed on the way there don't count.
+  const aim = useRef<number | null>(null);
+
+  useEffect(() => {
+    const row = thumbs.current;
+    const picked = row?.children[current] as HTMLElement | undefined;
+    if (row && picked) row.scrollLeft = picked.offsetLeft - (row.clientWidth - picked.offsetWidth) / 2;
+  }, [current]);
 
   if (!images.length) {
     return (
@@ -22,24 +36,59 @@ export function Gallery({ images, name, drawing, children }: Props) {
     );
   }
 
+  const several = images.length > 1;
+  const show = (index: number) => {
+    if (!strip.current) return;
+    aim.current = index;
+    setCurrent(index);
+    strip.current.scrollTo({ left: index * strip.current.clientWidth });
+  };
+  const letGo = () => {
+    aim.current = null;
+  };
+
   return (
     <div className="gallery">
-      <div
-        className="gallery-strip"
-        tabIndex={images.length > 1 ? 0 : undefined}
-        role="group"
-        aria-label={`Photos of ${name}`}
-        onScroll={(event) => {
-          const element = event.currentTarget;
-          if (element.clientWidth) setCurrent(Math.round(element.scrollLeft / element.clientWidth));
-        }}
-      >
-        {images.map((image, index) => (
-          <Image key={image} src={image} alt={index === 0 ? name : `${name}, photo ${index + 1}`} width={900} height={1200} sizes="(min-width: 900px) 50vw, 100vw" loading={index === 0 ? "eager" : "lazy"} fetchPriority={index === 0 ? "high" : undefined} />
-        ))}
+      <div className="gallery-stage">
+        <div
+          ref={strip}
+          className="gallery-strip"
+          tabIndex={several ? 0 : undefined}
+          role="group"
+          aria-label={`Photos of ${name}`}
+          onPointerDown={letGo}
+          onWheel={letGo}
+          onKeyDown={letGo}
+          onScroll={({ currentTarget: { scrollLeft, clientWidth } }) => {
+            if (!clientWidth) return;
+            if (aim.current === null) setCurrent(Math.round(scrollLeft / clientWidth));
+            else if (Math.abs(scrollLeft - aim.current * clientWidth) < 2) letGo();
+          }}
+        >
+          {images.map((image, index) => (
+            <Image key={image} src={image} alt={index === 0 ? name : `${name}, photo ${index + 1}`} width={900} height={1200} sizes={SIZES} loading={index === 0 ? "eager" : "lazy"} fetchPriority={index === 0 ? "high" : undefined} />
+          ))}
+        </div>
+        {children}
+        {several ? (
+          <>
+            <button type="button" className="gallery-arrow back" onClick={() => show(current - 1)} disabled={current === 0} aria-label="Previous photo"><ArrowLeft size={22} strokeWidth={1.75} /></button>
+            <button type="button" className="gallery-arrow on" onClick={() => show(current + 1)} disabled={current === images.length - 1} aria-label="Next photo"><ArrowRight size={22} strokeWidth={1.75} /></button>
+            <p className="gallery-count" aria-hidden="true">{current + 1} / {images.length}</p>
+          </>
+        ) : null}
       </div>
-      {children}
-      {images.length > 1 ? <p className="gallery-count" aria-hidden="true">{current + 1} / {images.length}</p> : null}
+      {several ? (
+        <ul ref={thumbs} className="gallery-thumbs">
+          {images.map((image, index) => (
+            <li key={image}>
+              <button type="button" onClick={() => show(index)} aria-label={`Show photo ${index + 1} of ${images.length}`} aria-current={index === current ? "true" : undefined}>
+                <Image src={image} alt="" width={900} height={1200} sizes={SIZES} loading="lazy" fetchPriority="low" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </div>
   );
 }

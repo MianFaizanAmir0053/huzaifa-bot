@@ -1,8 +1,9 @@
 import "server-only";
+import { WAITED } from "@/agent/waiting-store";
 import { searchIndexStatus } from "@/catalog/embeddings";
 import { photoIndexStatus } from "@/catalog/image-embeddings";
 import { getVisionEnvironment } from "@/config/env";
-import { countNeedingHuman } from "@/conversations/admin-queries";
+import { chatsWaitingForAi, countNeedingHuman } from "@/conversations/admin-queries";
 import { getGatewaySession, type GatewaySession } from "@/gateway/admin-client";
 import { readPages } from "@/lib/supabase/pages";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -17,6 +18,8 @@ import { karachiDayStart, type ShopSettings } from "@/shop/settings";
 
 export type Overview = {
   needsPerson: number | null;
+  // Chats whose answer waits until the AI works again.
+  waitForAi: number | null;
   orders: { new: number; send: number } | null;
   messagesToday: number | null;
   bot: { replies: number; byAi: number; rules: number; failures: number; medianMs: number | null } | null;
@@ -56,8 +59,9 @@ export async function loadOverview(now = new Date()): Promise<Overview> {
     return value ?? 0;
   };
 
-  const [needsPerson, orders, messagesToday, bot, catalog, shop, meaningSearch, photoSearch, pos, session] = await Promise.all([
+  const [needsPerson, waitForAi, orders, messagesToday, bot, catalog, shop, meaningSearch, photoSearch, pos, session] = await Promise.all([
     optional(countNeedingHuman()),
+    optional(chatsWaitingForAi().then((chats) => chats.size)),
     optional(countWaitingOrders()),
     optional(count(supabase.from("messages").select("id", { count: "exact", head: true }).eq("direction", "inbound").gte("created_at", dayStart))),
     optional(
@@ -69,7 +73,8 @@ export async function loadOverview(now = new Date()): Promise<Overview> {
           .limit(2_000)
           .returns<{ model: string; outcome: string; error_code: string | null; latency_ms: number }[]>();
         if (error) throw new Error(error.message);
-        const replies = data.filter((run) => run.outcome !== "throttled" && run.outcome !== "owner_took_over");
+        const unanswered: readonly string[] = ["throttled", "owner_took_over", ...WAITED];
+        const replies = data.filter((run) => !unanswered.includes(run.outcome));
         return {
           replies: replies.length,
           byAi: replies.filter((run) => run.model !== "rules").length,
@@ -117,6 +122,7 @@ export async function loadOverview(now = new Date()): Promise<Overview> {
 
   return {
     needsPerson,
+    waitForAi,
     orders,
     messagesToday,
     bot,

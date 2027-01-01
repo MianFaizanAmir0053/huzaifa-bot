@@ -24,9 +24,9 @@ describe("a voice note", () => {
     }) as typeof fetch;
     const brain = new BrainClient({ baseUrl: "http://127.0.0.1:3000", hmacSecret: "x".repeat(32), timeoutMs: 1_000, fetchImplementation });
     const note = { messageId: "v1", mimeType: "audio/ogg; codecs=opus", dataBase64: "T2dnUw==" };
-    expect(await brain.writeDown(note)).toBe("bhai hoodie hai?");
+    expect(await brain.writeDown(note)).toEqual({ said: "bhai hoodie hai?" });
     expect(asked).toEqual([{ url: "http://127.0.0.1:3000/api/gateway/voice", signature: expect.stringMatching(/^[a-f0-9]{64}$/), body: note }]);
-    expect(await brain.writeDown(note)).toBeNull();
+    expect(await brain.writeDown(note)).toEqual({ said: null });
     // Not a sound at all: it never leaves the gateway.
     await expect(brain.writeDown({ ...note, mimeType: "application/pdf" })).rejects.toThrow();
     expect(asked).toHaveLength(2);

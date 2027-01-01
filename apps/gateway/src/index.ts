@@ -2,6 +2,7 @@ import { BrainClient } from "./brain-client.js";
 import { getGatewayEnvironment } from "./config.js";
 import { MessageProcessor } from "./processor.js";
 import { buildServer } from "./server.js";
+import { WaitingAnswers } from "./waiting.js";
 import { WhatsAppWebTransport } from "./whatsapp-web.js";
 
 const environment = getGatewayEnvironment();
@@ -33,9 +34,13 @@ log = {
 
 const processor = new MessageProcessor(transport, brainClient, {
   logger: log,
+  onWaiting: (waitMs) => waiting.askIn(waitMs),
   mergeWindowMs: environment.MERGE_WINDOW_MS,
   mediaOrigin: new URL(environment.PRODUCT_MEDIA_ORIGIN).origin,
 });
+// What the AI couldn't answer when the customer wrote is asked for again, also after a restart.
+const waiting = new WaitingAnswers(brainClient, processor, { logger: log, ready: () => transport.getSessionSnapshot().state === "ready" });
+waiting.start();
 transport.onMessage((message) => processor.enqueue(message));
 // The owner typing in a customer chat makes the brain pause the bot there (handoff).
 transport.onOwnerMessage((message) => processor.reportOwnerMessage(message));
@@ -46,6 +51,7 @@ const shutdown = async (signal: string) => {
   stopping = true;
   server.log.info({ signal }, "Shutting down");
   // Stop accepting HTTP, let queued chats finish (bounded), then close the browser so the session files are flushed.
+  waiting.stop();
   await server.close().catch(() => undefined);
   await Promise.race([processor.drain(), new Promise((resolve) => setTimeout(resolve, 20_000))]);
   await transport.destroy().catch(() => undefined);

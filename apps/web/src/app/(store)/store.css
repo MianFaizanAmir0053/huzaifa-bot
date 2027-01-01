@@ -342,14 +342,18 @@
 
 /* Product page */
 .store .product-layout { display: grid; }
-.store .gallery { position: relative; min-width: 0; overflow: hidden; background: var(--tile); }
-.store .gallery-strip { position: relative; display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; }
-.store .gallery-strip::-webkit-scrollbar { display: none; }
+.store .gallery { min-width: 0; }
+.store .gallery.drawn, .store .gallery-stage { position: relative; overflow: hidden; background: var(--tile); }
+.store .gallery-strip { position: relative; display: flex; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory; scroll-behavior: smooth; scrollbar-width: none; }
+.store :is(.gallery-strip, .gallery-thumbs)::-webkit-scrollbar { display: none; }
 /* The shape a phone takes photos in, so most fill it without a crop. */
-.store .gallery-strip img { flex: 0 0 100%; width: 100%; aspect-ratio: 3 / 4; object-fit: contain; scroll-snap-align: start; }
+.store .gallery-strip img { flex: 0 0 100%; width: 100%; aspect-ratio: 3 / 4; object-fit: contain; scroll-snap-align: start; scroll-snap-stop: always; }
 /* On a short screen the name and price still fit between the photo and the order button. */
 @media (max-width: 599px) { .store .gallery-strip img { max-height: max(280px, calc(100svh - 300px)); } }
 .store .gallery-count { position: absolute; right: 0; bottom: 0; padding: 5px 12px; background: var(--ground); font-size: 14px; font-variant-numeric: tabular-nums; }
+.store :is(.gallery-strip, .gallery-arrow, .gallery-thumbs button):focus-visible { outline-offset: -2px; }
+/* Phones swipe; the arrows and the small copies come with wider screens. */
+.store .gallery-arrow, .store .gallery-thumbs { display: none; }
 .store .gallery.drawn .garment { height: clamp(190px, 30vh, 280px); padding-block: 12px; }
 .store .gallery.drawn figcaption { position: absolute; right: 16px; bottom: 12px; color: var(--soft); font-size: 14px; }
 .store .size-tag { position: absolute; z-index: 2; left: var(--edge); top: 0; min-width: 44px; padding: 22px 8px 12px; background: var(--yellow); color: #000; font-stretch: 76%; font-size: 22px; font-weight: 700; line-height: 1; text-align: center; animation: tag-on 200ms ease-out; }
@@ -473,6 +477,13 @@
 	.store .sort-select select { margin-right: -4px; }
 }
 @media (min-width: 600px) and (max-width: 899px) { .store .gallery-strip img { height: 60vh; aspect-ratio: auto; } }
+@media (min-width: 600px) {
+	.store .gallery-arrow { position: absolute; z-index: 1; top: calc(50% - 24px); display: grid; place-items: center; width: 48px; height: 48px; border: 0; background: var(--ground); color: var(--ink); cursor: pointer; }
+	.store .gallery-arrow.back { left: 0; }
+	.store .gallery-arrow.on { right: 0; }
+	.store .gallery-arrow:disabled { visibility: hidden; }
+}
+@media (min-width: 600px) and (hover: hover) { .store .gallery-arrow:hover { background: var(--ink); color: var(--on-ink); } }
 @media (min-width: 720px) {
 	.store .hero-pieces { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 	.store .shelf > * { flex-basis: 30%; }
@@ -538,15 +549,18 @@
 	.store .shop-bar { min-height: 72px; }
 	.store .colorways { flex-wrap: wrap; margin-inline: 0; padding-inline: 2px; }
 	.store .product-layout { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-	/* Whole photos in their own shape: one fills the side of the screen, more stand under it, two by two. */
-	.store .gallery { align-self: start; overflow: visible; }
-	.store .gallery:not(:has(img:nth-child(2))) { position: sticky; top: var(--header); }
-	.store .gallery-strip { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; overflow: visible; background: var(--ground); }
-	.store .gallery-strip img { height: auto; aspect-ratio: auto; background: var(--tile); }
-	.store .gallery-strip img:first-child, .store .gallery-strip img:last-child:nth-child(even) { grid-column: 1 / -1; }
-	.store .gallery-strip img:only-child { max-height: calc(100vh - var(--header)); object-fit: cover; }
+	/* The photo and the small copies under it fill the side of the screen, and stay there beside a longer text. */
+	.store .gallery { position: sticky; top: var(--header); align-self: start; }
+	/* Less the line above the header, which is there until they scroll. */
+	.store .gallery-strip img { max-height: max(360px, calc(100vh - var(--header) - 138px)); }
+	.store .gallery-strip img:only-child { aspect-ratio: auto; max-height: calc(100vh - var(--header)); object-fit: cover; }
+	.store .gallery-thumbs { position: relative; display: flex; gap: 6px; padding: 8px 0 2px; overflow-x: auto; scrollbar-width: none; }
+	.store .gallery-thumbs li { flex: none; }
+	.store .gallery-thumbs button { display: block; width: 64px; height: 84px; padding: 0; overflow: hidden; border: 0; background: var(--tile); opacity: 0.6; cursor: pointer; }
+	.store .gallery-thumbs img { width: 100%; height: 100%; object-fit: cover; }
+	.store .gallery-thumbs :is(button:hover, button[aria-current]) { opacity: 1; }
+	.store .gallery-thumbs button[aria-current] { box-shadow: 0 2px var(--signal); }
 	.store .gallery.drawn .garment { height: min(calc(100vh - var(--header)), 780px); padding-block: 40px; }
-	.store .gallery-count { display: none; }
 	.store .size-tag { min-width: 56px; padding: 28px 10px 14px; font-size: 27px; }
 	/* Room for its text from the start, so the button under it doesn't move when a size is picked. */
 	.store .size-note, .store .size-note:empty { min-height: 24px; margin-top: 12px; }
@@ -557,8 +571,6 @@
 	.store .help-grid nav { position: sticky; top: calc(var(--header) + 24px); align-self: start; }
 	.store .help-grid nav ul { display: block; }
 }
-/* Beside several photos the sizes stay in view, where the screen is tall enough for them and the order button. */
-@media (min-width: 900px) and (min-height: 860px) { .store .product-info { position: sticky; top: var(--header); align-self: start; } }
 @media (min-width: 900px) and (max-width: 999px) { .store .header-nav { font-size: 15px; } }
 @media (min-width: 1100px) { .store .card-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 16px; } }
 @media (min-width: 1500px) { .store .card-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
@@ -571,5 +583,5 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-	.store *, .store *::before, .store *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+	.store *, .store *::before, .store *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }

@@ -22,6 +22,13 @@ const MAX_BATCH_MESSAGES = 10;
 // After the owner types in a chat, the gateway stays out of it: no "typing…", no fallback messages.
 const OWNER_QUIET_MS = 3 * 60 * 60 * 1_000;
 
+// A voice note that the AI can't write down now (its limit is reached, or it is overloaded) is kept here and tried again,
+// with growing pauses. After an hour the customer is asked to type it, and the team to listen.
+const KEEP_VOICE_MS = 60 * 60_000;
+const LONGEST_VOICE_PAUSE_MS = 10 * 60_000;
+// They are in memory only, up to 3 MB each.
+const MAX_KEPT_VOICE_NOTES = 20;
+
 // Chats that are never customers: groups, status updates, broadcast lists, channels.
 const NON_CUSTOMER_CHAT = /@(g\.us|broadcast|newsletter)$/;
 
@@ -49,11 +56,15 @@ export type ProcessorOptions = {
   mediaOrigin?: string;
   sleep?: Sleep;
   logger?: ProcessorLogger;
+  // An answer has to wait for the AI: ask for it again after that long (waiting.ts).
+  onWaiting?: (waitMs: number) => void;
 };
 
 // One message of a burst. A voice note is being written down from the moment it comes in: `said` is null when nobody
-// could make it out.
-type Part = { message: TransportMessage; said?: Promise<string | null> };
+// could make it out, or not yet (waitMs).
+type Said = { said: string | null; waitMs?: number };
+type Part = { message: TransportMessage; said?: Promise<Said> };
+type KeptVoice = { message: TransportMessage; until: number; pauseMs: number; timer?: NodeJS.Timeout };
 
 // What a burst comes to: its words, and what came with it that couldn't be opened or made out.
 type Words = { text?: string; spoken?: boolean; unopened?: TransportMessage["unopened"]; quoted: string[] };
@@ -93,6 +104,9 @@ export class MessageProcessor {
   private readonly mediaOrigin: string | undefined;
   private readonly sleep: Sleep;
   private readonly logger: ProcessorLogger;
+  private readonly onWaiting: (waitMs: number) => void;
+  private readonly keptVoice = new Set<KeptVoice>();
+  private draining = false;
   // Chat id -> until when the owner is considered to be handling it.
   private readonly ownerActiveUntil = new Map<string, number>();
 
@@ -110,6 +124,7 @@ export class MessageProcessor {
     this.mediaOrigin = options.mediaOrigin?.replace(/\/$/, "") || undefined;
     this.sleep = options.sleep ?? defaultSleep;
     this.logger = options.logger ?? silentLogger;
+    this.onWaiting = options.onWaiting ?? (() => undefined);
   }
 
   // Resolves once the burst this message belongs to has been answered.
@@ -157,6 +172,9 @@ export class MessageProcessor {
 
   // Resolves once every received message has been answered; used for graceful shutdown.
   async drain(): Promise<void> {
+    this.draining = true;
+    // Gone with this process: better ask them to type it.
+    for (const kept of [...this.keptVoice]) this.giveUpOn(kept);
     while (this.pendingBatches.size > 0 || this.chatQueues.size > 0) {
       for (const chatId of [...this.pendingBatches.keys()]) this.flush(chatId);
       await Promise.allSettled([...this.chatQueues.values()]);
@@ -182,6 +200,24 @@ export class MessageProcessor {
     } catch (error) {
       this.logger.error({ chatId: redact(message.chatId), error: describe(error) }, "Owner message report failed");
     }
+  }
+
+  // The AI may answer now what had to wait. Returns how long to leave it alone when it still can't.
+  answerWaiting(chatId: string): Promise<number | undefined> {
+    return this.inChatQueue(chatId, async () => {
+      // They are writing right now: the answer to that takes along what waits.
+      if (this.pendingBatches.has(chatId)) return undefined;
+      const { actions, waitMs } = await this.brainClient.answerWaiting(chatId);
+      if (actions.length) {
+        const typing = this.startTyping(chatId);
+        try {
+          await this.report(await this.deliver(actions, typing), chatId);
+        } finally {
+          await typing.stop();
+        }
+      }
+      return waitMs;
+    });
   }
 
   private openBatch(chatId: string): Batch {
@@ -221,7 +257,21 @@ export class MessageProcessor {
     return result;
   }
 
-  private async process(parts: readonly Part[]): Promise<void> {
+  private async process(burst: readonly Part[]): Promise<void> {
+    const { chatId } = burst[0]!.message;
+    // The owner is chatting here: don't show the bot "typing…" over them (the brain decides silence).
+    const typing = this.ownerActive(chatId) ? noTyping : this.startTyping(chatId);
+    let acknowledgements: DeliveryAcknowledgement[];
+    try {
+      acknowledgements = await this.answer(await this.withoutKept(burst), typing);
+    } finally {
+      await typing.stop();
+    }
+    await this.report(acknowledgements, chatId);
+  }
+
+  private async answer(parts: readonly Part[], typing: Typing): Promise<DeliveryAcknowledgement[]> {
+    if (!parts.length) return [];
     // The latest message speaks for the burst: its id is the event id, and only it can carry a photo.
     const latest = parts[parts.length - 1]!.message;
     let image: Buffer | undefined;
@@ -232,29 +282,71 @@ export class MessageProcessor {
         image = bytes;
       } else if (!parts.some(({ message }) => message.text?.trim() || message.voice || message.unopened)) {
         this.logger.warn({ messageId: latest.id, mimeType: latest.media.mimeType, bytes: bytes.byteLength }, "Unsupported media ignored");
-        return;
+        return [];
       }
     }
 
-    // The owner is chatting here: don't show the bot "typing…" over them (the brain decides silence).
-    const typing = this.ownerActive(latest.chatId) ? noTyping : this.startTyping(latest.chatId);
-    let acknowledgements: DeliveryAcknowledgement[];
+    const actions = await this.askBrain(latest, await wordsOf(parts), image);
+    // The brain answers the customer again (the owner pressed "Resume bot"): the gateway stops holding back.
+    if (actions?.some((action) => action.recipientChatId === latest.chatId)) this.ownerActiveUntil.delete(latest.chatId);
+    return actions ? this.deliver(actions, typing) : [];
+  }
+
+  private async report(acknowledgements: DeliveryAcknowledgement[], chatId: string): Promise<void> {
+    if (!acknowledgements.length) return;
     try {
-      const actions = await this.askBrain(latest, await wordsOf(parts), image);
-      // The brain answers the customer again (the owner pressed "Resume bot"): the gateway stops holding back.
-      if (actions?.some((action) => action.recipientChatId === latest.chatId)) this.ownerActiveUntil.delete(latest.chatId);
-      acknowledgements = actions ? await this.deliver(actions, typing) : [];
-    } finally {
-      await typing.stop();
+      await withRetry(() => this.brainClient.reportDeliveries(acknowledgements), this.brainRetryDelaysMs, this.sleep);
+    } catch (error) {
+      this.logger.warn({ chatId: redact(chatId), error: describe(error) }, "Delivery report failed");
     }
+  }
 
-    if (acknowledgements.length) {
-      try {
-        await withRetry(() => this.brainClient.reportDeliveries(acknowledgements), this.brainRetryDelaysMs, this.sleep);
-      } catch (error) {
-        this.logger.warn({ messageId: latest.id, error: describe(error) }, "Delivery report failed");
-      }
+  // The burst without the voice notes that the AI can't write down yet: those come later, as messages of their own.
+  private async withoutKept(burst: readonly Part[]): Promise<Part[]> {
+    const parts: Part[] = [];
+    for (const part of burst) {
+      const waitMs = (await part.said)?.waitMs;
+      if (!waitMs || !this.keepVoice(part.message, waitMs)) parts.push(part);
     }
+    return parts;
+  }
+
+  private keepVoice(message: TransportMessage, waitMs: number): boolean {
+    if (this.draining || this.keptVoice.size >= MAX_KEPT_VOICE_NOTES || this.ownerActive(message.chatId)) return false;
+    const kept: KeptVoice = { message, until: Date.now() + KEEP_VOICE_MS, pauseMs: waitMs };
+    this.keptVoice.add(kept);
+    this.tryLater(kept);
+    return true;
+  }
+
+  private tryLater(kept: KeptVoice): void {
+    kept.timer = setTimeout(() => void this.tryVoiceAgain(kept), kept.pauseMs);
+  }
+
+  private async tryVoiceAgain(kept: KeptVoice): Promise<void> {
+    const { message } = kept;
+    // The owner listens to it themselves; the brain only notes that it came.
+    if (this.ownerActive(message.chatId)) return this.giveUpOn(kept);
+    const heard = await this.writeDown(message.id, message.voice!);
+    if (!this.keptVoice.has(kept)) return;
+    if (heard.waitMs && Date.now() + kept.pauseMs < kept.until) {
+      kept.pauseMs = Math.min(kept.pauseMs * 2, LONGEST_VOICE_PAUSE_MS);
+      return this.tryLater(kept);
+    }
+    this.answerVoice(kept, heard.said);
+  }
+
+  private giveUpOn(kept: KeptVoice): void {
+    this.answerVoice(kept, null);
+  }
+
+  private answerVoice(kept: KeptVoice, said: string | null): void {
+    clearTimeout(kept.timer);
+    this.keptVoice.delete(kept);
+    const { message } = kept;
+    void this.inChatQueue(message.chatId, () => this.process([{ message, said: Promise.resolve({ said }) }])).catch((error: unknown) =>
+      this.logger.error({ chatId: redact(message.chatId), error: describe(error) }, "Message processing failed"),
+    );
   }
 
   // Returns the brain's actions, or undefined when the customer got the fallback reply instead.
@@ -285,6 +377,7 @@ export class MessageProcessor {
       fromVideo: media && latest.fromVideo,
       unopened,
       quoted: words.quoted.length ? words.quoted : undefined,
+      canWait: true,
     });
 
     let attempts = 0;
@@ -298,6 +391,10 @@ export class MessageProcessor {
         this.brainRetryDelaysMs,
         this.sleep,
       );
+      if (result.waitMs) {
+        this.onWaiting(result.waitMs);
+        return result.actions;
+      }
       // A retry that comes back "duplicate" with nothing to send means the brain answered an earlier attempt
       // whose response we never got: the customer would otherwise hear nothing at all.
       if (result.duplicate && result.actions.length === 0 && attempts > 1) {
@@ -392,12 +489,12 @@ export class MessageProcessor {
   }
 
   // The words of a voice note. Never throws: without them, the brain asks the customer to type it and the team to listen.
-  private async writeDown(messageId: string, { mimeType, dataBase64 }: GatewayMedia): Promise<string | null> {
+  private async writeDown(messageId: string, { mimeType, dataBase64 }: GatewayMedia): Promise<Said> {
     try {
       return await withRetry(() => this.brainClient.writeDown({ messageId, mimeType, dataBase64 }), this.brainRetryDelaysMs, this.sleep);
     } catch (error) {
       this.logger.warn({ messageId, error: describe(error) }, "Voice note not written down");
-      return null;
+      return { said: null };
     }
   }
 
@@ -427,7 +524,7 @@ export class MessageProcessor {
 
 // A burst's words in arrival order, typed (a photo's caption included) or said, as one message the brain answers in one turn.
 async function wordsOf(parts: readonly Part[]): Promise<Words> {
-  const said = await Promise.all(parts.map((part) => part.said));
+  const said = await Promise.all(parts.map(async (part) => (await part.said)?.said));
   const words = parts.flatMap(({ message }, index) => [said[index]?.trim(), message.text?.trim()]).filter(Boolean);
   return {
     text: words.join("\n").slice(0, MAX_TEXT_LENGTH) || undefined,
