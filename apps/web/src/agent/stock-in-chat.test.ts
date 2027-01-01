@@ -4,7 +4,8 @@ import type { CatalogItem } from "../catalog/search";
 import { bot, card, chat, hoodie, item, jeans, kidsTee, L_MEASURES, order, PICTURE, plainHoodie, reply, said, turn } from "./test-chat";
 
 // Someone wants to buy a piece: the bot looks up itself whether it is in stock and says so in that same reply (stock.ts),
-// whatever the model makes of it. What the team still has to look for is the size, where nobody wrote it down.
+// whatever the model makes of it. What the team still has to look for is the size, where nobody wrote it down. An order
+// that says it all is answered by code (order-request.ts); with a question besides, the model or the rules answer that.
 
 const site = "https://huzaifa.pk";
 const NOW = "2026-09-28T15:59:30Z";
@@ -18,37 +19,54 @@ type More = Parameters<typeof turn>[8] & { history?: Parameters<typeof turn>[1];
 const ask = (text: string, { history = [], answers, catalog = shop, ...more }: More = {}) => turn(text, history, answers, true, catalog, site, undefined, undefined, { tillAt: NOW, ...more });
 const sawZara = [said("zara hoodie"), card(plainHoodie)];
 const sawBdg = [said("bdg hoodie"), card(bdg)];
+const COD = ", COD hai?";
 const calls = (reason: string, ...messages: string[]) => reply({ messages, handoff: { requested: true, reason } });
 
 describe("an order in words", () => {
   it("hears in the same reply that the piece is in stock, with the size where it is recorded", async () => {
-    const recorded = await ask("L order kar dein", { history: sawBdg, answers: [order("BDG Hoodie, size L")] });
-    expect(recorded.said).toBe(`Ji zaroor! Team isi chat mein aap se order confirm karegi.\n\n✅ *BDG Hoodie*: L size stock mein hai (abhi check kiya hai).\n\nSize L: ${L_MEASURES}\nRecommended: apna exact chest bhi inches mein bata dein, team usi hisaab se fitting dekh legi.`);
+    const byCode = await ask("L order kar dein", { history: sawBdg, answers: [] });
+    expect(byCode.said.split("\nIs ke saath ye bhi acha lagega:\n")).toEqual([
+      `Aap ki order request mil gayi 👍\n\n*BDG Hoodie* (BDG01)\nSize: L (${L_MEASURES})\nQeemat: Rs 2,500\n✅ L size stock mein hai (abhi check kiya hai)\n\n*Order status*\n✅ Request team ko mil gayi\n⏳ Ab team isi chat mein aap se confirm karegi\n\nRecommended: apna exact chest bhi inches mein bata dein, team usi hisaab se fitting dekh legi.\nKuch badalna ya add karna ho to yahin likh dein.`,
+      // No cap with it: it costs as much as the hoodie.
+      expect.stringMatching(/^• Levi's 511 Black Jeans – [^•]*$/),
+    ]);
+    expect(byCode.bodies).toEqual([]);
+    expect(byCode.alert).toContain("\nIn stock: 3 in size L\n");
+    const recorded = await ask(`L order kar dein${COD}`, { history: sawBdg, answers: [order("BDG Hoodie, size L")] });
+    expect(recorded.said).toBe(`Ji zaroor! Team isi chat mein aap se order confirm karegi.\n\n✅ *BDG Hoodie*: L size stock mein hai (abhi check kiya hai).\n\nSize L: ${L_MEASURES}\nRecommended: apna exact chest bhi inches mein bata dein, team usi hisaab se fitting dekh legi.\n*Order status*: request team ke paas hai ✅ confirm hona baqi ⏳`);
     expect(recorded.alert).toContain("\nIn stock: 3 in size L\n");
-    const open = await ask("L order kar dein", { history: sawZara, answers: [order("Zara Hoodie, size L (check the size)")] });
+    const open = await ask(`L order kar dein${COD}`, { history: sawZara, answers: [order("Zara Hoodie, size L (check the size)")] });
     expect(open.said).toContain("order confirm karegi.\n\n✅ *Zara Hoodie* stock mein hai (abhi check kiya hai). Bas L size confirm karna baqi hai.\n\nSize L:");
     expect(open.alert).toContain("\nIn stock: 3\nSizes: not recorded for this piece, please check the shelf\n");
-    const oneSize = await ask("ye order kar dein", { history: [said("cap?"), card(cap)], answers: [order("NY Cap")] });
-    expect(oneSize.said).toMatch(/\n\n✅ \*NY Cap\* stock mein hai \(abhi check kiya hai\)\.$/);
+    const oneSize = await ask(`ye order kar dein${COD}`, { history: [said("cap?"), card(cap)], answers: [order("NY Cap")] });
+    expect(oneSize.said).toMatch(/\n\n✅ \*NY Cap\* stock mein hai \(abhi check kiya hai\)\.\n/);
   });
 
   it("hears it without the AI too", async () => {
-    const { said: out, alert } = await ask("zara hoodie L order kar dein");
-    expect(out).toMatch(/^Ji zaroor — maine team ko bata diya hai, wo jald isi chat mein aap se order confirm kar lenge\.\n\n✅ \*Zara Hoodie\* stock mein hai \(abhi check kiya hai\)\. Bas L size confirm karna baqi hai\.\n\nSize L: /);
-    expect(alert).toContain("\nIn stock: 3\n");
+    const byCode = await ask("zara hoodie L order kar dein");
+    expect(byCode.said).toMatch(/\n✅ Ye piece stock mein hai \(abhi check kiya hai\)\n\n\*Order status\*\n✅ Request team ko mil gayi\n⏳ Ab team L size check karegi\n▫️ Phir isi chat mein order confirm karegi\n/);
+    const besides = await ask(`zara hoodie L order kar dein${COD}`);
+    expect(besides.said).toMatch(/\n✅ \*Zara Hoodie\* stock mein hai \(abhi check kiya hai\)\. Bas L size confirm karna baqi hai\.\n\nSize L: /);
+    for (const { alert } of [byCode, besides]) expect(alert).toContain("\nIn stock: 3\n");
   });
 
   it.each<[Language, string, string]>([
-    ["en", "I want to order this one in size L", "✅ *Zara Hoodie* is in stock (just checked). Only size L is left to confirm."],
-    ["ur", "یہ L سائز میں آرڈر کر دیں", "✅ *Zara Hoodie* اسٹاک میں ہے (ابھی چیک کیا ہے)۔ بس L سائز کنفرم کرنا باقی ہے۔"],
-  ])("hears it in their language: %s", async (_language, text, line) => {
-    expect((await ask(text, { history: sawZara })).said).toContain(`\n\n${line}\n\n`);
+    ["en", "I want to order this one in size L", "✅ This piece is in stock (just checked)\n\n*Order status*\n✅ Our team has your request\n⏳ Next: our team checks size L\n"],
+    ["en", "I want to order this one in size L. Do you have COD?", "✅ *Zara Hoodie* is in stock (just checked). Only size L is left to confirm.\n"],
+    ["ur", "یہ L سائز میں آرڈر کر دیں", "✅ یہ پیس اسٹاک میں ہے (ابھی چیک کیا ہے)\n\n*آرڈر اسٹیٹس*\n✅ ریکویسٹ ٹیم کو مل گئی\n⏳ اب ٹیم L سائز چیک کرے گی\n"],
+  ])("hears it in their language: %s, %s", async (_language, text, line) => {
+    expect((await ask(text, { history: sawZara })).said).toContain(`\n${line}`);
   });
 
   it("is told of a colour that nobody recorded as well", async () => {
     const line = "✅ *Zara Hoodie* stock mein hai (abhi check kiya hai). Bas L size aur colour (black) confirm karna baqi hai.";
-    expect((await ask("black zara hoodie L order kar dein")).said).toContain(line);
-    const later = await ask("L order kar dein", { history: [said("black zara hoodie hai?"), card(plainHoodie)], answers: [order("Zara Hoodie, size L")] });
+    const state = "✅ Ye piece stock mein hai (abhi check kiya hai)\n\n*Order status*\n✅ Request team ko mil gayi\n⏳ Ab team L size aur colour (black) check karegi\n";
+    const history = [said("black zara hoodie hai?"), card(plainHoodie)];
+    for (const { said: out, alert } of [await ask("black zara hoodie L order kar dein"), await ask("L order kar dein", { history })]) {
+      expect(out).toContain(state);
+      expect(alert).toContain("Colour asked for: black");
+    }
+    const later = await ask(`L order kar dein${COD}`, { history, answers: [order("Zara Hoodie, size L")] });
     expect(later.said).toContain(line);
   });
 
@@ -74,11 +92,11 @@ describe("an order in words", () => {
   });
 
   it("isn't told twice when a tag of the reply says it already, or for a chest they send afterwards", async () => {
-    const tagged = await ask("L order kar dein", { history: sawBdg, answers: [calls("Wants to order: BDG Hoodie, size L", "{{size:P1:L}}. Team isi chat mein aap se order confirm karegi.")] });
+    const tagged = await ask(`L order kar dein${COD}`, { history: sawBdg, answers: [calls("Wants to order: BDG Hoodie, size L", "{{size:P1:L}}. Team isi chat mein aap se order confirm karegi.")] });
     expect(tagged.said).toContain("L size available hai");
-    expect(tagged.said).not.toContain("✅");
-    const [ordered, chest] = await chat(["zara hoodie L order kar dein", "42"], shop, site, { tillAt: NOW });
-    expect(ordered!.said).toContain("✅ *Zara Hoodie* stock mein hai");
+    expect(tagged.said).not.toContain("✅ *BDG");
+    const [ordered, chest] = await chat(["zara hoodie L order kar dein", "42"], shop, site, { tillAt: NOW, teamStays: true });
+    expect(ordered!.said).toContain("✅ Ye piece stock mein hai");
     expect(chest!.said).toContain("Aap ka chest: 42 in");
     expect(chest!.said).not.toContain("stock mein");
   });
@@ -180,15 +198,17 @@ describe("a question whether it is in stock", () => {
 });
 
 describe("how sure the bot is", () => {
-  const said_ = async (tillAt: string | Error | undefined) => ask("zara hoodie L order kar dein", { tillAt });
+  const said_ = async (tillAt: string | Error | undefined, text = "zara hoodie L order kar dein") => ask(text, { tillAt });
 
   it("says that it has just checked only while the till reports", async () => {
-    expect((await said_(NOW)).said).toContain("stock mein hai (abhi check kiya hai).");
+    expect((await said_(NOW)).said).toContain("stock mein hai (abhi check kiya hai)\n");
     // Hours of silence while the shop is open, a till that never reported, or a database that doesn't answer.
     for (const tillAt of ["2026-09-28T13:00:00Z", undefined, new Error("rpc down")]) {
       const { said: out } = await said_(tillAt);
-      expect(out, String(tillAt)).toContain("✅ *Zara Hoodie* stock mein hai. Bas L size confirm karna baqi hai.");
-      expect(out, String(tillAt)).not.toContain("abhi check");
+      const { said: besides } = await said_(tillAt, `zara hoodie L order kar dein${COD}`);
+      expect(out, String(tillAt)).toContain("✅ Ye piece stock mein hai\n");
+      expect(besides, String(tillAt)).toContain("✅ *Zara Hoodie* stock mein hai. Bas L size confirm karna baqi hai.");
+      expect(out + besides, String(tillAt)).not.toContain("abhi check");
     }
   });
 
@@ -200,18 +220,21 @@ describe("how sure the bot is", () => {
 
 describe("what the model may not leave open below an order", () => {
   it("that the team first looks whether it is in stock", async () => {
-    const { said: out, bodies } = await ask("L order kar dein", { history: sawZara, answers: [calls("Wants to order: Zara Hoodie, size L", "Ji zaroor! Team stock check kar ke isi chat mein aap se order confirm karegi.")] });
+    const { said: out, bodies } = await ask(`L order kar dein${COD}`, { history: sawZara, answers: [calls("Wants to order: Zara Hoodie, size L", "Ji zaroor! Team stock check kar ke isi chat mein aap se order confirm karegi.")] });
     // Cut, not written once more.
     expect(bodies).toHaveLength(1);
     expect(out).toMatch(/^Ji zaroor! Team isi chat mein aap se order confirm karegi\.\n\n✅ \*Zara Hoodie\* stock mein hai/);
-    const only = await ask("L order kar dein", { history: sawZara, answers: [calls("Wants to order: Zara Hoodie, size L", "Team stock check kar ke batayegi.")] });
+    const only = await ask(`L order kar dein${COD}`, { history: sawZara, answers: [calls("Wants to order: Zara Hoodie, size L", "Team stock check kar ke batayegi.")] });
     expect(only.said).not.toContain("stock check");
     expect(only.said).toContain("✅ *Zara Hoodie* stock mein hai");
     expect(only.said).toMatch(/team/i);
   });
 
   it("in a chat where the team was called already", async () => {
-    const { said: out } = await turn("L order kar dein", [...sawZara, said("exchange ho sakta hai?"), bot("Team yahin bata degi.")], [order("Zara Hoodie, size L")], true, shop, site, undefined, "Asks about exchange", { tillAt: NOW });
-    expect(out).toContain("✅ *Zara Hoodie* stock mein hai (abhi check kiya hai). Bas L size confirm karna baqi hai.");
+    const besides = (text: string) => turn(text, [...sawZara, said("exchange ho sakta hai?"), bot("Team yahin bata degi.")], [order("Zara Hoodie, size L")], true, shop, site, undefined, "Asks about exchange", { tillAt: NOW });
+    expect((await besides(`L order kar dein${COD}`)).said).toContain("✅ *Zara Hoodie* stock mein hai (abhi check kiya hai). Bas L size confirm karna baqi hai.");
+    const only = await besides("L order kar dein");
+    expect(only.said).toContain("✅ Ye piece stock mein hai (abhi check kiya hai)\n\n*Order status*\n");
+    expect(only.alert).toContain("Wants to order: Zara Hoodie, size L");
   });
 });

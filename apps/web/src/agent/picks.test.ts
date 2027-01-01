@@ -84,12 +84,15 @@ describe("an order for a name that several pieces have", () => {
   it("remembers what they picked while the size was asked", async () => {
     const history = [...shown, said("2"), bot("Aap kaunsa size pehente hain?"), said("M, chest 42"), bot("Aap ne M kaha, lekin chest 42 par *Zara Hoodie* mein L sahi rahega. Order kar dein?")];
     const { alert, bodies } = await turn("order kar dein", history, [zara()], true, shop);
+    expect(bodies).toEqual([]);
     expect(alert).toContain(`${product(cheap)}Size: M (chest 38-40 in`);
     expect(alert).toContain("Their chest: 42 in (size L by the chart)");
-    const ref = bodies[0]!.match(/\[(P\d+)\] Zara Hoodie[^[]*1,850/)![1];
-    expect(bodies[0]).toContain(`they picked ${ref}: that's the one they mean`);
-    // The rules know it too.
-    expect((await turn("order kar dein", history, undefined, true, shop)).alert).toContain(product(cheap));
+    // The model knows it too, when there is something else to answer, and so do the rules.
+    const asks = "order kar dein, delivery kab tak hogi?";
+    const answered = await turn(asks, history, [zara()], true, shop);
+    const ref = answered.bodies[0]!.match(/\[(P\d+)\] Zara Hoodie[^[]*1,850/)![1];
+    expect(answered.bodies[0]).toContain(`they picked ${ref}: that's the one they mean`);
+    for (const { alert: called } of [answered, await turn(asks, history, undefined, true, shop)]) expect(called).toContain(product(cheap));
   });
 
   it("goes to the team with all of them when they didn't say, and as the only one they saw", async () => {
@@ -113,8 +116,13 @@ describe("an order for a name that several pieces have", () => {
   });
 
   it("shows two that look the same once, and tells the team both codes", async () => {
-    const { said: out, alert } = await turn("zara hoodie M order karna hai", [], [reply({ messages: ["Team confirm karegi."], show_products: ["P1", "P2"], handoff: { requested: true, reason: "Wants to order: Zara Hoodie, size M" } })], true, [hoodie, cheap, twin]);
-    expect(out.match(/\*Zara Hoodie\*\nQeemat: Rs 1,850/g)).toHaveLength(1);
-    expect(alert).toMatch(new RegExp(`They may mean:\\n1\\. Zara Hoodie \\((${cheap.sku}|${twin.sku})\\), Rs 1,850.*\\n2\\. Zara Hoodie \\((${cheap.sku}|${twin.sku})\\), Rs 1,850`));
+    const confirms = () => [reply({ messages: ["Team confirm karegi."], show_products: ["P1", "P2"], handoff: { requested: true, reason: "Wants to order: Zara Hoodie, size M" } })];
+    const asked = await turn("zara hoodie M order karna hai, delivery kab tak hogi?", [], confirms(), true, [hoodie, cheap, twin]);
+    expect(asked.said.match(/\*Zara Hoodie\*\nQeemat: Rs 1,850/g)).toHaveLength(1);
+    // Code hands the order over by itself when that is all they say.
+    const only = await turn("zara hoodie M order karna hai", [], confirms(), true, [hoodie, cheap, twin]);
+    expect(only.bodies).toEqual([]);
+    expect(only.said.match(/\*Zara Hoodie\*/g)).toHaveLength(1);
+    for (const { alert } of [asked, only]) expect(alert).toMatch(new RegExp(`They may mean:\\n1\\. Zara Hoodie \\((${cheap.sku}|${twin.sku})\\), Rs 1,850.*\\n2\\. Zara Hoodie \\((${cheap.sku}|${twin.sku})\\), Rs 1,850`));
   });
 });

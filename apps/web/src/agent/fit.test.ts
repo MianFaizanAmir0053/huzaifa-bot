@@ -154,11 +154,18 @@ describe("in the chat", () => {
   });
 
   it("lets the order through once the size is known, and for jeans", async () => {
-    const known = await turn("42", [...shown, said("ye order karna hai"), bot(ASK)], [order("BDG Hoodie, size L")]);
+    const asked = [...shown, said("ye order karna hai"), bot(ASK)];
+    const known = await turn("chest 42 hai, delivery kab tak hogi?", asked, [order("BDG Hoodie, size L")]);
     expect(known.bodies[0]).toContain("CUSTOMER SIZE (for uppers): L (chest 42 in, from the size chart)");
-    expect(known.alert).toContain(`Wants to order: BDG Hoodie, size L\nProduct: BDG Hoodie (11111), Rs 2,500\nSize: L (${L_MEASURES})\nIn stock: 3 in size L\nTheir chest: 42 in\n`);
-    expect(known.said).toMatch(new RegExp(`Team isi chat mein.*\\n\\n✅ \\*BDG Hoodie\\*: L size stock mein hai\\.\\n\\nSize L: ${L_MEASURES}\\nAap ka chest: 42 in$`));
-    expect(known.alert).not.toContain("not recorded");
+    expect(known.said).toMatch(new RegExp(`Team isi chat mein.*\\n\\n✅ \\*BDG Hoodie\\*: L size stock mein hai\\.\\n\\nSize L: ${L_MEASURES}\\nAap ka chest: 42 in\\n`));
+    // With nothing else to answer, code hands it over.
+    const only = await turn("42", asked, [order("BDG Hoodie, size L")]);
+    expect(only.bodies).toEqual([]);
+    expect(only.said).toContain(`*BDG Hoodie* (11111)\nSize: L (${L_MEASURES})\nAap ka chest: 42 in\nQeemat: Rs 2,500\n✅ L size stock mein hai\n\n*Order status*\n`);
+    for (const [{ alert }, chest] of [[known, ""], [only, ", chest 42 in"]] as const) {
+      expect(alert).toContain(`Wants to order: BDG Hoodie, size L${chest}\nProduct: BDG Hoodie (11111), Rs 2,500\nSize: L (${L_MEASURES})\nIn stock: 3 in size L\nTheir chest: 42 in\n`);
+      expect(alert).not.toContain("not recorded");
+    }
     expect((await turn("32 size order karna hai", [said("jeans?"), card(jeans)], [order("Levi's 511 Black Jeans, size 32")])).alert).toContain("Levi's 511");
   });
 
@@ -175,11 +182,14 @@ describe("in the chat", () => {
 
   it("has the team check a size the shop hasn't recorded", async () => {
     const cards = [said("hoodie hai?"), card(plainHoodie)];
-    const known = await turn("L chahiye, order karna hai", cards, [order("Zara Hoodie, size L (check the size)")], true, [plainHoodie]);
-    expect(known.bodies[0]).toContain("in stock, SIZES NOT RECORDED");
-    expect(known.bodies[0]).not.toContain("Ask us");
-    expect(known.alert).toContain("size L (check the size)");
-    expect(known.alert).toContain("Sizes: not recorded for this piece");
+    for (const [text, calls] of [["L chahiye, order karna hai", 0], ["L chahiye, order karna hai. Delivery kab tak hogi?", 1]] as const) {
+      const { bodies, alert } = await turn(text, cards, [order("Zara Hoodie, size L (check the size)")], true, [plainHoodie]);
+      expect(bodies, text).toHaveLength(calls);
+      if (calls) expect(bodies[0]).toContain("in stock, SIZES NOT RECORDED");
+      expect(bodies.join()).not.toContain("Ask us");
+      expect(alert, text).toContain("size L (check the size)");
+      expect(alert, text).toContain("Sizes: not recorded for this piece");
+    }
     // Without the AI: no yes, no no, and nobody is alerted until they want it.
     const asked = await turn("L size hai?", cards, undefined, true, [plainHoodie]);
     expect(asked.said).toMatch(/L size team se confirm karna hoga[\s\S]*"order" likh dein/);
@@ -238,21 +248,25 @@ describe("in the chat", () => {
 
     it("may come with the order itself, whose words are no search either", async () => {
       for (const text of ["L order kar dein", "L size lena hai", "final kar dein L size"]) {
-        const { alert, bodies } = await turn(text, sawZara, [order("Zara Hoodie, size L (check the size)")], true, catalog, site);
-        expect(noteIn(bodies), text).toMatch(/^SYSTEM NOTE: Their new message is an order with their size, for the piece you just showed.*They want to order it, so hand the order over\./);
-        expect(bodies[0]!.includes("Matches: none"), text).toBe(true);
-        expect(alert, text).toContain("Product: Zara Hoodie");
-        const rules = await turn(text, sawZara, undefined, true, catalog, site);
-        expect(rules.alert, text).toMatch(/Product: Zara Hoodie.*\nSize: L \(chest [^)]*\)\nIn stock: 3\nSizes: not recorded/);
+        for (const answers of [[], undefined]) {
+          const { alert, bodies } = await turn(text, sawZara, answers, true, catalog, site);
+          expect(bodies, text).toEqual([]);
+          expect(alert, text).toMatch(/Wants to order: Zara Hoodie, size L \(check the size\)\nProduct: Zara Hoodie.*\nSize: L \(chest [^)]*\)\nIn stock: 3\nSizes: not recorded/);
+        }
       }
-      expect((await turn("32 order kar dein", [said("levi's jeans hai?"), card(jeans)], undefined, true, catalog, site)).alert).toMatch(/Product: Levi's 511 Black Jeans.*\nSize: 32/);
+      // With something else to answer, the model hears that it's settled.
+      const asked = await turn("L order kar dein, COD hai?", sawZara, [order("Zara Hoodie, size L (check the size)")], true, catalog, site);
+      expect(noteIn(asked.bodies)).toMatch(/SYSTEM NOTE: Their new message is an order with their size, for the piece you just showed.*They want to order it, so hand the order over\./);
+      expect(asked.bodies[0]).toContain("Matches: none");
+      expect(asked.alert).toContain("Product: Zara Hoodie");
+      expect((await turn("32 order kar dein", [said("levi's jeans hai?"), card(jeans)], undefined, true, catalog, site)).alert).toMatch(/Wants to order: Levi's 511 Black Jeans, size 32\nProduct: Levi's 511 Black Jeans/);
       const { bodies } = await turn("mera L size wala order kab aayega?", sawZara, [reply({ messages: ["Team check karegi."] })], true, catalog, site);
       expect(noteIn(bodies)).not.toContain("their size, for");
     });
 
     it("hands the order over when they already wanted it", async () => {
-      const { alert, bodies } = await turn("L", [...sawZara, said("ye order karna hai"), bot(ASK)], [order("Zara Hoodie, size L (check the size)")], true, catalog, site);
-      expect(noteIn(bodies)).toContain("They already said they want it, so hand the order over.");
+      const { alert, bodies } = await turn("L", [...sawZara, said("ye order karna hai"), bot(ASK)], [], true, catalog, site);
+      expect(bodies).toEqual([]);
       expect(alert).toContain("Wants to order: Zara Hoodie, size L");
     });
 
@@ -354,9 +368,12 @@ describe("in the chat", () => {
         ["L order kar dein", [said("bdg hoodie hai?"), ...cards.slice(1)]],
         ["L order kar dein", [...cards, bot("*BDG Hoodie* mein L available hai. Order kar dein?")]],
       ] as const) {
-        const { alert, bodies } = await turn(text, [...history], [guess()], true, catalog, site);
-        expect(bodies, text).toHaveLength(1);
-        expect(alert, text).toContain("Product: BDG Hoodie");
+        // By code, or by the model when there is something else to answer.
+        for (const [message, calls] of [[text, 0], [`${text}, COD hai?`, 1]] as const) {
+          const { alert, bodies } = await turn(message, [...history], [guess()], true, catalog, site);
+          expect(bodies, message).toHaveLength(calls);
+          expect(alert, message).toContain("Product: BDG Hoodie");
+        }
       }
     });
 
@@ -371,9 +388,9 @@ describe("in the chat", () => {
         expect((await turn("ye final kar dein", both, [vague(), second], true, catalog, site)).alert).toContain("Zara Hoodie or BDG Hoodie");
       }
       // They do want both.
-      const wanted = await turn("dono final kar dein", both, [order("Zara Hoodie and BDG Hoodie, size L")], true, catalog, site);
-      expect(wanted.bodies).toHaveLength(1);
-      expect(wanted.alert).toContain("Zara Hoodie and BDG Hoodie");
+      const wanted = await turn("dono final kar dein", both, [], true, catalog, site);
+      expect(wanted.bodies).toEqual([]);
+      expect(wanted.alert).toContain("Wants to order: Zara Hoodie, size L (check the size); BDG Hoodie, size L\n");
     });
 
     it("without the AI, covers every piece of the last reply, or the one its text was about", async () => {
@@ -382,8 +399,12 @@ describe("in the chat", () => {
         `Jo pasand aaye us ka link khol kar apne size mein order kar dein:\n• *Zara Hoodie*: ${link(plainHoodie, "L")}\n• *BDG Hoodie*: ${link(hoodie, "L")}\nConfirm karne se pehle team aap ka size check kar legi.`,
       );
       expect((await turn("L", both, undefined, true, catalog)).said).toMatch(/Zara Hoodie.*L size team se confirm karna hoga\n.*BDG Hoodie.*L size available hai\nKaunsa pasand aya\?/);
+      // The piece they picked and the size we asked for: that is their order.
       const second = await turn("L", [...both, said("doosri wali"), bot("*BDG Hoodie* achi choice hai! Kaunsa size?")], undefined, true, catalog, site);
-      expect(second.said).toBe(`*BDG Hoodie* mein L size available hai.\nYahan se order kar dein: ${link(hoodie, "L")}`);
+      expect(second.said).toMatch(/^Aap ki order request mil gayi 👍\n\n\*BDG Hoodie\* \(11111\)\nSize: L /);
+      // No link to order it again, only to what goes with it.
+      expect(second.said).not.toContain(link(hoodie, "L"));
+      expect(second.said).toMatch(/\nIs ke saath ye bhi acha lagega:\n• [^]*\n\nPasand aaye to naam likh dein, isi order request mein add ho jayega\.$/);
     });
   });
 

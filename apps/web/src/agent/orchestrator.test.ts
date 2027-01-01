@@ -477,13 +477,13 @@ describe("orders go to the team", () => {
       bodies.push(String(init?.body));
       return gemini({ messages: ["Ji zaroor! Team aap se isi chat mein order confirm karegi."], handoff: { requested: true, reason: "Wants to order: Ruby Kurta, size S" } });
     });
-    const response = await processInboundMessage(message("S wala le lunga", { phoneNumber: "923001234567", displayName: "Faizan" }), deps(repository, { agent: agentDeps(fetchImpl) }));
+    const response = await processInboundMessage(message("S wala le lunga, COD hai?", { phoneNumber: "923001234567", displayName: "Faizan" }), deps(repository, { agent: agentDeps(fetchImpl) }));
 
     const body = JSON.parse(bodies[0]!);
     expect(body.systemInstruction.parts[0].text).toContain('reason "Wants to order: <item>, size <X>"');
     expect(body.systemInstruction.parts[0].text).toContain("Never say an order is booked, placed or confirmed.");
     expect(body.generationConfig.responseJsonSchema.required).toEqual(["language", "tool_calls", "messages", "show_products", "handoff", "customer"]);
-    expect(texts(toCustomer(response.actions))).toEqual(["Ji zaroor! Team aap se isi chat mein order confirm karegi.\n\n✅ *Ruby Kurta (red)*: S size stock mein hai."]);
+    expect(texts(toCustomer(response.actions))).toEqual(["Ji zaroor! Team aap se isi chat mein order confirm karegi.\n\n✅ *Ruby Kurta (red)*: S size stock mein hai.", "*Order status*: request team ke paas hai ✅ confirm hona baqi ⏳"]);
     expect(alertText(response.actions)).toBe(
       [
         "A customer needs you",
@@ -492,7 +492,7 @@ describe("orders go to the team", () => {
         "Reason: Wants to order: Ruby Kurta, size S",
         `Product: Ruby Kurta (${redKurta.sku}), Rs 3,200`,
         "In stock: 1 in size S",
-        'Message: "S wala le lunga"',
+        'Message: "S wala le lunga, COD hai?"',
         "The bot keeps helping until you reply in that chat; once you reply it steps back. Resume it from the admin when done.",
       ].join("\n"),
     );
@@ -522,13 +522,32 @@ describe("orders go to the team", () => {
     const repository = new FakeRepository();
     repository.history = kurtaShown;
     const fetchImpl = vi.fn<typeof fetch>(async () => overloaded());
-    const response = await processInboundMessage(message("S wala le lunga"), deps(repository, { agent: agentDeps(fetchImpl) }));
-    expect(texts(toCustomer(response.actions))).toEqual(["Ji zaroor — maine team ko bata diya hai, wo jald isi chat mein aap se order confirm kar lenge.\n\n✅ *Ruby Kurta (red)*: S size stock mein hai."]);
-    expect(alertText(response.actions)).toContain("Reason: Wants to order (AI unavailable)");
+    const response = await processInboundMessage(message("S wala le lunga, COD hai?"), deps(repository, { agent: agentDeps(fetchImpl) }));
+    const [answer, ...more] = texts(toCustomer(response.actions));
+    expect(answer).toContain("maine team ko bata diya hai, wo jald isi chat mein aap se order confirm kar lenge.");
+    expect(answer).toContain("✅ *Ruby Kurta (red)*: S size stock mein hai.");
+    expect(more).toEqual(["*Order status*: request team ke paas hai ✅ confirm hona baqi ⏳"]);
+    expect(alertText(response.actions)).toContain("Reason: Wants to order");
     // The product under discussion, from the chat.
     expect(alertText(response.actions)).toContain(`Product: Ruby Kurta (${redKurta.sku}), Rs 3,200`);
     expect(repository.handoffs).toHaveLength(1);
     expect(repository.runs[0]).toMatchObject({ outcome: "handoff", errorCode: "agent_http_503" });
+  });
+
+  it("hands over an order that says it all by itself, whether the AI is up or not", async () => {
+    const repository = new FakeRepository();
+    repository.history = kurtaShown;
+    const fetchImpl = vi.fn<typeof fetch>(async () => overloaded());
+    const response = await processInboundMessage(message("S wala le lunga"), deps(repository, { agent: agentDeps(fetchImpl) }));
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(texts(toCustomer(response.actions))).toEqual([
+      `Aap ki order request mil gayi 👍\n\n*Ruby Kurta (red)* (${redKurta.sku})\nSize: S\nQeemat: Rs 3,200\n✅ S size stock mein hai\n\n*Order status*\n✅ Request team ko mil gayi\n⏳ Ab team isi chat mein aap se confirm karegi\n\nAap ko ab kuch aur nahi karna. Kuch badalna ya add karna ho to yahin likh dein.`,
+    ]);
+    expect(alertText(response.actions)).toMatch(/^New order request from the chat\n/);
+    expect(alertText(response.actions)).toContain(`Reason: Wants to order: Ruby Kurta (red), size S\nProduct: Ruby Kurta (${redKurta.sku}), Rs 3,200\n`);
+    expect(repository.handoffs).toEqual([[redKurta.id]]);
+    expect(repository.pendingMarked).toBe(1);
+    expect(repository.runs[0]?.outcome).toBe("handoff");
   });
 
   it("lists every piece an order may be about, never one picked for them", async () => {
@@ -596,10 +615,10 @@ describe("orders go to the team", () => {
         ? gemini({ messages: ["Aap ka order confirm ho gaya ✅"], handoff: { requested: true, reason: "Wants to order: Ruby Kurta, size S" } })
         : gemini({ messages: ["Ji zaroor! Team aap se isi chat mein order confirm karegi."], handoff: { requested: true, reason: "Wants to order: Ruby Kurta, size S" } });
     });
-    const response = await processInboundMessage(message("S wala order kar do"), deps(repository, { agent: agentDeps(fetchImpl) }));
+    const response = await processInboundMessage(message("S wala order kar do, COD hai?"), deps(repository, { agent: agentDeps(fetchImpl) }));
     expect(bodies).toHaveLength(2);
     expect(bodies[1]).toContain("don't say an order is placed, booked or confirmed");
-    expect(texts(toCustomer(response.actions))).toEqual(["Ji zaroor! Team aap se isi chat mein order confirm karegi.\n\n✅ *Ruby Kurta (red)*: S size stock mein hai."]);
+    expect(texts(toCustomer(response.actions))[0]).toBe("Ji zaroor! Team aap se isi chat mein order confirm karegi.\n\n✅ *Ruby Kurta (red)*: S size stock mein hai.");
     expect(alertText(response.actions)).toContain("Reason: Wants to order: Ruby Kurta, size S");
   });
 
@@ -754,7 +773,7 @@ describe("photo search", () => {
     expect(response.actions.map((action) => action.type)).toEqual(["text", "image", "text"]);
     expect(texts(response.actions)[1]).toBe("Ye bhi pasand aa sakte hain:\n• Emerald Lawn Kurta (green) – Rs 4,500");
     expect(repository.runs[0]?.diagnostics).toMatchObject({ photo: { hits: ["Ruby Kurta (red) 0.72"], compared: 1 } });
-    expect(repository.runs[0]?.promptVersion).toBe("agent-v23");
+    expect(repository.runs[0]?.promptVersion).toBe("agent-v24");
   });
 
   it("leaves the photo to the model alone when nothing looks like it", async () => {
@@ -866,12 +885,14 @@ describe("photo search", () => {
     expect(alertText(second.actions)).toBe("");
     // The order is news to it.
     const order = { messages: ["Ji! Team isi chat mein order confirm karegi."], handoff: { requested: true, reason: "Wants to order: Ruby Kurta, size S" } };
-    const wants = message("ye wala S mein order karna hai");
-    expect(alertText((await processInboundMessage(wants, deps(repository, { agent: answers(order) }))).actions)).toContain("Reason: Wants to order: Ruby Kurta, size S");
-    expect(alertText((await processInboundMessage(wants, deps(repository))).actions)).toContain("Reason: Wants to order");
-    // Once it has that order, it isn't called again.
-    repository.openHandoffInfo = { requestedAt: now, notificationError: null, reason: "Wants to order: Ruby Kurta, size S" };
-    expect(alertText((await processInboundMessage(wants, deps(repository, { agent: answers(order) }))).actions)).toBe("");
+    for (const wants of [message("ye wala S mein order karna hai"), message("ye wala S mein order karna hai, COD hai?")]) {
+      repository.openHandoffInfo = { requestedAt: now, notificationError: null, reason: "Sent a picture, which piece is it? A red kurta" };
+      expect(alertText((await processInboundMessage(wants, deps(repository, { agent: answers(order) }))).actions)).toMatch(/Reason: Wants to order: Ruby Kurta(?: \(red\))?, size S\n/);
+      expect(alertText((await processInboundMessage(wants, deps(repository))).actions)).toContain("Reason: Wants to order");
+      // Once it has that order, it isn't called again.
+      repository.openHandoffInfo = { requestedAt: now, notificationError: null, reason: "Wants to order: Ruby Kurta, size S" };
+      expect(alertText((await processInboundMessage(wants, deps(repository, { agent: answers(order) }))).actions)).toBe("");
+    }
   });
 
   it("without the AI, asks the team which piece the picture shows", async () => {
@@ -1010,14 +1031,13 @@ describe("the website's chat button and product codes", () => {
     expect(texts(response.actions)).toEqual([
       "Here it is 👇",
       [
-        "You may also like:",
-        `• Emerald Lawn Kurta (green) – Rs 4,500 – ${site}/product/${greenKurta.id}`,
-        `• Ruby Kurta (red) – Rs 3,200 – ${site}/product/${redKurta.id}`,
+        "Goes well with it:",
+        `• Cambric Straight Trouser (Black) – Rs 2,450 – ${site}/product/hz602-bla`,
         `Browse the Kurta collection: ${site}/?category=kurta`,
       ].join("\n"),
       "Which size do you need?",
     ]);
-    expect(repository.runs[0]?.diagnostics).toMatchObject({ codes: ["HZ101-MAR"], suggested: ["Emerald Lawn Kurta (green)", "Ruby Kurta (red)"] });
+    expect(repository.runs[0]?.diagnostics).toMatchObject({ codes: ["HZ101-MAR"], suggested: ["Cambric Straight Trouser (Black)"] });
     // The coded product is now the one under discussion ("M hai?" next is about it).
     expect(remember).toHaveBeenCalledWith("conversation-1", lawnKurta.id);
   });
@@ -1035,7 +1055,7 @@ describe("the website's chat button and product codes", () => {
     );
     expect(systemOf(bodies[0]!)).toContain("never swap in a different product");
     expect(systemOf(bodies[0]!)).toContain("write {{catalog}}");
-    expect(repository.runs[0]?.promptVersion).toBe("agent-v23");
+    expect(repository.runs[0]?.promptVersion).toBe("agent-v24");
   });
 
   it("treats an unknown code like any other words", async () => {
@@ -1173,16 +1193,20 @@ describe("leading a customer to the order page", () => {
     expect(texts(gone.actions).join(" ")).not.toContain("http");
     const buyer = saw();
     const handed = await processInboundMessage(message("M size order karna hai"), deps(buyer, { agent: ai({ messages: ["Ji zaroor, team isi chat mein confirm karegi."], handoff: { requested: true, reason: "Wants to order: Booti Lawn Kurta (Maroon), size M" } }), siteUrl: site }));
-    expect(texts(handed.actions).filter((text) => text.includes("http"))).toEqual([]);
+    // Only what goes with it has a link then.
+    expect(texts(handed.actions).filter((text) => text.includes("http"))).toEqual([expect.stringMatching(/^Is ke saath ye bhi acha lagega:/)]);
+    expect(texts(handed.actions).join("\n")).not.toContain(page);
     expect(buyer.handoffs).toHaveLength(1);
   });
 
   it("doesn't send a buyer to the website once the team has their order with its size", async () => {
     const say = async (messages: string[], reason: string) => {
       const repository = saw();
-      const response = await processInboundMessage(message("ok ye lena hai"), deps(repository, { agent: ai({ messages, handoff: { requested: true, reason } }), siteUrl: site }));
+      const response = await processInboundMessage(message("ok ye lena hai, COD hai?"), deps(repository, { agent: ai({ messages, handoff: { requested: true, reason } }), siteUrl: site }));
       expect(repository.handoffs).toHaveLength(1);
-      return texts(response.actions.filter((action) => action.recipientChatId !== "923249469424@c.us"));
+      const [answer, ...more] = texts(response.actions.filter((action) => action.recipientChatId !== "923249469424@c.us"));
+      expect(more).toEqual(["*Order status*: request team ke paas hai ✅ confirm hona baqi ⏳"]);
+      return [answer];
     };
     const sized = "Wants to order: Booti Lawn Kurta (Maroon), size M";
     const inStock = "✅ *Booti Lawn Kurta (Maroon)*: M size stock mein hai.";
@@ -1207,10 +1231,10 @@ describe("leading a customer to the order page", () => {
   it("without the AI, explains how to order: a tap on the website, not a sale for the team yet", async () => {
     const repository = saw();
     const about = await processInboundMessage(message("order kaise karna hai?"), deps(repository, { siteUrl: site }));
-    expect(texts(about.actions)).toEqual([`Bohat aasan hai: yahan apna size chun kar order ka button dabayein, order isi chat mein aa jayega: ${site}/product/hz101-mar`]);
+    expect(texts(about.actions)).toEqual([`Bohat aasan hai: yahan apna size chun kar "Order on WhatsApp" dabayein, order isi chat mein aa jayega: ${site}/product/hz101-mar\nYa yahin piece aur size likh dein, aap ki order request team ko mil jayegi.`]);
     expect(repository.handoffs).toHaveLength(0);
     const general = await processInboundMessage(message("how do I order?"), deps(new FakeRepository(shopCatalog), { siteUrl: site }));
-    expect(texts(general.actions)).toEqual([`Easy: open the piece you like, pick your size and tap the order button, it comes straight to this chat: ${site}/`]);
+    expect(texts(general.actions)).toEqual([`Easy: open the piece you like, pick your size and tap "Order on WhatsApp", it comes straight to this chat: ${site}/\nOr just write the piece and your size here, and our team gets your order request.`]);
     // An order they placed already, or a shop without a website: the team.
     for (const [text, extra] of [["order cancel kaise karna hai?", { siteUrl: site }], ["order kaise karna hai?", {}]] as const) {
       const toTeam = saw();

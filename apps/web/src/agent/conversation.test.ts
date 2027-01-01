@@ -85,19 +85,22 @@ describe("a size they gave already", () => {
 
   it("isn't asked again when they order", async () => {
     const hands = reply({ messages: ["Zabardast! Team isi chat mein aap ka order confirm karegi."], handoff: { requested: true, reason: "Wants to order: Levi's 511 Black Jeans, size 32" } });
-    const { said: out, bodies, alert } = await withAi("order karna hai", asked32, [reply({ messages: ["Ji zaroor! Aap ka waist size kya hai?"] }), hands]);
+    // Code hands it over when that is all they say; else the model has to.
+    const { said: out, bodies, alert } = await withAi("order karna hai, COD hai?", asked32, [reply({ messages: ["Ji zaroor! Aap ka waist size kya hai?"] }), hands]);
     expect(bodies[0]).toMatch(/They want to order P\d+ and already told you their size for it: 32\. Don't ask for it again/);
     expect(bodies[1]).toMatch(/size: they already told you they want P\d+ in size 32/);
-    expect(out).toBe("Zabardast! Team isi chat mein aap ka order confirm karegi.\n\n✅ *Levi's 511 Black Jeans*: 32 size stock mein hai.");
+    expect(out).toBe("Zabardast! Team isi chat mein aap ka order confirm karegi.\n\n✅ *Levi's 511 Black Jeans*: 32 size stock mein hai.\n*Order status*: request team ke paas hai ✅ confirm hona baqi ⏳");
     expect(alert).toMatch(/Wants to order: Levi's 511 Black Jeans, size 32\nProduct: Levi's 511 Black Jeans/);
   });
 
   it("goes to the team also when the model keeps asking, or without it", async () => {
     const again = () => reply({ messages: ["Aap ka size kya hai?"] });
-    const stubborn = await withAi("order karna hai", asked32, [again(), again()]);
+    const stubborn = await withAi("order karna hai, COD hai?", asked32, [again(), again()]);
     expect(stubborn.said).not.toMatch(/size kya hai/);
     expect(stubborn.alert).toMatch(/Wants to order: Levi's 511 Black Jeans, size 32/);
-    expect((await rules("order karna hai", asked32)).alert).toMatch(/Product: Levi's 511 Black Jeans .*\nSize: 32/);
+    const { said: out, alert } = await rules("order karna hai", asked32);
+    expect(alert).toMatch(/Wants to order: Levi's 511 Black Jeans, size 32\nProduct: Levi's 511 Black Jeans .*\nIn stock: 3 in size 32\n/);
+    expect(out).toMatch(/^Aap ki order request mil gayi 👍\n\n\*Levi's 511 Black Jeans\*[^]*\nSize: 32 [^]*\*Order status\*\n/);
   });
 
   it("comes first when they ask for more", async () => {
@@ -163,9 +166,11 @@ describe("shopping for a child", () => {
     const [list, picked, aged, more, order] = await talk("bachon ki jacket hai?", "2", "8", "aur dikhao", "starz wali order kar dein");
     expect(list!.said).toMatch(/1\. \*Boys Leather Jacket\*[^]*2\. \*Starz Kids Jacket\*[^]*Bachay ki age yahan bata dein/);
     expect(picked!.said).toBe(`*Starz Kids Jacket* stock mein hai, size team se confirm karna hoga.\nBachay ki age bata dein, ya yahan size chun kar bhej dein, team check kar legi: ${page(jacket)}`);
-    expect(aged!.said).toBe(`*Starz Kids Jacket* stock mein hai, bas 7-8 years size team se confirm karna hoga.\nYahan se order bhej dein, team aap ka size check kar legi: ${page(jacket)}?size=7-8-years`);
+    // The piece and the age are all it takes: the team has it, and they know.
+    expect(aged!.said).toMatch(/^Aap ki order request mil gayi 👍\n\n\*Starz Kids Jacket\* \(KID1\)\nSize: 7-8 years\n[^]*\*Order status\*\n✅ Request team ko mil gayi\n⏳ Ab team 7-8 years size check karegi\n/);
+    expect(aged!.alert).toContain("Wants to order: Starz Kids Jacket, size 7-8 years (check the size)");
     expect(more!.said).toMatch(/^Ji, ye bhi dekhein 👇[^]*?\*Ted Baker Jeans\*[^]*8Y size order karein/);
-    expect(order!.alert).toMatch(/Product: Starz Kids Jacket \(KID1\)[^\n]*\nSize: 7-8 years\nIn stock: 3\nSizes: not recorded/);
+    expect(order!.alert).toMatch(/Starz Kids Jacket, size 7-8 years \(check the size\)\nProduct: Starz Kids Jacket \(KID1\)[^\n]*\nIn stock: 3\nSizes: not recorded/);
     for (const { said: out } of [list, picked, aged, more] as { said: string }[]) expect(out).not.toMatch(adults);
   });
 

@@ -43,7 +43,7 @@ const BUDGET_MS = 8_000;
 
 const LETTER_AFTER = String.raw`(?![\p{L}\p{N}])`;
 // Nothing but these words, and what stands between them.
-const only = (list: string): RegExp => new RegExp(String.raw`^(?:[\s\p{P}\p{S}]|(?<![\p{L}\p{N}])(?:${list})${LETTER_AFTER})+$`, "iu");
+export const only = (list: string): RegExp => new RegExp(String.raw`^(?:[\s\p{P}\p{S}]|(?<![\p{L}\p{N}])(?:${list})${LETTER_AFTER})+$`, "iu");
 
 const CANCEL = words(String.raw`cancel\w*|cancle\w*|rehne\s*(?:do|dein|den|dain)|(?:nahi|nhi|nahin|nai)\s+(?:chah?i?ye|chaiye|chaye|chahye|lena|leni|karna|krna)|don'?t\s+(?:want|need)|کینسل\S*|رہنے\s*دیں|نہیں\s*(?:چاہیے|چاہئے|لینا|کرنا)`);
 const ONLY_CANCEL = new RegExp(

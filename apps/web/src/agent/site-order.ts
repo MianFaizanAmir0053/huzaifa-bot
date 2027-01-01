@@ -7,12 +7,13 @@ import type { ShopStatus } from "../shop/settings";
 import { fitsText, readOrders } from "../storefront/chat";
 import { choiceFor, sizePicker, type SizePicker } from "../storefront/sizes";
 import { formatPrice } from "./compose";
-import { romanNextOpen } from "./fallback";
 import { asksSize, parseSizeChart, sizeForChest, UNSURE, usesChart } from "./fit";
-import { leftToConfirm, pieceInStock } from "./stock";
+import { nameForTeam, requestStatus } from "./order-request";
+import { pieceInStock, type Wish } from "./stock";
 
 // An order from the website's button (storefront/chat.ts). Its text has everything the team needs, so code reads and
-// answers it, with or without the AI: the item, size and price come from the database, never from the message.
+// answers it, with or without the AI: the item, size and price come from the database, never from the message. One in the
+// customer's own words goes the same way, as soon as code knows the piece and its size.
 
 export type OrderedPiece = {
   product: CatalogItem;
@@ -23,6 +24,8 @@ export type OrderedPiece = {
   // Their own chest in inches, when they gave it, and the chart's size for it when that is another one.
   chest?: number;
   chestSize?: string;
+  // How many of it, when it's more than one.
+  quantity?: number;
   status:
     // Goes to the team: the size is in stock, or there's none to pick.
     | "ready"
@@ -43,6 +46,8 @@ export type SiteOrder = {
   pieces: OrderedPiece[];
   // What the customer typed along with it.
   words: string;
+  // It was written in the chat, not sent from the website.
+  inChat?: boolean;
 };
 
 // Null for any other message. An order for a piece that's no longer in the catalog is one too: the usual path hands it
@@ -82,6 +87,15 @@ function placed(product: CatalogItem, asked: string | null, guide: string, chest
   // A size the customer typed over the picked one: the shop may have it when it hasn't recorded them.
   return { ...about, status: hasUnknownSizes(product) ? "check" : "size_gone" };
 }
+
+// An order in words, as code made it out: every piece in the sizes they want it in.
+export const orderInChat = (wishes: readonly Wish[], guide: string, chest?: number): SiteOrder => ({
+  pieces: wishes.flatMap(({ product, sizes, quantity = 1 }) =>
+    (sizes.length ? sizes : [null]).map((size) => ({ ...placed(product, size, guide, chest), ...(quantity > 1 && sizes.length < 2 ? { quantity } : {}) })),
+  ),
+  words: "",
+  inChat: true,
+});
 
 // "Not sure of my size", from someone who told the bot their size or chest earlier in this chat.
 export function withKnownSize(order: SiteOrder, known: { size?: string; chest?: number } | null, guide: string): SiteOrder {
@@ -154,24 +168,8 @@ const LABELS: Record<Language, { opening: string; size: string; chest: string; p
 
 export const chestLine = (language: Language, chest: number) => `${LABELS[language].chest}: ${chest} in`;
 
-// Whether the pieces are in stock stands above, with each of them: the team has the size and the colour, at most.
-function teamLine(pieces: readonly OrderedPiece[], language: Language, status: ShopStatus, colour?: string): string {
-  const unrecorded = pieces.flatMap((piece) => (piece.status === "check" && piece.size ? [piece.size] : []));
-  const left = [leftToConfirm(unrecorded, language, colour)].map((said) => said && `${said} `).join("");
-  const help = !unrecorded.length && pieces.some((piece) => piece.status === "help");
-  if (language === "ur") {
-    const when = status.open ? "ہماری ٹیم جلد" : `دکان ابھی بند ہے (اوقات ${status.hoursLabel})۔ کھلنے کے بعد ہماری ٹیم`;
-    return `${left}${when} ${help ? "سائز چننے میں مدد کرے گی اور " : ""}اسی چیٹ میں آپ سے کنفرم کر لے گی۔`;
-  }
-  if (language === "roman_ur") {
-    const when = status.open ? "Hamari team jald" : `Shop abhi band hai (timing ${status.hoursLabel}). ${romanNextOpen(status)} ke baad hamari team`;
-    return `${left}${when} ${help ? "size chunne mein madad karegi aur " : ""}isi chat mein aap se confirm kar legi.`;
-  }
-  const first = help ? "help you pick the size and " : "";
-  return status.open
-    ? `${left}Our team will ${first}confirm it with you here in this chat shortly.`
-    : `${left}The shop is closed right now (${status.hoursLabel}), so our team will ${first}confirm it with you here in this chat ${status.nextOpenLabel}.`;
-}
+// The sizes of it that nobody recorded: whether the piece is in stock stands with each of them, this is left for the team.
+const unrecordedIn = (pieces: readonly OrderedPiece[]): string[] => pieces.flatMap((piece) => (piece.status === "check" && piece.size ? [piece.size] : []));
 
 function askLine(language: Language): string {
   return {
@@ -196,13 +194,14 @@ function unavailableLine(piece: OrderedPiece, language: Language, similarFollows
 }
 
 // `similarFollows`: pieces like the sold-out one go out right after this. `checkedNow`: the stock is the till's own, just now
-// (stock.ts). `colour`: one they asked for in the chat that isn't recorded.
-export function siteOrderReply(order: SiteOrder, language: Language, status: ShopStatus, { similarFollows = false, checkedNow = false, colour }: { similarFollows?: boolean; checkedNow?: boolean; colour?: string } = {}): string {
+// (stock.ts). `colour`: one they asked for in the chat that isn't recorded. `invite`: what else would help, their chest.
+type ReplyOptions = { similarFollows?: boolean; checkedNow?: boolean; colour?: string; invite?: string };
+export function siteOrderReply(order: SiteOrder, language: Language, status: ShopStatus, { similarFollows = false, checkedNow = false, colour, invite }: ReplyOptions = {}): string {
   const labels = LABELS[language];
   // The code after the name also keeps this from reading as the piece's card (memory.ts TEXT_CARD).
-  const block = ({ product, size, fits, chest, status: state }: OrderedPiece) =>
+  const block = ({ product, size, fits, chest, quantity, status: state }: OrderedPiece) =>
     [
-      `*${productLabel(product)}* (${product.sku})`,
+      `*${productLabel(product)}* (${product.sku})${quantity ? ` × ${quantity}` : ""}`,
       size && `${labels.size}: ${size}${fits ? ` (${fits})` : ""}`,
       chest !== undefined && chestLine(language, chest),
       `${labels.price}: ${formatPrice(product.pricePkr)}`,
@@ -211,9 +210,11 @@ export function siteOrderReply(order: SiteOrder, language: Language, status: Sho
   const asked = order.pieces.filter((piece) => piece.status === "ask");
   const unavailable = order.pieces.filter((piece) => piece.status === "size_gone" || piece.status === "sold_out");
   const team = forTeam(order);
+  const sizes = unrecordedIn(team);
+  const open = { sizes, help: !sizes.length && team.some((piece) => piece.status === "help"), colour };
   return [
     ...(team.length || asked.length ? [labels.opening, ...[...team, ...asked].map(block)] : []),
-    ...(team.length ? [teamLine(team, language, status, colour)] : []),
+    ...(team.length ? [requestStatus(open, language, status, asked.length || unavailable.length ? false : (invite || true))] : []),
     ...unavailable.map((piece) => unavailableLine(piece, language, similarFollows)),
     ...(asked.length ? [askLine(language)] : []),
   ].join("\n\n");
@@ -236,20 +237,26 @@ const TEAM_NOTES: Partial<Record<OrderedPiece["status"], string>> = {
 
 // "BDG Hoodie (BDG01), size L (chest 41-43 in), their chest 42 in, Rs 2,500", one per piece.
 export function teamLines(order: SiteOrder): string[] {
-  return order.pieces.map(({ product, size, fits, chest, chestSize, status }) => {
+  return order.pieces.map(({ product, size, fits, chest, chestSize, quantity, status }) => {
     const note = TEAM_NOTES[status];
     return [
       `${productLabel(product)} (${product.sku})`,
       size && `size ${size}${fits ? ` (${fits})` : ""}`,
+      quantity && `${quantity} pieces`,
       chest !== undefined && `their chest ${chest} in${chestSize ? ` (size ${chestSize} by the chart)` : ""}`,
       `${formatPrice(product.pricePkr)}${note ? ` (${note})` : ""}`,
     ].filter(Boolean).join(", ");
   });
 }
 
-// Why the team is called in, as the admin lists it: the price is left out.
-export function orderReason(order: SiteOrder): string {
-  return `Ordered on the website: ${order.pieces.map(({ product, size, chest }) => [`${productLabel(product)} (${product.sku})`, size && `size ${size}`, chest !== undefined && `chest ${chest} in`].filter(Boolean).join(", ")).join("; ")}`;
+// Why the team is called in, as the admin lists it: the price is left out. In the words the model uses for an order
+// (prompt.ts), when they wrote it in the chat. `before`: what the team has of them already, as order-request.ts names it.
+export function orderReason(order: SiteOrder, before = "", catalog: readonly CatalogItem[] = []): string {
+  const toCheck = (piece: OrderedPiece) => (order.inChat && piece.status === "check" ? " (check the size)" : "");
+  const pieces = order.pieces.map((piece) =>
+    [order.inChat ? nameForTeam(piece.product, catalog) : `${productLabel(piece.product)} (${piece.product.sku})`, piece.size && `size ${piece.size}${toCheck(piece)}`, piece.quantity && `${piece.quantity} pieces`, piece.chest !== undefined && `chest ${piece.chest} in`].filter(Boolean).join(", "),
+  );
+  return `${order.inChat ? "Wants to order" : "Ordered on the website"}: ${[...pieces, before].filter(Boolean).join("; ")}`;
 }
 
 // Did the customer write more than a greeting or their size with it?

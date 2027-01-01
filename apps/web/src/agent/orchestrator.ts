@@ -5,8 +5,9 @@ import type { AgentRunRecord, BrainRepository } from "../catalog/repository";
 import { productsByCode } from "../catalog/codes";
 import { hasPhotoWords, narrowPhotoHits, photoWords, type PhotoWords } from "../catalog/photo-words";
 import { CATEGORY_FAMILIES, sameFamily, tokenize } from "../catalog/vocabulary";
+import { bestPicks, cheaperInstead, goesWith, roleOf } from "../catalog/outfit";
 import { garmentsOf, isAudienceTerm, isGenericTerm, namedAt, nameWords, productsIn, readWords, termScore } from "../catalog/words";
-import { browseCatalog, extractFilters, garmentSaid, hasProductIntent, hasSizeInStock, hasUnknownColour, hasUnknownSizes, isInStock, namedParts, productsNamedIn, searchCatalog, searchEach, separateAsks, type CatalogItem, type SearchFilters, type SearchHit, type SearchResult } from "../catalog/search";
+import { browseCatalog, extractFilters, garmentSaid, hasProductIntent, hasSizeInStock, hasUnknownColour, hasUnknownSizes, inStockSizes, isInStock, namedParts, namesKind, productsNamedIn, searchCatalog, searchEach, separateAsks, type CatalogItem, type SearchFilters, type SearchHit, type SearchResult } from "../catalog/search";
 import {
   confidentHit,
   confidentPhotoHit,
@@ -25,7 +26,7 @@ import { OrderDesk, type DeskReply } from "../orders/desk";
 import { DETAILS, trackingIn, withDetailsNamed, withoutPrivate, withoutTheirDetails } from "../orders/history";
 import { lineFor, MAX_LINES, MAX_QUANTITY, type OrderLine } from "../orders/order";
 import { isBankMessage, saysDone, saysPaid, seesPayment, showsPayment } from "../orders/paying";
-import { asksIfDone, choosesCash } from "../orders/read";
+import { asksIfDone, choosesCash, wishAfterwards } from "../orders/read";
 import { isDeskReason } from "../orders/reasons";
 import type { OrderStore } from "../orders/store";
 import { asksDetails, cashTerms, detailsKept, withoutOpener } from "../orders/texts";
@@ -34,13 +35,13 @@ import { holdsDetails } from "../orders/details";
 import { asksBesides, complains, decidesToOrder, looseNumbersIn, plainlyOrders, quantityIn, wantsNewOrder, wantsOnTop, withoutCount } from "../orders/words";
 import { missedWhileOpen } from "../pos/overview";
 import { readOrders, withoutAskedItem, withoutPageText } from "../storefront/chat";
-import { ageSize, chartOf, choiceFor, fitsAge, sizePicker, type SizeChoice } from "../storefront/sizes";
+import { agesIn, ageSize, chartOf, choiceFor, fitsAge, sizePicker, type SizeChoice } from "../storefront/sizes";
 import { DEFAULT_SHOP_SETTINGS, offersCash, shopStatus, type ShopSettings } from "../shop/settings";
 import { AgentRejectedError, policyAmountsOf, runAgent, shopLinks, type AgentResult, type InboundImage } from "./agent";
 import { asksAgain, asksForSomethingElse, asksToSeeAgain, composeReply, createProductRefs, formatPrice, orderLine, refFor, type ComposeResult, type DraftReply, type ProductRefs } from "./compose";
-import { asksHowToOrder, clearLanguage, detectLanguage, disclosure, fallbackDraft, lateApology, mixesLanguages, openYours, pictureTooLine, PLACED_ALREADY, teamTopicLine, type SizeAskedBy } from "./fallback";
+import { asksForAnything, asksHowToOrder, clearLanguage, detectLanguage, disclosure, fallbackDraft, lateApology, mixesLanguages, onlyGreets, openYours, pictureTooLine, PLACED_ALREADY, teamTopicLine, type SizeAskedBy } from "./fallback";
 import { ASKS_CHEST_TOO, asksForUpper, asksSize, customerFit, fitLine, needsSize, parseSizeChart, readChest, readWaist, UNSURE, usesChart, withoutChest } from "./fit";
-import { answerPieceTopics, asksForPhoto, followUpIn, PIECE_TOPICS, pieceTopicsIn, POINTS_AT, saysOn } from "./follow-ups";
+import { answerPieceTopics, asksForPhoto, asksWhatGoesWith, followUpIn, PIECE_TOPICS, pieceTopicsIn, POINTS_AT, saysOn } from "./follow-ups";
 import {
   cardNameIndex,
   deliveredMessages,
@@ -61,15 +62,17 @@ import {
   type StoredMessage,
 } from "./memory";
 import { AGENT_PROMPT_VERSION, buildTurnContext, deliveryCharge, describeFilters, productLine } from "./prompt";
-import { productUrl } from "./links";
+import { catalogUrl, productUrl } from "./links";
+import { ALL_RIGHT, askTheirSize, asksTheirSize, asksWhichOne, comesBackLater, mayOffer, offerIn, onlyThanks, onlyTakes, orderOffer, saysEnough, takenOf, takeYourTime, thanksToo, turnsDown, whichOffered, type Taken } from "./offers";
+import { alongWith, asksIfItComes, asksOfRequest, hasAlready, piecesForTeam, requestInShort, stateOfRequest, teamsOrderIn, tellsState, waitsReason, wishPassedOn, wishReason, type WishOf } from "./order-request";
 import { asksWhichOf, byPrice, namesakesOf, pickedEarlier, pricesDiffer } from "./picks";
 import { ABOUT_PICTURE, askedInVideo, buysPicture, cardsInVideo, pickedInVideo, whichInVideo } from "./pictures";
 import { ALL_OF_THEM, asksForNumber, inPlace, onlyNumbers, pricedAt, withoutLinks, withoutNumbers, withoutPlace } from "./places";
 import { answerShopTopics, shopTopicsIn } from "./shop-topics";
-import { chestLine, forTeam, orderReason, readSiteOrder, restForTeam, resumeOrder, saysMore, sentBefore, siteOrderReply, teamLines, withKnownSize, type SiteOrder } from "./site-order";
+import { chestLine, forTeam, orderInChat, orderReason, readSiteOrder, restForTeam, resumeOrder, saysMore, sentBefore, siteOrderReply, teamLines, withKnownSize, type SiteOrder } from "./site-order";
 import { chartToPickFrom, chestInvite, measuresOf, sizeGuideText, sizeMeasures } from "./size-chart";
 import { ASKS_SIZE_REASON, piecesLeft, soldOutAnswer, stockForOwner, stockLine, type Wish } from "./stock";
-import { suggestionFor } from "./suggestions";
+import { firstLook, suggestionFor, type Suggestion } from "./suggestions";
 import { shouldRefreshSummary, summarizeConversation } from "./summary";
 import { UNOPENED_REASON, unopenedLine, whereItIs } from "./unopened";
 
@@ -160,6 +163,12 @@ const HISTORY_LIMIT = 16;
 const TURN_DEADLINE_MS = 38_000;
 // An alert that failed or went unanswered this long is sent again when the customer asks again.
 const REALERT_AFTER_MS = 3 * 60 * 60 * 1_000;
+// One about an order request already when they ask where it stands, as long as the shop is open.
+const REMIND_AFTER_MS = 30 * 60 * 1_000;
+// A hello after that long opens a new talk.
+const NEW_TALK_AFTER_MS = 12 * 60 * 60 * 1_000;
+// Pictures sent one right after the other are one message to them.
+const PICTURE_BURST_MS = 2 * 60 * 1_000;
 // The gateway re-delivers messages it missed while it was down, with their original time; older than this, the
 // reply apologises for the wait.
 const LATE_REPLY_AFTER_MS = 10 * 60_000;
@@ -230,6 +239,11 @@ export function renderSupportAlert(input: {
   heading?: string;
   // An order from the website's button: every piece with its size.
   order?: SiteOrder;
+  // Of an order in the chat, or of what comes after one: what the customer does now, and what the team had before.
+  title?: string;
+  before?: string;
+  // Of the children they shop for, when there is more than one.
+  ages?: readonly number[];
   // They sent one with this message; `fromVideo`: it is moments of their video.
   picture?: boolean;
   fromVideo?: boolean;
@@ -243,13 +257,14 @@ export function renderSupportAlert(input: {
 }): string {
   const digits = input.phoneNumber ?? (input.chatId.endsWith("@c.us") ? input.chatId.slice(0, -5) : null);
   const lines = [
-    input.order ? "New order request from the website" : "A customer needs you",
+    input.title ?? (input.order ? "New order request from the website" : "A customer needs you"),
     `Name: ${input.customerName ?? input.displayName ?? "unknown"}`,
     digits ? `WhatsApp: +${digits} (https://wa.me/${digits})` : "WhatsApp: number hidden by WhatsApp (reply from the bot phone's chat list)",
   ];
   const ordered = input.order?.pieces ?? input.pieces;
   const another = input.chestSize && ordered.some(({ size }) => size && size !== input.chestSize) ? ` (size ${input.chestSize} by the chart)` : "";
   const chest = input.chest === undefined ? [] : [`Their chest: ${input.chest} in${another}`];
+  const theirMessage = input.lastMessage ? [`${input.spoken ? "Said in a voice note" : "Message"}: "${input.lastMessage.slice(0, input.title ? 400 : 200)}"`] : [];
   if (input.order) {
     lines.push(...teamLines(input.order).map((line) => `Order: ${line}`));
     // Said earlier in the chat.
@@ -276,8 +291,10 @@ export function renderSupportAlert(input: {
     if (others.length) lines.push(...new Set(input.pieces.flatMap(({ size, fits }) => (size && fits ? [`Size ${size}: ${fits}`] : []))));
     lines.push(...chest);
     if (input.colour) lines.push(`Colour asked for: ${input.colour} (not recorded, please check)`);
-    if (input.lastMessage) lines.push(`${input.spoken ? "Said in a voice note" : "Message"}: "${input.lastMessage.slice(0, 200)}"`);
+    if (input.before) lines.push(`Their request before this: ${input.before}`);
+    lines.push(...theirMessage);
   }
+  if (input.ages && input.ages.length > 1) lines.push(`They shop for children of ${input.ages.join(" and ")} years`);
   if (input.picture) lines.push(`Their ${input.fromVideo ? "video: in the chat on the bot's phone, or moments of it" : "picture: in the chat on the bot's phone, or"} in the admin under Conversations.`);
   if (input.unopened) lines.push(whereItIs(input.unopened));
   if (input.tillQuietFor && ordered.length && !input.closest) lines.push(`Candela hasn't reported for ${input.tillQuietFor}, so please check the stock too.`);
@@ -691,6 +708,10 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   const teamsRequest = handoffPending && !ONLY_A_QUESTION.test(openRequest?.reason ?? "");
   // Then nobody asks them for a size and the team isn't called again. Where the bot takes the orders, it goes on taking them.
   const teamHasOrder = teamsRequest && !desk;
+  const teamsOrder = teamsRequest ? (openRequest?.reason ?? "").replace(CHEST_SENT, "$1") : "";
+  // The order the team has to confirm, with its sizes, where the bot takes none itself.
+  const request = teamHasOrder ? teamsOrderIn(teamsOrder, catalog) : null;
+  const requestOpen = request !== null && !request.cancelled;
 
   // Deterministic retrieval first: most turns need no tool call at all. A link in the message (the website's chat
   // button adds the product's page) holds no product words; the product codes are read from the whole text.
@@ -758,26 +779,65 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
       // Not their size: a piece whose sizes aren't recorded would never fit it.
       const what = { ...part, size: undefined };
       const here = searchCatalog(among, what, among.length).matches;
-      if (here.some((hit) => hit.tellingWords > 0)) return here;
-      const elsewhere = searchCatalog(catalog, what, 5, { styleOf }).matches.filter((hit) => hit.tellingWords > 0);
-      return elsewhere.length > 0 && elsewhere.length <= 3 ? elsewhere : here;
+      // "Starz kid trouser" right after other trousers for kids: the one that has more of its words.
+      const telling = Math.max(0, ...here.map((hit) => hit.tellingWords));
+      const closer = searchCatalog(catalog, what, 5, { styleOf }).matches.filter((hit) => hit.tellingWords > telling);
+      return closer.length > 0 && closer.length <= 3 ? closer : here;
     });
     return [...new Set(hits.map((hit) => hit.product))];
   };
   const lastSaid = rows.findLast((row) => row.direction === "inbound" && row.id !== ingested.inboundMessageId)?.text ?? "";
   const productWordsOf = (said: string) => withoutOrderWords(plainWords(withoutAskedItem(readOrders(chart ? withoutChest(said) : said).rest)));
   const namedBefore = namedParts(productWordsOf(lastSaid));
+  // The pieces some words name in full, whatever was shown last. A name that says no more than the kind of piece ("Kids
+  // Pants") names none.
+  const namedInFull = (said: string): CatalogItem[] =>
+    productsIn(said, catalog.filter(({ name }) => nameWords(name).length > 1))
+      .filter(({ name }) => readWords(catalog, name).terms.some((term) => term.kind !== "category" && !isAudienceTerm(term) && !isGenericTerm(term)))
+      .flatMap((product) => namesakesOf(product, catalog))
+      .slice(0, 3);
+  const theyNamed = namedInFull(productWordsOf(lastSaid));
   // What a size on its own is about: the piece they replied to, else the cards of the last reply, else the few pieces its
   // text named or linked, else what they had named themselves ("vilet wali final kar dein" - "kaunsa size?" - "L"), else
   // the cards of the reply before it, else the piece under discussion.
   const lastSent = itemsOf([...recentCardProductIds(inTalk, cardNames, 1)].reverse());
   const sentBeforeThat = itemsOf([...recentCardProductIds(inTalk, cardNames)].reverse());
   const picked = pickedEarlier(inTalk, ingested.inboundMessageId, cardNames, products);
+  const pointsAtCard = lastSent.length > 1 && (inPlace(words, lastSent, numbered).length > 0 || pricedAt(words, lastSent).length > 0 || piecesNamed(namedParts(productWords), lastSent).length > 0);
+  const showsMore = /\b(?:dikh\w*|show|options?)\b|دکھا/iu.test(searchText);
+  // What we offered on top of the order the team has, and what of it they take: "pehla wala bhi", "blue jeans", "dono",
+  // "6 saal bhi" (offers.ts). Pieces they were shown since are on offer as well: "doosra wala bhi kar dein".
+  const addsToRequest = requestOpen && !site && !hasPhoto && !unopened && !wantsHuman;
+  const teamHas = addsToRequest ? request.pieces.map(({ piece }) => piece) : [];
+  const shownSince = (lastSent.length ? lastSent : itemsOf(lastNamed)).filter((product) => !teamHas.includes(product));
+  const offered = addsToRequest ? offerIn(quotes.length ? [quotes.map((said) => ({ text: said }))] : lastReplies(before, 3), catalog, teamHas, isForKids) : null;
+  const offer = offered ?? (addsToRequest && shownSince.length && shownSince.length <= 3 && !quoted.length ? { pieces: shownSince, asked: false } : null);
+  // "L size hi bhejna" is about what they ordered, not about what the same reply offered on top.
+  const namedLast = itemsOf(lastNamed);
+  const orderedNamed = offered ? namedLast.filter((product) => teamHas.includes(product)) : [];
+  const addsPlainly = addsToRequest && !showsMore && !asksBesides(words) && !asksIfItComes(words) && !asksForPhoto(words) && !shopTopicsIn(words).length;
+  const fromOffer: Taken = offer && addsPlainly ? takenOf(offer, words, (among) => namedParts(productWords).map((part) => piecesNamed([part], among).filter((piece) => among.includes(piece)))) : { pieces: [] };
+  // "Nimbus T-Shirt bhi": any other piece, by its name in full.
+  const addedByName = addsPlainly && !fromOffer.pieces.length && !fromOffer.which && wantsOnTop(words) ? namedInFull(productWords) : [];
+  const taken: Taken = addedByName.length === 1 && onlyTakes(words, addedByName) ? { pieces: addedByName } : fromOffer;
+  const takesOffer = taken.pieces.length > 0;
+  if (taken.age !== undefined) {
+    filters.size = String(taken.age);
+    delete filters.category;
+    delete filters.text;
+  }
+  // "32" after "Plain Trouser ka kaunsa size chahiye?" is for that one, whatever else the reply named.
+  const askedSizeOf = addsToRequest ? lastReplyMessages(rows).flatMap(({ text: sent }) => (sent && asksTheirSize(sent) ? itemsOf(productsInBotText(sent, catalog)) : [])) : [];
   const inView = firstWith(
+    () => taken.pieces,
     () => quoted,
+    () => askedSizeOf,
+    // Before every card of the last reply, or those of an earlier one: the piece they had just named in full.
+    () => (ofPicture || pointsAtCard ? [] : lastSent.length ? lastSent.filter((product) => theyNamed.includes(product)) : theyNamed),
     () => lastSent,
     () => (picked && (!lastNamed.size || lastNamed.has(picked.id)) ? [picked] : []),
-    () => (lastNamed.size <= 3 ? itemsOf(lastNamed) : []),
+    () => orderedNamed,
+    () => (namedLast.length <= 3 ? namedLast : []),
     () => piecesNamed(namedBefore, sentBeforeThat),
     () => sentBeforeThat,
     () => itemsOf(activeProductId ? [activeProductId] : []),
@@ -788,7 +848,7 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   const placed = picks.length ? pickedCards : firstWith(() => inPlace(words, inView, numbered), () => pricedAt(words, inView));
   let about = placed.length || picks.length ? placed : inView;
   if (!site && (filters.category || filters.color || filters.text)) {
-    const pointed = quoted.length || placed.length || POINTS_AT.test(words) ? about : [];
+    const pointed = takesOffer || quoted.length || placed.length || POINTS_AT.test(words) ? about : [];
     const { matches, unmatchedWords } = searchCatalog(pointed, { ...filters, size: undefined, maxPrice: undefined }, pointed.length);
     const fitting = unmatchedWords.length ? [] : matches.filter((hit) => hit.color !== "unknown").map((hit) => hit.product);
     if (fitting.length) {
@@ -801,7 +861,7 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
       if (terms.every((term) => isGenericTerm(term) || (quoted.length > 0 && unknown.includes(term)))) delete filters.text;
     }
   }
-  const elsewhere = asksForSomethingElse(searchText.replace(/^\s*(?:aur|and|اور)\s+/iu, "")) || /\b(?:dikh\w*|show|options?)\b|دکھا/iu.test(searchText);
+  const elsewhere = asksForSomethingElse(searchText.replace(/^\s*(?:aur|and|اور)\s+/iu, "")) || showsMore;
   // "8 saal", "my son is 8" right after kids' pieces is the size for those, as "L" is after others. When none of them comes
   // in it, and before they saw any, it says who the kind of piece they look for is for.
   if (!site && !byCode.length && fit?.ageSaid && !filters.color && !filters.size && !filters.maxPrice && (filters.category ?? "kids") === "kids") {
@@ -810,7 +870,7 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
     const onlyWho = terms.every((term) => isAudienceTerm(term) || isGenericTerm(term) || unknown.includes(term));
     const seen = new Set([...quoted, ...sentBeforeThat]);
     const theirs = onlyWho && !elsewhere ? about.filter((product) => seen.has(product) && isForKids(product) && whoFor.every((term) => termScore(product, term) > 0)) : [];
-    if (theirs.some((product) => fitsAge(product, fit.age!) !== false)) {
+    if (fit.age !== undefined && theirs.some((product) => fitsAge(product, fit.age!) !== false)) {
       if (theirs.length < about.length) about = theirs;
       filters.size = ageSize(fit.age!);
       delete filters.category;
@@ -832,7 +892,8 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   const namesOther = Boolean(filters.category || filters.text || filters.maxPrice);
   // "Size chart bhejo": the shop's own chart goes out, even when they were shown nothing yet or name a kind of piece.
   const asksChart = !site && !byCode.length && !hasPhoto && Boolean(sizeGuide.trim()) && !filters.size && !/\p{N}/u.test(words) && followUpIn(words) === "chart";
-  const followUp = site || byCode.length || hasPhoto ? undefined : asksChart ? "chart" : !about.length || namesOther ? undefined : filters.color ? "colours" : (followUpIn(words) ?? (placed.length && onlyNumbers(words) ? "this" : undefined));
+  const asksOutfit = !site && !byCode.length && !hasPhoto && about.length > 0 && asksWhatGoesWith(words);
+  const followUp = site || byCode.length || hasPhoto ? undefined : asksChart ? "chart" : asksOutfit ? "outfit" : !about.length || namesOther ? undefined : filters.color ? "colours" : (followUpIn(words) ?? (placed.length && onlyNumbers(words) ? "this" : undefined));
   // With a photo or video that didn't open, "price?", "ye L mein hai?" and "iska fabric?" wait for whoever sees it: like one
   // sent alone, it leaves nothing to answer here.
   const asksOfIt =
@@ -847,7 +908,9 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   // "32" or "34 waist hai meri" right after jeans or trousers.
   if (!site && !byCode.length && !filters.size && !filters.category && !filters.color) {
     const waist = readWaist(productWords);
-    if (waist && about.some((product) => sizeIn(product, waist))) {
+    // One that none of them comes in ("33") is answered with those there are.
+    const inNumberSizes = (product: CatalogItem) => inStockSizes(product).some((size) => /^\d{2}$/.test(size));
+    if (waist && about.length && (about.some((product) => sizeIn(product, waist)) || about.every(inNumberSizes))) {
       filters.size = waist;
       delete filters.text;
     }
@@ -873,10 +936,9 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   const coded = order ? order.pieces.map((piece) => piece.product) : byCode;
   // They ordered before, and now send the exact chest we recommended: the team gets it for that order.
   const goesByChest = (product: CatalogItem) => sizePicker(product, sizeGuide)?.measure === "chest";
-  const teamsOrder = teamsRequest ? (openRequest?.reason ?? "").replace(CHEST_SENT, "$1") : "";
   const codedInOrder = teamsOrder ? productsByCode(teamsOrder, catalog) : [];
   const piecesOrdered = (codedInOrder.length || !teamsOrder ? codedInOrder : productsIn(teamsOrder, products.values())).slice(0, 3);
-  const chestForOrder = !order && !wantsHuman && Boolean(fit?.chestSaid) && (WANTS_TO_ORDER_REASON.test(teamsOrder) || ON_THE_WEBSITE.test(teamsOrder)) && (!piecesOrdered.length || piecesOrdered.some(goesByChest));
+  const chestForOrder = !order && !wantsHuman && Boolean(fit?.chestSaid) && (WANTS_TO_ORDER_REASON.test(teamsOrder) || ON_THE_WEBSITE.test(teamsOrder) || requestOpen) && (!piecesOrdered.length || piecesOrdered.some(goesByChest));
   // Once known, their size filters every upper they ask about; a chest they just gave counts as naming the size.
   if (fit?.size && !filters.size && (asksForUpper(searchText) || (fit.size === fit.chartSize && (productText !== wrote || fit.justAsked)))) filters.size = fit.size;
   if (fit && (fit.size || fit.chest !== undefined)) run.diagnostics = { ...run.diagnostics, fit: { size: fit.size, chest: fit.chest } };
@@ -884,10 +946,14 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   const namedAge = Number(filters.size?.match(/^(\d{1,2})Y?$/)?.[1] ?? 99);
   const childsAge = namedAge <= 18 ? namedAge : fit?.age;
   const ageFor = (product: CatalogItem): number | undefined => (isForKids(product) ? childsAge : undefined);
-  const comesIn = (product: CatalogItem): boolean | null | undefined => {
-    const age = ageFor(product);
-    return age === undefined ? undefined : fitsAge(product, age);
+  // Of several children, it has to fit one.
+  const childrensAges = childsAge !== undefined ? [childsAge] : (fit?.ages ?? []);
+  const comesInOneOf = (product: CatalogItem, ages: readonly number[]): boolean | null | undefined => {
+    if (!isForKids(product) || !ages.length) return undefined;
+    const fits = ages.map((age) => fitsAge(product, age));
+    return fits.includes(true) || (fits.every((known) => known === false) ? false : null);
   };
+  const comesIn = (product: CatalogItem) => comesInOneOf(product, childrensAges);
   // Who they shop for, as they last said it ("mere bete ke liye", "ladies"), unless it's now for themselves: pieces for
   // that one come first. An adult's size rules children out.
   const whoFor = FOR_THEMSELVES.test(words) ? [] : firstWith(...[words, ...[...wroteBefore].reverse().slice(0, 5)].map((said) => () => readWords(catalog, productWordsOf(said)).terms.filter(isAudienceTerm)));
@@ -997,14 +1063,33 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   const asksColours = followUp === "colours" && !filters.color;
   const colourways = asksColours ? otherColours() : null;
   const oneColour = asksColours && !colourways!.matches.length && !about.some(hasUnknownColour);
-  const more = followUp === "more" || followUp === "cheaper" || oneColour ? moreLike() : null;
+  const alike = followUp === "more" || followUp === "cheaper" || oneColour ? moreLike() : null;
+  // "Is ke saath kya pehnun?": what is worn with it, of the kind they name. Nothing like it for less: another kind that
+  // does the same job.
+  const saysKind = (said: string) => {
+    const what = extractFilters(productWordsOf(said));
+    return Boolean(what.category || what.color || (what.text && !asksForAnything(said)));
+  };
+  const lastWish = wroteBefore.findLast((said) => saysKind(said) || (asksForAnything(said) && followUpIn(said) !== "more"));
+  const salesPicks =
+    followUp === "more" && lastWish !== undefined && !saysKind(lastWish)
+      ? // "Aur dikhao" after a first look at the shop: the next ones of its window.
+        bestPicks(catalog, { exclude: new Set(shownProductIds(loaded, cardNames)), styleOf, comesIn, leansTo, now })
+      : followUp === "outfit"
+      ? goesWith(about[0]!, catalog, { limit: 3, exclude: new Set(shownProductIds(loaded, cardNames)), styleOf, comesIn, now, kind: filters.category ? (product) => garmentsOf(product).has(filters.category!) : undefined })
+      : followUp === "cheaper" && !alike!.matches.length
+        ? cheaperInstead(about.reduce((least, product) => (product.pricePkr < least.pricePkr ? product : least)), catalog, { exclude: new Set(shownProductIds(loaded, cardNames)), styleOf, comesIn, now })
+        : [];
+  const more: SearchResult | null = salesPicks.length
+    ? { matches: salesPicks.map((product) => ({ product, score: 0, category: null, color: null, sizeInStock: null, withinBudget: null, wordOverlap: 0, tellingWords: 0 })), alternatives: [], filters, unmatchedWords: [] }
+    : alike;
   // The team still has to say which piece their last picture shows, and no other came up since.
   const awaitsPiece = !ofPicture && !order && !namesOther && !coded.length && !inView.length && inTalk.length < before.length && ABOUT_PICTURE.test(openRequest?.reason ?? "");
   const pieceInPicture = unknownPicks.length ? `the ${unknownPicks.join(" and the ")} in their video` : "the piece in the picture they sent";
   // A colour or size alone says something about that piece: it looks for no others.
   const found = more ?? (colourways?.matches.length ? colourways : null) ?? (sized.length || awaitsPiece || (ofPicture && !namesOther) || !hasProductIntent(filters) ? null : asks.length ? searchEach(catalog, asks, 4, searching) : searchCatalog(catalog, filters, 5, searching));
   // None of the kind comes in the child's age: what else there is for them in it.
-  const noneForAge = childsAge !== undefined && found !== null && !found.kinds && found.matches.length > 0 && found.matches.every(({ product }) => comesIn(product) === false);
+  const noneForAge = childrensAges.length > 0 && found !== null && !found.kinds && found.matches.length > 0 && found.matches.every(({ product }) => comesIn(product) === false);
   const forThem = (product: CatalogItem) => isInStock(product) && comesIn(product) !== false && whoFor.every((term) => termScore(product, term) > 0);
   const search = noneForAge ? { ...found, matches: [], alternatives: searchCatalog(catalog.filter(forThem), { category: "kids" }, 3, searching).matches } : found;
   // "Ladies shirt hai?": who they want it for, when the catalog tells.
@@ -1028,7 +1113,10 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
     !ofPicture && (recentCards.size > 0 || missedCards.size > 0) && !coded.length && !filters.category && !filters.color && !filters.size && !(filters.text && search?.matches.length) && asksToSeeAgain(searchText);
   // Right after a suggestion list, "inki pics bhejo" asks for the pieces it named, which got no card yet; "inko dobara
   // bhejo" (again) still means the cards above it.
-  const suggestedNow = asksSame && !asksAgain(searchText) ? lastSuggestedProductIds(rows, catalog).filter((id) => products.has(id)).slice(0, 3) : [];
+  const listedLast = lastSuggestedProductIds(rows, catalog).filter((id) => products.has(id)).slice(0, 3);
+  // "Dono dikhao", "pehla wala dikhao": those of that list.
+  const toSee = showsMore && !ofPicture && !coded.length && !namesOther && !filters.size ? (ALL_OF_THEM.test(words) ? listedLast : inPlace(words, listedLast)) : [];
+  const suggestedNow = asksSame && !asksAgain(searchText) ? listedLast : toSee;
   // They want to see pieces that have no photo yet: the team sends it. After a list in words, "yehi dikha do" asks for
   // that too, and so does picking one once the bot said that the photos aren't here yet.
   const photoless = (pieces: readonly CatalogItem[]) => pieces.length > 0 && pieces.every((product) => !product.imagePaths.length);
@@ -1054,7 +1142,10 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
     !search?.matches.some((hit) => hit.color === "exact" || (designs.has(styleOf(hit.product)) && !about.includes(hit.product)));
   const forTeamOnly = [...(photoWanted.length ? ["a photo"] : []), ...pieceAnswer.unknown.map((topic) => PIECE_TOPICS[topic]), ...(asksItsColour ? [filters.color ? `whether it comes in ${filters.color}` : "its colours"] : [])];
   if (followUp) run.diagnostics = { ...run.diagnostics, followUp };
-  const overview = browseCatalog(catalog, undefined, 4, { styleOf });
+  // Who wants to be shown something and hasn't said what gets the shop window: one of a kind, in season, those with a
+  // photo first, for whom they shop for.
+  const shopWindow = bestPicks(catalog, { styleOf, comesIn, leansTo, now, limit: 4, exclude: recentCards });
+  const overview = { ...browseCatalog(catalog, undefined, 4, { styleOf }), ...(shopWindow.length ? { top: shopWindow } : {}) };
   if (coded.length) run.diagnostics = { ...run.diagnostics, codes: coded.map((product) => product.sku) };
   if (order) run.diagnostics = { ...run.diagnostics, siteOrder: order.pieces.map((piece) => `${piece.product.sku} ${piece.size ?? "-"} ${piece.status}`) };
 
@@ -1152,6 +1243,9 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   const narrowed = top.every((product) => about.includes(product)) || about.some((product) => !search?.matches.some((hit) => hit.product.id === product.id)) ? top.filter((product) => about.includes(product)) : [];
   const requested = new Set([...codedIds, ...[...priced, ...photoHere, ...narrowed].map((product) => product.id)]);
   const codedLines = coded.map((product) => line(product));
+  // "Starz kid trouser": its card goes out, whatever else the model makes of it.
+  const namedNow = order || coded.length || hasPhoto || ofPicture || asksSame || wantsToOrder(words) || topics.length ? [] : namedInFull(searchText).filter((product) => isInStock(product) && !recentCards.has(product.id));
+  for (const product of namedNow) refFor(refs, product);
   if (missedCards.size) run.diagnostics = { ...run.diagnostics, undelivered: [...missedCards].reverse().map(label) };
   const ordered = [
     ...new Set([
@@ -1192,7 +1286,7 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   ).slice(0, 3);
   const semanticLines = semanticItems.map((product) => line(product));
   const overviewLines = overview.top.map((product) => line(product));
-  const seeAgain = asksSame && !photoWanted.length;
+  const seeAgain = (asksSame || toSee.length > 0) && !photoWanted.length;
   const suggestedIds = seeAgain ? suggestedNow : [];
   const resend = seeAgain && suggestedIds.length === 0;
   if (resend) run.diagnostics = { ...run.diagnostics, seeAgain: true };
@@ -1211,6 +1305,19 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   // Hits put in order by the caption's words keep that order: the first must still be close enough and clearly ahead.
   const photoMatch = confidentPhotoHit(photo?.hits ?? [], { ordered: Boolean(photo?.words) });
   const recognised = itemsOf(photoMatch ? [photoMatch.id] : []);
+  // Several pictures sent at once come as one message each. Once one of them has its answer, the others get one of their own
+  // only when it shows a piece: never the same words four times.
+  const wordless = (row: StoredMessage) => row.direction === "inbound" && row.contentType === "image" && !row.text?.trim();
+  const previous = before.findLast((row) => row.direction === "inbound");
+  const sinceWords = before.slice(before.findLastIndex((row) => row.direction === "inbound" && !wordless(row)) + 1);
+  const inBurst =
+    hasPhoto && !fromVideo && !text && !quotes.length && !desk?.open && previous !== undefined && wordless(previous) && sentAt - Date.parse(previous.occurredAt) < PICTURE_BURST_MS &&
+    sinceWords.slice(sinceWords.findIndex(wordless)).some((row) => row.direction === "outbound");
+  const saysNothing = () => {
+    run.outcome = "picture_burst";
+    return finish([]);
+  };
+  if (inBurst && !deps.agent && !recognised.length && ABOUT_PICTURE.test(openRequest?.reason ?? "")) return saysNothing();
   // What the customer asked for themselves: a piece by its code or full name, a confident match for their photo, or the
   // piece under discussion (unless they now look for a kind or colour). Only these may get a card while sold out, which
   // the reply then says; any other sold-out piece is never offered, not even as an alternative (compose.ts).
@@ -1265,7 +1372,7 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   const sizeOpen = Boolean(fit?.justAsked && !ofPicture && wantedIt && !filters.category && !filters.color && !coded.length);
   // "Delivery kab tak hogi?" first: the desk's order waits, and the size is asked again below the answer.
   const sizeWaits = desk !== null && sizeOpen && !saysSize && !UNSURE.test(words) && followUp !== "no" && (asksBesides(words) || topics.length > 0 || shopTopicsIn(words).length > 0);
-  const answersSize = sizeOpen && !sizeWaits && !(desk && followUp === "no");
+  const answersSize = sizeOpen && !sizeWaits && followUp !== "no";
 
   // "Order kaise karna hai?": on the website, once its address is known, or right here where the bot takes orders.
   const asksHow = (Boolean(siteUrl) || desk !== null) && asksHowToOrder(text, desk !== null);
@@ -1338,11 +1445,17 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   };
   const piecesIn = (said: string) => productsIn(said, refs.byRef.values());
   // The pieces an order in these words, or in the model's for it, is surely for.
+  // "Jeans 32, shirt L", after we asked for the size of both.
+  const askedSize = lastReplyMessages(rows).some((sent) => {
+    const { words: asked, below: belowCards } = readCards(sent.text ?? "");
+    return asksSize([asked, belowCards]);
+  });
+  const settlesSizes = requestOpen && askedSize && asks.length > 1 && asks.every((ask) => ask.filters.size && piecesNamed([ask.filters], inView).length === 1);
   const surelyFor = (said: string): CatalogItem[] => {
     if (awaitsPiece || unknownPicks.length || isVague() || buysPicture(said) || /\b(?:bulk|wholesale)\b/i.test(`${said} ${words}`)) return [];
-    const certain = firstWith(() => piecesIn(said), () => coded, () => recognised);
+    const certain = firstWith(() => (said === text ? taken.pieces : []), () => piecesIn(said), () => coded, () => recognised);
     const pieces = certain.length ? certain : hasPhoto || ofPicture ? [] : piecesMeant().pieces;
-    return (pieces.length > 1 && !certain.length && !wantsAll) || pieces.some((piece) => pricesDiffer(whichOf(piece))) ? [] : pieces;
+    return (pieces.length > 1 && !certain.length && !wantsAll && !settlesSizes) || pieces.some((piece) => pricesDiffer(whichOf(piece))) ? [] : pieces;
   };
   // The same with sizes and numbers, to say right away what of it is in stock (stock.ts).
   const wishesOf = (said: string, byModel: boolean): Wish[] => {
@@ -1416,6 +1529,181 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   const orderedNow = onlyOrders ? linesOf(words, false) : null;
   if (orderedNow) took = await take(orderedNow);
   if (orderedNow && took) return answerFromDesk();
+
+  // ---- An order the team confirms, where the bot takes none itself (order-request.ts).
+
+  // As soon as a message settles the piece and its size, code hands the order over and tells them where it stands, whatever
+  // the model would make of it: nobody asks for the size again or sends them to a page for it.
+  const [onePiece, ...otherPieces] = about;
+  const theirPiece = onePiece && !otherPieces.length && (askedSize || theyNamed.includes(onePiece) || picked === onePiece || quoted.length === 1 || Boolean(request?.pieces.some(({ piece }) => piece.id === onePiece.id)));
+  // "1-2 years" after "starz kid trouser", or once we had asked for it. "L mein hai" only asks.
+  const settlesSize = onlySize && sized.length === 1 && Boolean(theirPiece) && !asksIfItComes(words);
+  // "Doosri wali", when we had asked which one they order.
+  const settlesPiece = askedWhich && placed.length === 1 && wantsToOrder(lastSaid) && !asksAboutOrder(lastSaid);
+  // "Doosri wali" is a place here, no other piece.
+  const asksMore = !takesOffer && !settlesSizes && (asksBesides(words) || topics.length > 0 || shopTopicsIn(words).length > 0 || wantsPhoto || asksChart || (placed.length ? showsMore : elsewhere));
+  // The chest they send for the order before is no new one.
+  const onlyChest = chestForOrder && !wantsToOrder(text);
+  // "Order cancel kar dein" orders nothing.
+  const undoes = wishAfterwards(words, null, false) !== null;
+  const wished = !desk && !order && !wantsHuman && !lacking && !hasPhoto && !unopened && !asksMore && !onlyChest && !undoes && (orders || settlesSize || settlesSizes || settlesPiece || takesOffer) ? wishesOf(text, false) : [];
+  // In stock, in that size as far as anybody knows, and as many as there are.
+  const canGo = ({ product, sizes, quantity = 1 }: Wish): boolean => {
+    const unrecorded = hasUnknownSizes(product);
+    return (
+      isInStock(product) && (sizes.length > 0 || !sizePicker(product, sizeGuide)) && (unrecorded || sizes.every((size) => hasSizeInStock(product, size))) &&
+      (sizes.length < 2 || quantity === 1 || quantity === sizes.length) && quantity <= piecesLeft(product, sizes.length === 1 && !unrecorded ? sizes[0] : undefined)
+    );
+  };
+  // Of what they take from an offer, only the size may still be missing: it is asked for right here.
+  // What goes by the waist is asked for it, unless they ever named one: an L was for a hoodie.
+  const isWaist = (size?: string) => /^\d{2}$/.test(size ?? "");
+  const namedWaist = asks.some((ask) => isWaist(ask.filters.size)) || [words, ...wroteBefore].some((said) => readWaist(said) !== undefined || isWaist(extractFilters(said).size));
+  const inWords = takesOffer && !filters.size && !namedWaist ? wished.map((wish) => (goesByWaist(wish.product) ? { ...wish, sizes: [] } : wish)) : wished;
+  const sizeless = (takesOffer ? inWords : []).flatMap(({ product, sizes }) => {
+    const picker = isInStock(product) && !sizes.length ? sizePicker(product, sizeGuide) : null;
+    return picker ? [{ product, picker }] : [];
+  });
+  const lacksOnlySize = (wish: Wish) => sizeless.some(({ product }) => product === wish.product);
+  const settled = inWords.length <= 3 && inWords.every((wish) => canGo(wish) || lacksOnlySize(wish)) ? inWords.filter(canGo) : [];
+  const fresh = settled.filter((wish) => !requestOpen || !hasAlready(request, wish));
+  const sentTexts = () => rows.flatMap((row) => (row.direction === "outbound" ? [row.text ?? ""] : []));
+  // What they say by it goes to the team as well, unless that is known there.
+  type Call = { reason: string } & Pick<Parameters<typeof renderSupportAlert>[0], "title" | "before" | "pieces" | "heading" | "colour">;
+  // The reason names the size already: below it stands what it measures, where that is written down.
+  const inSizeFor = (product: CatalogItem, size: string | undefined) => {
+    const choice = sizeIn(product, size);
+    const fits = (choice && measuresOf(choice)) || undefined;
+    return { product, inSize: size, ...(fits ? { size, fits } : {}) };
+  };
+  const callAbout = async (call: Call, pieces: readonly CatalogItem[]): Promise<OutboundAction> => {
+    const alert = textAction(
+      deps.supportChatId,
+      renderSupportAlert({
+        chatId: message.chatId,
+        phoneNumber: message.phoneNumber,
+        displayName: message.displayName,
+        customerName: contact?.customerName ?? undefined,
+        ...call,
+        ...(pieces.some(usesChart) ? { chest: fit?.chest, chestSize: fit?.chartSize } : {}),
+        ages: fit?.ages,
+        spoken: message.spoken,
+        tillQuietFor: tillQuiet && tillHeardAt ? describeWait(now.getTime() - Date.parse(tillHeardAt)) : undefined,
+        lastMessage: written,
+      }),
+    );
+    await callTeamIn(call.reason, alert.actionId, pieces.map(({ id }) => id));
+    return alert;
+  };
+  const answerByCode = async (said: readonly string[], pieces: readonly CatalogItem[], call?: Call): Promise<BrainResponse> => {
+    if (await ownerTookOver()) {
+      run.outcome = "owner_took_over";
+      return finish([]);
+    }
+    const alerts = call ? [await callAbout(call, pieces)] : [];
+    run.outcome = call ? "handoff" : "reply";
+    run.candidateProductIds = pieces.map(({ id }) => id);
+    await repository.saveCustomerDetails(message.chatId, { language: ownLanguage ?? (!chatLanguage ? detectedLanguage : undefined) }).catch(() => undefined);
+    const [first] = pieces;
+    if (first && first.id !== conversation.activeProductId) await repository.rememberProduct(conversation.id, first.id).catch(() => undefined);
+    refreshSummary();
+    return finish(capActions([...dressed(said, detectedLanguage).map((one) => textAction(message.chatId, one)), ...alerts], message.chatId));
+  };
+  // Then, like a good salesperson, one more thing: what is worn with it, and the same piece for the other child they shop
+  // for. Not to someone who is cross, nor what they have already.
+  const offerWith = (ordered: readonly { product: CatalogItem; sizes: readonly string[]; quantity?: number }[]): Suggestion | null => {
+    const [first] = ordered;
+    if (!first || !mayOffer(rows) || complains(words) || asksOfRequest(words, { how: false, placed: false }) === "told") return null;
+    const all = [...ordered, ...(requestOpen ? request.pieces.map(({ piece, sizes, quantity }) => ({ product: piece, sizes, quantity })) : [])];
+    const ages = first.sizes.flatMap(agesIn);
+    const known = all.flatMap(({ sizes }) => sizes.flatMap(agesIn));
+    const roles = new Set(all.map(({ product }) => roleOf(product)));
+    const suits = (product: CatalogItem) =>
+      isForKids(product) ? (ages.length ? comesInOneOf(product, ages) : comesIn(product)) : fit?.size && goesByChest(product) && !hasUnknownSizes(product) ? hasSizeInStock(product, fit.size) : undefined;
+    const others = catalog.filter((product) => !roles.has(roleOf(product)));
+    const had = [...recentCards, ...all.map(({ product }) => product.id)];
+    // Something they haven't read about just now, as long as there is any.
+    const justListed = lastReplies(before, 2).flatMap((reply) => reply.flatMap((sent) => productsInBotText(sent.text ?? "", catalog)));
+    const items = firstWith(...[[...had, ...justListed], had].map((left) => () => goesWith(first.product, others, { styleOf, comesIn: suits, now, exclude: new Set(left) })));
+    const taken = Math.max(first.quantity ?? 1, first.sizes.length);
+    const siblingAge = isForKids(first.product) && piecesLeft(first.product) > taken ? fit?.ages?.find((age) => !known.includes(age) && fitsAge(first.product, age) !== false) : undefined;
+    const total = all.reduce((sum, { product, sizes, quantity }) => sum + product.pricePkr * Math.max(quantity ?? 1, sizes.length), 0);
+    const missing = shop.freeDeliveryFromPkr !== null && shop.deliveryFeePkr !== 0 ? shop.freeDeliveryFromPkr - total : 0;
+    const offer = orderOffer({
+      language: detectedLanguage,
+      items,
+      siblingAge,
+      // Only when what is offered would do it.
+      toFreeDelivery: missing > 0 && missing <= items.reduce((sum, { pricePkr }) => sum + pricePkr, 0) ? missing : undefined,
+      siteUrl,
+    });
+    if (offer) run.diagnostics = { ...run.diagnostics, offered: [...offer.productIds.map(label), ...(siblingAge === undefined ? [] : [`same for ${siblingAge}`])] };
+    return offer;
+  };
+  if (fresh.length) {
+    const pieces = fresh.map(({ product }) => product);
+    const inChat = orderInChat(fresh, sizeGuide, fit?.chest);
+    const colour = colourWanted(pieces);
+    // What the team has of them stays, unless this is the same piece in another size.
+    const kept = requestOpen ? { pieces: takesOffer || wantsOnTop(words) ? request.pieces : request.pieces.filter(({ piece }) => !pieces.some(({ id }) => id === piece.id)) } : { pieces: [] };
+    const changes = requestOpen && kept.pieces.length < request.pieces.length;
+    const invite = !sizeless.length && fit?.chest === undefined && pieces.some(goesByChest) ? (chestInvite(detectedLanguage, sentTexts()) ?? undefined) : undefined;
+    run.diagnostics = { ...run.diagnostics, orderInChat: inChat.pieces.map((piece) => `${piece.product.sku} ${piece.size ?? "-"} ${piece.status}`) };
+    // Two of one name and price look the same to them: the team hears of both.
+    const wanted = fresh.flatMap(({ product, sizes }) => whichOf(product).flatMap((piece) => (sizes.length ? sizes : [undefined]).map((size) => inSizeFor(piece, size))));
+    const next = sizeless.length ? null : offerWith(fresh);
+    const state = [siteOrderReply(inChat, detectedLanguage, status, { checkedNow, colour, invite }), kept.pieces.length ? alongWith(kept, detectedLanguage) : ""].filter(Boolean).join("\n\n");
+    return answerByCode([state, ...(next ? [next.text] : []), ...(sizeless.length ? [askTheirSize(sizeless, detectedLanguage)] : [])], pieces, {
+      title: !requestOpen ? "New order request from the chat" : changes ? "Their order request has changed" : "One more piece for their order request",
+      reason: orderReason(inChat, piecesForTeam(kept.pieces, catalog), catalog),
+      pieces: wanted,
+      heading: fresh.some(({ product }) => whichOf(product).length > 1) ? "They may mean:" : undefined,
+      colour,
+      before: requestOpen ? piecesForTeam(request.pieces, catalog) : undefined,
+    });
+  }
+
+  if (sizeless.length && !settled.length) return answerByCode([askTheirSize(sizeless, detectedLanguage)], sizeless.map(({ product }) => product));
+  // Asked once: a second "haan" names none either.
+  if (taken.which && !lastReplyMessages(rows).some(({ text: sent }) => sent && asksWhichOne(sent))) return answerByCode([whichOffered(offer!, detectedLanguage, siteUrl)], []);
+  // "Nahi bas" turns down what was offered on top, not the order.
+  if (requestOpen && !order && !hasPhoto && !unopened && !wantsHuman && !orders && turnsDown(words, offer?.pieces, teamHas) && (offer || saysEnough(words) || namesKind(words)))
+    return answerByCode([`${ALL_RIGHT[detectedLanguage]}\n\n${requestInShort(detectedLanguage, status)}`], request.pieces.map(({ piece }) => piece));
+  if (requestOpen && !order && !hasPhoto && !unopened && !orders && onlyThanks(words)) return answerByCode([thanksToo(detectedLanguage)], request.pieces.map(({ piece }) => piece));
+  // "Soch ke batata hun": no pressure, and nothing to look up.
+  if (!order && !heard && !hasPhoto && !unopened && !wantsHuman && !coded.length && !orders && !desk?.open && !topics.length && !shopTopicsIn(words).length && comesBackLater(words))
+    return answerByCode([takeYourTime(detectedLanguage)], []);
+
+  // What they want of the order the team has, now that it's sent: to cancel or change it, or where it goes.
+  const ofRequest = requestOpen && !order && !wantsHuman && !hasPhoto && !unopened;
+  const afterwards = ofRequest ? wishAfterwards(words, null, lastReplyMessages(rows).some((sent) => tellsState(sent.text ?? ""))) : null;
+  // "Hoodie nahi chahiye ab", of a piece they ordered.
+  const dropsPiece = ofRequest && !afterwards && namesKind(words) && turnsDown(words, teamHas);
+  const wishOf: WishOf | null = dropsPiece ? (request!.pieces.length > 1 ? "change" : "cancel") : afterwards && afterwards.wants !== "refund" ? (afterwards.wants === "cancel" ? "cancel" : "change") : ofRequest && !orders && holdsDetails(words) ? "details" : null;
+  const requestPieces = () => request!.pieces.map(({ piece }) => piece);
+  const inRequest = () => request!.pieces.slice(0, 5).map(({ piece, sizes: [size] }) => inSizeFor(piece, size));
+  const wishTitle = { cancel: "They want to cancel their order request", change: "They want to change their order request", details: "Details for their order request" };
+  if (wishOf && (dropsPiece || !(afterwards?.rest || asksMore)))
+    return answerByCode([wishPassedOn(request!, wishOf, detectedLanguage, status)], requestPieces(), { reason: wishReason(request!, wishOf, catalog), title: wishTitle[wishOf], pieces: inRequest() });
+
+  // "Size bata chuka hun", "order ka button kahan hai?", "confirm kab hoga?", or the very same order again: the state once
+  // more, and never a page to order it on. A team that hasn't answered for a while hears of it again.
+  const kindsInRequest = () => requestPieces().flatMap((piece) => [...garmentsOf(piece)]);
+  const namesAnother = () =>
+    coded.length > 0 || productsIn(words, catalog).some((product) => !requestPieces().includes(product)) ||
+    (filters.category !== undefined && filters.category !== "kids" && !kindsInRequest().some((kind) => kind === filters.category || sameFamily(CATEGORY_FAMILIES, kind, filters.category!)));
+  const asksOf = ofRequest && !wishOf ? (asksOfRequest(words, { how: asksHow, placed: asksAboutOrder(text) }) ?? (!onlyChest && (settled.length || (orders && !namesAnother())) ? "state" : null)) : null;
+  const waitedLong = openRequest !== null && (Boolean(openRequest.notificationError) || (status.open && Date.now() - Date.parse(openRequest.requestedAt) > REMIND_AFTER_MS));
+  const stateAgain = asksOf
+    ? stateOfRequest(request!, asksOf, detectedLanguage, status, {
+        lately: wordsOfLastReplies(rows, 3),
+        reminded: waitedLong,
+        unrecorded: request!.pieces.flatMap(({ piece, sizes }) => (hasUnknownSizes(piece) ? sizes : [])),
+      })
+    : null;
+  const stillWaits = (): Call => ({ reason: waitsReason(request!, catalog), title: "Still waiting: they ask about their order request", pieces: inRequest() });
+  if (stateAgain && !onlyChest && !topics.length && !shopTopicsIn(words).length && !wantsPhoto && !asksChart && (!elsewhere || asksOf !== "state") && !namesAnother())
+    return answerByCode([stateAgain], requestPieces(), waitedLong ? stillWaits() : undefined);
   // Only a name and address, and nobody knows yet what for: they are kept for the order (setAside).
   const onlyDetails = desk !== null && !site && !heard && !words && theirs !== "" && !orders && !hasPhoto && !unopened;
 
@@ -1545,7 +1833,11 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
     if (more)
       notes.push(
         more.matches.length
-          ? `They want to see ${followUp === "cheaper" ? "cheaper" : oneColour ? "other colours, which this design doesn't have, so other" : "more"} pieces like the ones you showed: the keyword matches are those, none of them shown to them yet. Send up to three in show_products.`
+          ? followUp === "outfit"
+            ? `They ask what goes with ${refFor(refs, about[0]!)}: the keyword matches are worn with it, by the same person. Send up to three in show_products and say in a few words why they go together.`
+            : salesPicks.length && followUp === "cheaper"
+              ? "They find it too expensive, and nothing like it costs less: the keyword matches are another kind of piece that does the same job for less. Say so in a few words, without a price, and send up to three in show_products."
+              : `They want to see ${followUp === "cheaper" ? "cheaper" : oneColour ? "other colours, which this design doesn't have, so other" : "more"} pieces like the ones you showed: the keyword matches are those, none of them shown to them yet. Send up to three in show_products.`
           : `They want to see ${followUp === "cheaper" ? "cheaper" : "more"} pieces like the ones you showed, but there are none they haven't seen: say so and offer another kind.`,
       );
     if (search?.kinds && !wantsToOrder(text)) {
@@ -1567,11 +1859,16 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
       notes.push(
         `The customer asks to see the items you just showed again: send their cards again in show_products (one card per design, which names its other colours). Never say they were sent above.${onCards}`,
       );
-    const stateNote = teamHasOrder
-      ? "The team was already notified about this customer and will reply in this chat; nobody has replied yet. Keep helping and reassure them; do not request again."
-      : handoffPending
-        ? `The team was already asked for this customer ("${flattenUntrusted(openRequest?.reason ?? "").slice(0, 160)}") and will answer that in this chat: don't request it again. When they want to buy a piece, hand that order over as always.`
-        : "You are answering this customer.";
+    const stateNote = requestOpen
+      ? `The team has this customer's order request and will confirm it here in this chat; nobody has replied yet. It is for: ${piecesForTeam(request.pieces, catalog)}. Its piece and size are settled: never ask for them again, never say that something is still missing, and give no link, page or button for it, as there is nothing left to press or send. The system tells them where it stands. Keep helping with everything else, and show other pieces they ask for. When they want another piece as well, hand that one over as always (handoff.requested = true, only for the new piece); otherwise don't request the team again.`
+      : teamHasOrder
+        ? "The team was already notified about this customer and will reply in this chat; nobody has replied yet. Keep helping and reassure them; do not request again."
+        : handoffPending
+          ? `The team was already asked for this customer ("${flattenUntrusted(openRequest?.reason ?? "").slice(0, 160)}") and will answer that in this chat: don't request it again. When they want to buy a piece, hand that order over as always.`
+          : "You are answering this customer.";
+    // For a reply that points at pieces and forgets them: those of the search they haven't just been sent.
+    const toShow = (search?.matches ?? []).map(({ product }) => product).filter((product) => isInStock(product) && !recentCards.has(product.id) && comesIn(product) !== false && (!audience || audience.fits(product))).slice(0, 3);
+    if (!toShow.length && !search && asksForAnything(words)) toShow.push(...shopWindow.slice(0, 3));
     const customerLine = [
       contact?.displayName ? `WhatsApp name "${contact.displayName}"` : null,
       contact?.customerName ? `name they gave: ${contact.customerName}` : null,
@@ -1668,6 +1965,9 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
             ? { about: forTeamOnly.join(" and "), promise: photoWanted.length && forTeamOnly.length === 1 ? "that there's no photo here yet and the team will send one in this chat" : undefined, answered: (said) => saysOn(said, pieceAnswer.unknown, asksItsColour ? (filters.color ?? "") : undefined) === "said" }
             : undefined,
         priceOf: priced.length && priced.length <= 3 ? priced.map((product) => refFor(refs, product)) : undefined,
+        named: namedNow.length ? namedNow.map((product) => refFor(refs, product)) : undefined,
+        found: toShow.length ? toShow.map((product) => refFor(refs, product)) : undefined,
+        teamHasOrder: requestOpen,
         photoOf: photoHere.length ? photoHere.map((product) => refFor(refs, product)) : undefined,
         pricesKnown: !order && !forTeamOnly.length && !wantsHuman && !topics.includes("discount") && !topics.includes("bulk"),
         comesIn,
@@ -1845,7 +2145,7 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   // Whether they can have what they want to buy: said now, from the till's stock, while the team still has the order to confirm.
   // Not again to a chest they send for the order before.
   const asksSizeOnly = handoff.requested && !WANTS_TO_ORDER_REASON.test(handoff.reason) && ASKS_SIZE_REASON.test(handoff.reason);
-  const wishes: Wish[] = order || took || (chestForOrder && !wantsToOrder(text)) ? [] : handoff.requested && (asksSizeOnly || WANTS_TO_ORDER_REASON.test(handoff.reason)) ? wishesOf(handoff.reason, true) : orderForTeam ? wishesOf(text, false) : [];
+  const wishes: Wish[] = order || took || (stateAgain && settled.length) || (chestForOrder && !wantsToOrder(text)) ? [] : handoff.requested && (asksSizeOnly || WANTS_TO_ORDER_REASON.test(handoff.reason)) ? wishesOf(handoff.reason, true) : orderForTeam ? wishesOf(text, false) : [];
   // A piece whose stock the model still left to the team.
   const leftOpen = (agentResult?.leftOpen ?? []).filter(({ id }) => !composed.shownProductIds.includes(id));
   const theirSizeOf = (product: CatalogItem) => sizeFor(product)?.label ?? missingSize(product);
@@ -1861,7 +2161,9 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   });
 
   const teamOrder = left && forTeam(left).length ? left : null;
-  const handoffRequested = Boolean(teamOrder) || wantsHuman || asksStatus || orderForTeam || shopUnknown || asksPiece || asksPicture || chestForOrder || restUnread || Boolean(unopened) || handoff.requested;
+  // Another piece, or another size of it, than the order the team has; and what they want of that one, next to a question.
+  const moreToOrder = requestOpen && WANTS_TO_ORDER_REASON.test(handoff.reason) && wishes.some((wish) => !hasAlready(request, wish));
+  const handoffRequested = Boolean(teamOrder) || wishOf !== null || (stateAgain !== null && waitedLong) || wantsHuman || asksStatus || orderForTeam || shopUnknown || asksPiece || asksPicture || chestForOrder || restUnread || Boolean(unopened) || handoff.requested;
   // The team hears of every new order, even while it still has to answer this customer about something else.
   const newOrder = teamOrder !== null && !sentBefore(teamOrder, wroteBefore);
   // So does it of the first order in words after it was only asked a question.
@@ -1872,12 +2174,13 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   // A payment the model made out in a picture goes to the team, whatever it was called in for before.
   const paysInPicture = desk !== null && PAYMENT_IN_PICTURE.test(handoff.reason) && !PAYMENT_IN_PICTURE.test(pendingReason);
   // Nor does a payment it still has to check keep a question from it.
-  let alertDue = handoffRequested && !alreadyQuoted && (conversation.state === "bot_active" || newOrder || firstOrder || chestForOrder || paysInPicture || isDeskReason(pendingReason));
+  let alertDue = handoffRequested && !alreadyQuoted && (conversation.state === "bot_active" || newOrder || firstOrder || moreToOrder || wishOf !== null || (stateAgain !== null && waitedLong) || chestForOrder || paysInPicture || isDeskReason(pendingReason));
   if (handoffRequested && handoffPending && !alertDue && !alreadyQuoted) {
     // Already notified; page again only if that alert failed or has gone unanswered for hours
     // (never just because the lookup failed — that would spam the owner).
     alertDue = Boolean(openRequest && (openRequest.notificationError || Date.now() - new Date(openRequest.requestedAt).getTime() > REALERT_AFTER_MS));
   }
+  if (inBurst && !composed.shownProductIds.length && !composed.namedProductIds.length && !alertDue) return saysNothing();
   // "Size L: chest 41-43 in, …", below the reply to an order.
   const measured: string[] = [];
   if (alertDue) {
@@ -1900,7 +2203,10 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
                     : "Customer asked for a person";
     const agentReason = handoff.reason.trim();
     const withChest = chestForOrder && !WANTS_TO_ORDER_REASON.test(agentReason) ? chestSent(fit!.chest!, teamsOrder) : "";
-    const reason = (teamOrder && orderReason(teamOrder)) || withChest || agentReason || rulesReason;
+    // The order they have with the team stands in the reason of whatever comes after it: only the last one is read back.
+    const keptToo = request && !request.cancelled ? piecesForTeam(request.pieces, catalog) : "";
+    const ofTheirRequest = wishOf ? wishReason(request!, wishOf, catalog) : stateAgain && waitedLong && !moreToOrder ? waitsReason(request!, catalog) : "";
+    const reason = (teamOrder && orderReason(teamOrder, keptToo)) || ofTheirRequest || withChest || (moreToOrder ? `${agentReason}; ${keptToo}` : agentReason) || rulesReason;
     // What they want: what the reason names; for an order that names nothing, the cards they answered; else what they're
     // looking at now (this turn's cards, then the product under discussion, then recent ones).
     // An order that didn't say which card is about any of them, whichever the model picked.
@@ -1947,6 +2253,8 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
         reason,
         pieces: inAlert,
         closest: unknownPiece,
+        ...(wishOf ? { title: wishTitle[wishOf] } : moreToOrder || (teamOrder && keptToo) ? { title: "One more piece for their order request", before: keptToo } : ofTheirRequest ? { title: stillWaits().title } : {}),
+        ages: fit?.ages,
         ...(inAlert.some(({ product }) => usesChart(product)) ? { chest: fit?.chest, chestSize: fit?.chartSize } : {}),
         heading: ordered.length ? undefined : (heading ?? (inFront.length > 1 ? "They were just shown:" : undefined)),
         colour: colourAsked,
@@ -1971,7 +2279,7 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   // "Mera order kahan hai?", "payment kar di hai": they have ordered, and a link to order it once more would only confuse them.
   const hasOrder = Boolean(desk?.numbers.length) || (teamsRequest && HAS_THEIR_ORDER.test(openRequest?.reason ?? ""));
   const ofTheirs = speaksOfPlacedOrder(words, hasOrder) || saysPaid(words);
-  const linkless = siteUrl && !order && !took && !heard && !ofTheirs && !handoffRequested && !composed.cardActionIds.length && !composed.links.length;
+  const linkless = siteUrl && !teamHasOrder && !order && !took && !heard && !ofTheirs && !handoffRequested && !composed.cardActionIds.length && !composed.links.length;
   // "Mujhe ye chahiye", "available hai?" of one piece, no size said: its page, to pick it there.
   const [wantedPiece] = about.length === 1 && (wantsToOrder(words) || followUp === "this" || followUp === "sizes" || followUp === "fit") ? about : [];
   const replies = actions.flatMap((action) => (action.type === "text" ? [action.text] : []));
@@ -2004,8 +2312,10 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
   const theirSize = newCards.length ? sizeFor(newCards[0]!)?.label : undefined;
   const lacksTheirSize = (product: CatalogItem) =>
     comesIn(product) === false || Boolean(theirSize && comesIn(product) === undefined && product.category === newCards[0]!.category && !hasUnknownSizes(product) && !hasSizeInStock(product, theirSize));
+  // An order from the website that can go as it is: what is worn with it.
+  const sitePieces = order && !desk && order.pieces.every((piece) => piece.status === "ready" || piece.status === "check") ? order.pieces : [];
   const suggestion = handoffRequested || order || took || heard || videoPieces || goneReply
-    ? instead
+    ? (instead ?? offerWith(sitePieces.map(({ product, size }) => ({ product, sizes: size ? [size] : [] }))))
     : suggestionFor({
         language,
         cards: newCards,
@@ -2021,10 +2331,14 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
         styles,
         siteUrl,
         linked: new Set(composed.links),
+        picked: newCards.length === 1 && askedFor.has(newCards[0]!.id),
+        comesIn,
+        now,
       });
   if (suggestion) {
-    // Right after the cards (or "sold out" for an order): the closing question ("koi pasand aya?") still comes last.
-    const lastCard = order || goneReply ? 0 : actions.findLastIndex((candidate) => composed.cardActionIds.includes(candidate.actionId));
+    // Right after the cards (or "sold out" for an order): the closing question ("koi pasand aya?") still comes last. What
+    // goes with an order comes after the answer to what they asked with it.
+    const lastCard = order && !instead ? actions.findLastIndex((candidate) => candidate.recipientChatId === message.chatId) : order || goneReply ? 0 : actions.findLastIndex((candidate) => composed.cardActionIds.includes(candidate.actionId));
     const list = order || goneReply ? undefined : actions[lastCard];
     if (list?.type === "text" && !suggestion.productIds.length) {
       // Only the way to the rest of the kind: the last line of the list.
@@ -2035,6 +2349,16 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
       suggestionId = action.actionId;
     }
     run.diagnostics = { ...run.diagnostics, suggested: suggestion.productIds.map(label) };
+  } else if (!composed.shownProductIds.length && !requestOpen && !desk?.open && !hasPhoto && !unopened && onlyGreets(words) && !rows.some((row) => row.direction === "outbound" && !(now.getTime() - Date.parse(row.occurredAt) >= NEW_TALK_AFTER_MS))) {
+    // "Assalam o alaikum" opens the talk: below the answer, a first look at the shop.
+    const items = shopWindow.slice(0, 3);
+    const look = firstLook({ language, items, siteUrl: siteUrl && !composed.links.includes(catalogUrl(siteUrl)) ? siteUrl : undefined });
+    if (look) {
+      const action = textAction(message.chatId, look);
+      actions.push(action);
+      suggestionId = action.actionId;
+      run.diagnostics = { ...run.diagnostics, suggested: items.map(({ id }) => label(id)) };
+    }
   }
 
   // Asked for their size, they pick it from the shop's chart, below the question. Not when they named one already (that
@@ -2069,6 +2393,13 @@ export async function processInboundMessage(message: InboundMessage, deps: Orche
     if (answersFirst) firstWords.text = [inStock, firstWords.text].filter(Boolean).join("\n\n");
     lastWords.text = [lastWords.text, answersFirst ? "" : inStock, measured.join("\n")].filter(Boolean).join("\n\n");
   }
+  // Where the order stands that the team has to confirm: it was just handed over in words, or they asked for it along with
+  // something else.
+  const handedOver = !desk && !order && alertDue && !wantsHuman && wishes.length > 0 && !asksSizeOnly;
+  if (wishOf) add(wishPassedOn(request!, wishOf, language, status));
+  else if (stateAgain) add(stateAgain);
+  // A screenshot of the piece's page, most likely: nothing is left to press there.
+  else if (handedOver || (requestOpen && (hasPhoto ? !text && !handoffRequested : onlyChest && alertDue))) add(requestInShort(language, status));
 
   // The order comes last, as it is what they do next: where the parcel goes, then the payment.
   const deskReplies = fromDesk();

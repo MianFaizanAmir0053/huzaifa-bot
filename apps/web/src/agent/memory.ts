@@ -184,13 +184,16 @@ function productsByLabel(catalog: readonly CatalogItem[]): Map<string, string[]>
 }
 
 // The pieces the bot's last reply suggested ("• Name – Rs …"), in the order listed: right after that list, "inki pics
-// bhejo" asks for these, not for the card above it. A name that could be several products names none of them.
+// bhejo" asks for these, not for the card above it. By the link beside it, else by a name that only one product has.
 export function lastSuggestedProductIds(messages: readonly StoredMessage[], catalog: readonly CatalogItem[]): string[] {
   const byLabel = productsByLabel(catalog);
   const ids: string[] = [];
   for (const message of lastBotMessages(messages, 1).reverse()) {
-    for (const match of (message.text ?? "").matchAll(SUGGESTED_NAME)) {
-      const found = byLabel.get(match[1]!.trim().toLowerCase()) ?? [];
+    for (const line of (message.text ?? "").split("\n")) {
+      const name = [...line.matchAll(SUGGESTED_NAME)][0]?.[1];
+      if (!name) continue;
+      const linked = linkedIn(line, catalog);
+      const found = linked.length ? linked : (byLabel.get(name.trim().toLowerCase()) ?? []);
       if (found.length === 1 && !ids.includes(found[0]!)) ids.push(found[0]!);
     }
   }

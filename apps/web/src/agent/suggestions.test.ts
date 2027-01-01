@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CatalogItem } from "../catalog/search";
 import { styleIndex } from "../catalog/styles";
-import { isSuggestionMessage, suggestionFor, suggestionMessage, type SuggestionInput } from "./suggestions";
+import { firstLook, isSuggestionMessage, suggestionFor, suggestionMessage, type SuggestionInput } from "./suggestions";
 
 const item = (sku: string, over: Partial<CatalogItem> = {}): CatalogItem => ({
   id: `id-${sku}`,
@@ -133,6 +133,35 @@ describe("suggestionFor", () => {
     // In stock, the same kurta is suggested: it was left out for being sold out, not for being unrelated.
     const restocked = [maroon, { ...soldOutKurta, variants: [{ size: "M", normalizedSize: "M", stockQty: 2 }] }];
     expect(suggestionFor(input({ catalog: restocked, styles: styleIndex(restocked) }))?.text).toContain("• Cotton Kurta (Red)");
+  });
+});
+
+describe("the very piece they asked for", () => {
+  const trouser = item("HZ601-BLK", { name: "Cambric Straight Trouser", category: "trouser", color: "Black", pricePkr: 2_450 });
+  const shop = [...catalog, trouser];
+  const about = (over: Partial<SuggestionInput> = {}) => suggestionFor(input({ catalog: shop, styles: styleIndex(shop), siteUrl: site, picked: true, ...over }));
+
+  it("gets what is worn with it, not more of the kind", () => {
+    const found = about();
+    expect(found?.text).toBe("Is ke saath ye bhi acha lagega:\n• Cambric Straight Trouser (Black) – Rs 2,450 – https://huzaifa.pk/product/hz601-blk\nKurta collection dekhein: https://huzaifa.pk/?category=kurta");
+    expect(found?.productIds).toEqual([trouser.id]);
+    expect(isSuggestionMessage(found!.text)).toBe(true);
+    expect(about({ picked: false })?.text).toMatch(/^Ye bhi pasand aa sakte hain:\n• Ajrak Cotton Kurta/);
+  });
+
+  it("gets similar ones when nothing in the shop goes with it", () => {
+    expect(about({ exclude: new Set([trouser.id]) })?.text).toMatch(/^Ye bhi pasand aa sakte hain:\n• Ajrak Cotton Kurta/);
+  });
+});
+
+describe("firstLook", () => {
+  it("lists a few pieces and the whole catalog, in the customer's language", () => {
+    expect(firstLook({ language: "roman_ur", items: [ajrak, silk], siteUrl: site })).toBe(
+      "Ye abhi stock mein hain:\n• Ajrak Cotton Kurta (Navy) – Rs 4,250 – https://huzaifa.pk/product/hz102-nav\n• Silk Kurta (Black) – Rs 9,900 – https://huzaifa.pk/product/hz103-blk\nPoora catalog yahan dekhein: https://huzaifa.pk",
+    );
+    for (const language of ["en", "ur"] as const) expect(firstLook({ language, items: [ajrak], siteUrl: site })).toMatch(/\n• Ajrak Cotton Kurta \(Navy\) – Rs 4,250 – [^]*https:\/\/huzaifa\.pk$/);
+    expect(firstLook({ language: "en", items: [ajrak] })).not.toContain("http");
+    expect(firstLook({ language: "en", items: [], siteUrl: site })).toBeNull();
   });
 });
 

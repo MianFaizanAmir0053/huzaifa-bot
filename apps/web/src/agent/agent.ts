@@ -5,7 +5,7 @@ import { isUnknownSize } from "../catalog/admin/validation";
 import { browseCatalog, isInStock, searchCatalog, type CatalogItem, type SearchOptions } from "../catalog/search";
 import { productLabel, type StyleIndex } from "../catalog/styles";
 import { namedAt, nameWords, productsIn } from "../catalog/words";
-import { amountsIn, composeReply, publishedLinks, refFor, withoutOrderLinks, type ComposeInput, type ComposeResult, type ProductRefs } from "./compose";
+import { amountsIn, composeReply, promisesCards, publishedLinks, refFor, withoutOrderLinks, withoutPromises, type ComposeInput, type ComposeResult, type ProductRefs } from "./compose";
 import { clearLanguage, hasRomanUrdu } from "./fallback";
 import { asksSize } from "./fit";
 import { asksForPhoto, promisesPhoto, saysOn, withholdsPrice } from "./follow-ups";
@@ -107,6 +107,12 @@ export type AgentInput = {
   fromVideo?: boolean;
   // The pieces whose price they ask: the price comes with the piece, which goes along even when the model forgets it.
   priceOf?: readonly string[];
+  // The pieces they named in full: their cards go out first, whatever else the model shows.
+  named?: readonly string[];
+  // What the search for their words found, for a reply that says "ye dekhein 👇" and shows nothing.
+  found?: readonly string[];
+  // The team has an order of theirs to confirm: there is nothing left to order it with, so no order link goes out.
+  teamHasOrder?: boolean;
   // The pieces they want a picture of, when it's on their card: it goes along too, and the team has none to send.
   photoOf?: readonly string[];
   // Nothing they ask is for the team to answer: then the reply never leaves a price to it.
@@ -320,10 +326,11 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
       thinkingLevel: "low",
       timeoutMs: Math.min(15_000, remaining),
       budgetMs: remaining,
-      // The stronger models get 12 s between them, on Gemini and on OpenAI-compatible gateways alike; then the last
-      // (lite) model answers, so an overload costs seconds, not tens. Less cut off good answers from a busy model.
-      // A second call of the same turn (after a search, or to correct a reply) gets what's left of 16 s, at least 5 s.
-      lastResortAfterMs: calls ? Math.min(12_000, Math.max(5_000, 16_000 - (Date.now() - started))) : 12_000,
+      // The stronger models get 9 s between them, on Gemini and on OpenAI-compatible gateways alike; then the last
+      // (lite) model answers, so an overload costs seconds, not tens. With 12 s, two in three were timeouts all the
+      // same; under 8 s a slow model isn't taken for an overloaded one (ai/gemini.ts) and holds up every message.
+      // A second call of the same turn (after a search, or to correct a reply) gets what's left of 13 s, at least 4 s.
+      lastResortAfterMs: calls ? Math.min(9_000, Math.max(4_000, 13_000 - (Date.now() - started))) : 9_000,
       onAttempt: input.onAttempt,
       fetchImpl: input.fetchImpl,
     });
@@ -416,12 +423,19 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
       if (WHICH.test(asking.join(" "))) output.messages = asking;
     }
     const handsOver = output.handoff.requested && ORDER_WITH_SIZE.test(output.handoff.reason);
-    const words = handsOver ? withoutOrderLinks(output.messages) : output.messages;
+    const words = handsOver || input.teamHasOrder ? withoutOrderLinks(output.messages) : output.messages;
     const saysTeam = !(handsOver || (cutsStock && buys)) || /\bteam\b|ٹیم/iu.test(words.join(" ").replace(SIZE_TO_CHECK, " "));
     const messages = saysTeam || !input.orderHandoff ? words : [...words.filter((message) => message.length > 25), input.orderHandoff(language)];
     const cards = output.show_products.map((ref) => ref.trim().toUpperCase());
     const forgotten = [input.priceOf, input.photoOf].flatMap((refs) => (refs?.some((ref) => cards.includes(ref)) ? [] : (refs ?? [])));
-    const draft = { language, messages, showProducts: [...output.show_products, ...forgotten] };
+    const chosen = [...(input.named ?? []), ...output.show_products, ...forgotten];
+    const pointsAtNothing = !chosen.length && !toTeam && !input.picture && promisesCards(messages);
+    const nothingToShow = pointsAtNothing && !input.found?.length;
+    const draft = {
+      language,
+      messages: nothingToShow && !canRewrite ? messages.map(withoutPromises).filter(Boolean) : messages,
+      showProducts: pointsAtNothing ? [...(input.found ?? [])] : chosen,
+    };
     // The model takes no orders: a reply saying one went through would be false.
     const orderProblems = !claimsOrderPlaced(output.messages, input.settledOrder)
       ? []
@@ -457,6 +471,7 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
       resend: input.resend,
       requested: closest.length ? new Set([...(input.requested ?? []), ...closest]) : input.requested,
       askedFor: input.askedFor,
+      byModel: true,
     };
     const composed = composeReply(composeInput);
     const customer = { name: output.customer.name.trim() || undefined, city: output.customer.city.trim() || undefined };
@@ -478,6 +493,7 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
     // Nothing of its reply is left before the question which piece of the video they want: that is asked by code.
     if (videoPieces && !composed.actions.length) return finish(composed, []);
     const issues = [...composed.issues, ...orderProblems.map((problem) => `order: ${problem}`)];
+    if (nothingToShow) issues.push("cards: your words point at pieces (\"ye dekhein\", \"here are\") and show_products is empty: put the refs of the pieces you mean in it, or don't say so");
     if (sizeProblem) {
       issues.push(
         `size: you don't know their size for this ${input.takesOrders ? "piece" : "upper"} yet, so don't hand the order over (handoff.requested = false) or say the team will confirm it; ask which size they wear, or their chest in inches if they aren't sure (a child's age for kids' pieces${input.takesOrders ? ", the waist in inches for jeans and trousers" : ""})`,

@@ -14,7 +14,7 @@ const NOT_HEARD = "Maazrat, aap ka voice note samajh nahi aaya. Team usay sun ka
 
 describe("a voice note that was written down", () => {
   it("is answered like a typed message, and the model and the team know that it was said", async () => {
-    const words = "bhai BDG hoodie L mein order karni hai";
+    const words = "bhai BDG hoodie L mein order karni hai, COD hai?";
     const spoken = await send(words, { spoken: true }, [order("BDG Hoodie, size L")]);
     expect(spoken.bodies[0]).toContain("They said this in a voice note");
     expect(spoken.alert).toContain("Reason: Wants to order: BDG Hoodie, size L");
@@ -189,7 +189,7 @@ describe("a video", () => {
 
   it("gets the card of the piece it names, and the question which of its pieces they want", async () => {
     const { said: answer, alert } = await send("", { ...video, usuallyWrites: "en" }, [
-      reply({ language: "en", picture: { pieces: ["grey hoodie", "blue jeans"], text: "BDG hoodies" }, messages: ["This is our BDG Hoodie 👇 What size do you need?"], show_products: ["P1"] }),
+      reply({ language: "en", picture: { pieces: ["grey hoodie", "blue jeans"], text: "BDG hoodies" }, messages: ["This is our BDG Hoodie 👇 What size do you need?"], show_products: ["P2"] }),
     ]);
     expect(answer).toMatch(/^This is our BDG Hoodie 👇\n[^]*\*BDG Hoodie\*[^]*\nI can see these in your video: grey hoodie, blue jeans\. Which one do you want\?$/);
     expect(answer).not.toMatch(/what size|you may also like/i);

@@ -21,7 +21,7 @@ export function Picture({ piece, sizes, eager = false }: { piece: Pick<Piece, "i
   );
 }
 
-export function SlidingShelf({ title, link, children }: { title: React.ReactNode; link: React.ReactNode; children: React.ReactNode }) {
+export function SlidingShelf({ title, link, children }: { title: React.ReactNode; link?: React.ReactNode; children: React.ReactNode }) {
   const row = useRef<HTMLDivElement>(null);
   const bar = useRef<HTMLElement>(null);
   const measure = useCallback(() => {
