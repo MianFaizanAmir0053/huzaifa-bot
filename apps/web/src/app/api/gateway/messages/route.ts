@@ -11,7 +11,7 @@ import { SupabaseOrderStore } from "@/orders/store";
 import { verifyGatewaySignature } from "@/security/gateway-signature";
 import { readLimitedBody } from "@/security/request-body";
 import { sendGatewayMessage } from "@/gateway/admin-client";
-import { botTakesOrders, DEFAULT_SHOP_SETTINGS } from "@/shop/settings";
+import { adminChat, botTakesOrders, DEFAULT_SHOP_SETTINGS } from "@/shop/settings";
 import { loadShopSettings } from "@/shop/settings-store";
 
 export const runtime = "nodejs";
@@ -65,9 +65,10 @@ export async function POST(request: Request): Promise<Response> {
     const service = createSupabaseServiceClient();
     // Settings unreadable (and nothing cached): answer with the defaults.
     const shop = await loadShopSettings(service).catch(() => DEFAULT_SHOP_SETTINGS);
+    const supportChatId = adminChat(shop, environment.SUPPORT_WA_ID);
     const result = await processInboundMessage(parsedMessage.data, {
       repository,
-      supportChatId: environment.SUPPORT_WA_ID,
+      supportChatId,
       shop,
       publicUrl: productImagePublicUrl,
       // The catalog website (APP_BASE_URL, or Vercel's production URL): cards and suggestions link their products.
@@ -103,7 +104,7 @@ export async function POST(request: Request): Promise<Response> {
       after(async () => {
         try {
           const { ownerAlerts } = await repository.markStaleDeliveriesFailed(STALE_DELIVERY_MS);
-          for (const alert of ownerAlerts.slice(0, 5)) await sendGatewayMessage(environment.SUPPORT_WA_ID, `(sent again) ${alert}`);
+          for (const alert of ownerAlerts.slice(0, 5)) await sendGatewayMessage(supportChatId, `(sent again) ${alert}`);
         } catch (error) {
           console.error("Stale delivery sweep failed", error);
         }

@@ -1,8 +1,10 @@
 import { OwnerMessageSchema } from "@huzaifa/contracts";
 import { createSupabaseBrainRepository } from "@/catalog/repository";
 import { getStorageEnvironment } from "@/config/env";
+import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { verifyGatewaySignature } from "@/security/gateway-signature";
 import { readLimitedBody } from "@/security/request-body";
+import { loadAdminChat } from "@/shop/numbers";
 
 export const runtime = "nodejs";
 
@@ -36,6 +38,9 @@ export async function POST(request: Request): Promise<Response> {
   if (!parsed.success) return Response.json({ error: "Invalid owner message", details: parsed.error.flatten() }, { status: 400 });
 
   try {
+    // Typed in the chat where the bot's alerts arrive, which may be the bot's own with itself: that is no customer's.
+    const adminChatId = await loadAdminChat(createSupabaseServiceClient());
+    if (adminChatId && [parsed.data.chatId, ...parsed.data.alternateChatIds].includes(adminChatId)) return Response.json({ recorded: false, paused: false });
     const repository = createSupabaseBrainRepository(environment.NEXT_PUBLIC_SUPABASE_URL, environment.SUPABASE_SERVICE_ROLE_KEY);
     return Response.json(await repository.recordOwnerMessage(parsed.data));
   } catch (error) {

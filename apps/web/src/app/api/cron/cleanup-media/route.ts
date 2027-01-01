@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { SupabaseBrainRepository } from "@/catalog/repository";
 import { sendGatewayMessage } from "@/gateway/admin-client";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
+import { loadAdminChat } from "@/shop/numbers";
 
 export const runtime = "nodejs";
 
@@ -55,7 +56,7 @@ export async function GET(request: Request): Promise<Response> {
 
   // Backstop for replies the gateway never picked up (normally swept after incoming messages).
   const stale = await new SupabaseBrainRepository(client).markStaleDeliveriesFailed(15 * 60_000).catch(() => null);
-  const supportChatId = process.env.SUPPORT_WA_ID;
+  const supportChatId = stale?.ownerAlerts.length ? await loadAdminChat(client) : undefined;
   if (stale && supportChatId) {
     for (const alert of stale.ownerAlerts.slice(0, 5)) await sendGatewayMessage(supportChatId, `(sent again) ${alert}`);
   }

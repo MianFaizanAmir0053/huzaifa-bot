@@ -9,17 +9,20 @@ const webAddress = z
   .refine((value) => value === "" || /^https:\/\/[^\s]+$/.test(value), "Use a full https:// address.")
   .default("");
 
+// Digits with country code (923001234567), the way WhatsApp addresses a number; empty: none.
+const whatsappDigits = z
+  .string()
+  .trim()
+  .refine((value) => value === "" || /^[1-9]\d{9,14}$/.test(value), "Use digits with the country code, like 923001234567.")
+  .default("");
+
 // The catalog website. Customers browse it and ask about a product on WhatsApp, where the bot answers.
 export const StorefrontSettingsSchema = z.object({
   announcement: text(160),
   heroTitle: text(80),
   heroText: text(240),
-  // Digits with country code (923001234567); empty hides the WhatsApp buttons.
-  whatsappNumber: z
-    .string()
-    .trim()
-    .refine((value) => value === "" || /^[1-9]\d{9,14}$/.test(value), "Use digits with the country code, like 923001234567.")
-    .default(""),
+  // The bot's number, which the WhatsApp buttons open; empty hides them.
+  whatsappNumber: whatsappDigits,
   email: text(200),
   instagramUrl: webAddress,
   facebookUrl: webAddress,
@@ -63,6 +66,9 @@ export const ShopSettingsSchema = z.object({
   cashOnDelivery: z.boolean().default(false),
   // Orders that cost more than this, delivery included, have to be paid by transfer; null = no limit.
   codUpToPkr: z.number().int().min(1).max(10_000_000).nullable().default(null),
+  // The team's own WhatsApp (edited in /admin/whatsapp). The bot's alerts go there, and it answers nobody who writes from
+  // it. Empty: the server's SUPPORT_WA_ID. Never shown on the website, nor given to the AI.
+  adminNumber: whatsappDigits,
   // The catalog website (edited in /admin/storefront). The policies above (delivery, payment, returns) show there too.
   storefront: StorefrontSettingsSchema.default(() => StorefrontSettingsSchema.parse({})),
 });
@@ -76,6 +82,10 @@ type CashTerms = Pick<ShopSettings, "takesOrders" | "paymentAccounts" | "cashOnD
 export const offersCash = (shop: CashTerms): boolean => botTakesOrders(shop) && shop.cashOnDelivery;
 export const offersCashFor = (totalPkr: number, shop: CashTerms): boolean => offersCash(shop) && (shop.codUpToPkr === null || totalPkr <= shop.codUpToPkr);
 export const namesCash = (text: string): boolean => /\bcash\s+on\s+delivery\b|\bcod\b|کیش\s*آن/iu.test(text);
+
+// The chat that gets the bot's alerts: the number saved in the admin, else the one the server is set up with.
+export const adminChat = <Server extends string | undefined>(shop: Pick<ShopSettings, "adminNumber">, server: Server): string | Server =>
+  shop.adminNumber ? `${shop.adminNumber}@c.us` : server;
 
 export const DEFAULT_SHOP_SETTINGS: ShopSettings = ShopSettingsSchema.parse({
   shopName: "Huzaifa Collection",
