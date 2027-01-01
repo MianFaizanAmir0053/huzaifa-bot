@@ -31,7 +31,7 @@ export function NoteForm({ action, note, maxLength = 2000 }: { action: (state: A
       ) : null}
       <Field>
         <FieldLabel className="sr-only" htmlFor="internal-note">Internal note</FieldLabel>
-        <Textarea id="internal-note" name="note" rows={3} maxLength={maxLength} value={typed} onChange={(event) => setTyped(event.target.value)} placeholder="Only you see this. E.g. wants delivery to Multan, call after 6pm." />
+        <Textarea id="internal-note" name="note" rows={3} maxLength={maxLength} value={typed} onChange={(event) => setTyped(event.target.value)} placeholder="Customers never see this. E.g. wants delivery to Multan, call after 6pm." />
       </Field>
       <div className="flex flex-wrap items-center gap-3">
         <Button type="submit" variant="secondary" disabled={pending}>{pending ? "Saving…" : "Save note"}</Button>

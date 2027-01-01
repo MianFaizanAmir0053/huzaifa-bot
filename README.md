@@ -134,7 +134,7 @@ pnpm build
 - **Import** — CSV or pasted lines plus photos, with a preview
 - **Workers' photo page** (`/photos/<key>`, link under Products) — staff add photos and choose the product by name or code, without signing in. Under **Sizes** they note which size the last piece of a product has, where nobody recorded it (`apps/web/src/photos/sizes.ts`). The link only allows adding photos and undoing them within the hour, and noting those sizes and undoing that; making a new one stops the old one
 - **Website** — announcement bar, front-page text, the bot's WhatsApp number for the order buttons, contact links and size guide
-- **Conversations** — who needs a person, message history, lead status, private notes, Resume bot, delete customer data
+- **Conversations** — chats by what they need (needs reply, bot off, bot on), search, replies sent from the shop's number, ready sentences, a bot switch for each chat, private notes, follow-up, delete customer data
 - **WhatsApp** — QR linking, connection status, restart/unlink, the admin number that gets the bot's alerts
 - **Shop info** — delivery, payment, returns, hours, address, delivery charges, whether the bot takes orders and the account numbers for them, tone notes and real example chats the assistant learns its voice from
 

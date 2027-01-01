@@ -68,7 +68,7 @@ Gateway endpoints (HMAC-signed, `x-huzaifa-timestamp` + `x-huzaifa-signature` = 
 - Fill **Admin → Shop info** (delivery, payment, returns, hours, address, delivery charges) and paste 20–30 real chats as tone examples.
 - Run `pnpm --filter @huzaifa/web eval` and keep the score before/after prompt or model changes.
 - Test from a second phone: greeting (bot disclosure appears once), product by name, product by photo, size follow-up ("medium hai?"), sold-out size, "human" → owner alert with wa.me link, owner replies in WhatsApp, bot stays silent, Resume bot in admin, bot answers again.
-- Admin → Conversations shows no red "Last 24 hours" problems.
+- Admin → Conversations shows no red "Problems in the last 24 hours".
 - Change a size's stock to 0 and ask again; the reply must say not in stock.
 - Orders in the chat: under **Admin → Shop info → Orders in the chat** write the account numbers and tick **The bot takes orders and asks for the payment**. From the second phone, ask for a product, pick a size and say you want to order it. The bot asks for the name and address, then sends the total with the delivery charge and the account numbers. Send a picture of a payment: the owner number gets "Payment proof for order #…", and the order is under **Admin → Orders → New**. Write what has arrived in your account and press **Payment received**, then **Dispatched** with a tracking ID; the second phone gets both messages. At the end choose **The parcel came back**, so that the pieces are for sale again.
 - Buying with that switched off: the bot confirms the item and size and says the team will confirm the order there; the owner number gets an alert with "Wants to order: <item>, size <X>" and the product's name, code and price. Asking about delivery gets the charge set in **Shop info** either way.
@@ -95,7 +95,7 @@ Gateway endpoints (HMAC-signed, `x-huzaifa-timestamp` + `x-huzaifa-signature` = 
 | Customers get the "temporary problem" message | Brain unreachable: check Vercel logs; webhook 401 = HMAC mismatch or clock skew, 503 = missing env. |
 | Replies "not delivered" in a chat | WhatsApp not connected at send time; check WhatsApp page. |
 | Support alert failed on a handoff | Same as above; the chat stays paused, call the customer from the Conversations page. |
-| Bot silent for one customer | You (or someone on the bot phone) replied in that chat, so the bot stepped back — press Resume bot; or the chat sent more than 8 messages in a minute. |
+| Bot silent for one customer | You (or someone on the bot phone) replied in that chat, so the bot stepped back — turn "Bot" on at the top of the chat; or the chat sent more than 8 messages in a minute. |
 | "AI errors" in admin | Gemini keys invalid, out of quota, or every model overloaded; the bot answers with keyword rules meanwhile (buyers and order questions go to you). Overloaded models are skipped for 5 minutes, rate-limited ones for 1, used-up daily quotas are rechecked hourly. Each run's model attempts and timings are in `agent_runs.candidate_scores.attempts`. |
 | Website or admin can't load anything | Check that the Supabase project is running: free projects are paused after a week without use, and their address then stops resolving. Restore it in the Supabase dashboard. |
 | The website has no **Chat on WhatsApp** buttons | **Admin → Website** has no WhatsApp number yet: enter the bot's number there. |
