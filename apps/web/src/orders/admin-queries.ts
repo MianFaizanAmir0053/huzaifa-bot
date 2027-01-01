@@ -1,7 +1,7 @@
 import "server-only";
 import { PAGE_SIZE, type Page } from "../catalog/admin/product-list";
 import type { CatalogItem } from "../catalog/search";
-import { NEEDS_PERSON } from "@/conversations/admin-queries";
+import { waitingChatIds } from "@/conversations/admin-queries";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { loadShopSettings } from "@/shop/settings-store";
@@ -103,13 +103,13 @@ async function countIn(tab: OrderTab): Promise<number> {
   return count ?? 0;
 }
 
-// `chats`: how many customers with a new order aren't waiting for a person anyway (conversations/admin-queries.ts,
-// countNeedingHuman), for a number that counts everybody once.
+// `chats`: how many customers with a new order aren't waiting for a reply anyway (conversations/admin-queries.ts), for a
+// number that counts everybody once.
 export async function countWaitingOrders(): Promise<{ new: number; send: number; chats: number }> {
-  const [{ query }, send] = await Promise.all([ordersIn("new", "conversation_id, conversations(state)", { count: "exact" }), countIn("send")]);
-  const { data, count, error } = await query.returns<{ conversation_id: string; conversations: { state: string } | null }[]>();
+  const [{ query }, send, waiting] = await Promise.all([ordersIn("new", "conversation_id", { count: "exact" }), countIn("send"), waitingChatIds()]);
+  const { data, count, error } = await query.returns<{ conversation_id: string }[]>();
   if (error) throw new Error(`Could not count orders: ${error.message || error.code}`);
-  const chats = new Set(data.flatMap((order) => (NEEDS_PERSON.includes(order.conversations?.state ?? "") ? [] : [order.conversation_id])));
+  const chats = new Set(data.map((order) => order.conversation_id).filter((id) => !waiting.has(id)));
   return { new: count ?? data.length, send, chats: chats.size };
 }
 

@@ -2,8 +2,10 @@ import { afterCatalogChange } from "@/catalog/admin/catalog-data";
 import { getPosSecret } from "@/config/env";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { addArrivals } from "@/pos/arrivals";
+import { notePosProblem, type PosProblem } from "@/pos/problem";
 import { receivePosReport } from "@/pos/receive";
-import { savePosReport } from "@/pos/store";
+import type { PosReport } from "@/pos/report";
+import { savePosReport, type SavedPosReport } from "@/pos/store";
 
 export const runtime = "nodejs";
 
@@ -20,11 +22,14 @@ export async function POST(request: Request): Promise<Response> {
   } catch {
     return Response.json({ error: "Server configuration is invalid" }, { status: 503 });
   }
-  return receivePosReport(request, secret, async (report) => {
+  const note = (kind: PosProblem["kind"]) => notePosProblem(supabase, kind);
+  const save = async (report: PosReport): Promise<SavedPosReport> => {
     const saved = await savePosReport(supabase, report);
     if (!saved.ok) return saved;
-    const { sync, productIds } = await addArrivals(supabase, saved.sync);
+    const { sync, productIds, failed } = await addArrivals(supabase, saved.sync);
+    if (failed) await note("arrivals");
     if (productIds.length) afterCatalogChange(productIds);
     return { ok: true, sync };
-  });
+  };
+  return receivePosReport(request, secret, save, note);
 }

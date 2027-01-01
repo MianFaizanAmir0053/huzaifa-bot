@@ -1,11 +1,13 @@
 import "server-only";
+import { cache } from "react";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
+import { timeAgo } from "@/lib/time-ago";
 import { describeSentAs, previewOf, readMark } from "./sent-as";
+import { groupOf, type ChatGroup, type ConversationState } from "./status";
 
-export type ConversationState = "bot_active" | "handoff_requested" | "human_active";
 // Chats that wait for a person, or that one has taken over.
-export const NEEDS_PERSON: readonly string[] = ["human_active", "handoff_requested"] satisfies ConversationState[];
+const WITH_PERSON: readonly string[] = ["human_active", "handoff_requested"] satisfies ConversationState[];
 export type LeadStatus = "new" | "contacted" | "closed";
 
 type ContactRow = {
@@ -17,7 +19,7 @@ type ContactRow = {
   // Added by migration 202609290002; absent on older databases.
   phone_number?: string | null;
 };
-type HandoffRow = { id: string; reason: string; requested_at: string; resolved_at: string | null; notification_error: string | null };
+type HandoffRow = { id: string; reason: string; requested_at: string; accepted_at: string | null; resolved_at: string | null; notification_error: string | null };
 type LeadRow = { id: string; status: LeadStatus; interested_product_ids: string[]; customer_name: string | null; location: string | null; handoff_reason: string | null };
 type MessageRow = {
   id: string;
@@ -30,15 +32,18 @@ type MessageRow = {
   occurred_at: string;
 };
 
-export type ConversationSummary = {
+// One chat in the list. Times are words already ("5 min ago"): the list runs in the browser too, where the clock differs.
+export type ChatSummary = {
   id: string;
-  state: ConversationState;
-  lastMessageAt: string;
-  contactLabel: string;
+  name: string;
   phone: string | null;
-  openHandoff: { reason: string; requestedAt: string; alertFailed: boolean } | null;
-  leadStatus: LeadStatus | null;
+  group: ChatGroup;
+  // Why the customer waits for a person, while they do.
+  reason: string | null;
   preview: string | null;
+  from: "customer" | "bot" | "team" | null;
+  at: string;
+  ago: string;
 };
 
 export function contactPhone(contact: ContactRow): string | null {
@@ -53,54 +58,50 @@ function contactLabel(contact: ContactRow): string {
   return contact.customer_name || contact.display_name || (contactPhone(contact) ? `+${contactPhone(contact)}` : "Unknown customer");
 }
 
-function openHandoff(handoffs: HandoffRow[]) {
-  const open = handoffs.filter((handoff) => !handoff.resolved_at).sort((a, b) => b.requested_at.localeCompare(a.requested_at))[0];
-  return open ? { reason: open.reason, requestedAt: open.requested_at, alertFailed: Boolean(open.notification_error) } : null;
-}
+// The last message that is part of the chat: alerts to the owner ("system") are kept with it, but the customer never saw them.
+type LastMessage = Pick<MessageRow, "direction" | "source" | "text_content" | "content_type" | "occurred_at">;
+type ChatRow = { id: string; state: ConversationState; last_message_at: string; contacts: ContactRow; handoffs: HandoffRow[]; messages: LastMessage[] };
 
-export async function listConversations(filter: "needs_human" | "all"): Promise<ConversationSummary[]> {
+const FROM = { customer: "customer", agent: "bot", human: "team", system: "bot" } as const;
+export const MAX_CHATS = 200;
+
+async function loadChats(onlyWithPerson: boolean): Promise<ChatRow[]> {
   const supabase = await createSupabaseServerClient();
-  const needsHuman = filter === "needs_human";
-  let request = supabase
+  const request = supabase
     .from("conversations")
-    .select(
-      `id, state, last_message_at, contacts(*), handoffs(id, reason, requested_at, resolved_at, notification_error), leads(id, status, interested_product_ids, customer_name, location, handoff_reason), messages(text_content, content_type, occurred_at)${needsHuman ? ", inbound:messages!inner(id)" : ""}`,
-    )
+    .select("id, state, last_message_at, contacts(*), handoffs(id, reason, requested_at, accepted_at, resolved_at, notification_error), messages(direction, source, text_content, content_type, occurred_at)")
+    .neq("messages.source", "system")
     .order("last_message_at", { ascending: false })
     .order("occurred_at", { referencedTable: "messages", ascending: false })
     .limit(1, { referencedTable: "messages" })
-    .limit(100);
-  // Chats the owner started from the shop's phone (family, suppliers) are paused but aren't customers
-  // waiting: only chats where a customer has written count.
-  if (needsHuman) request = request.in("state", NEEDS_PERSON).eq("inbound.direction", "inbound").limit(1, { referencedTable: "inbound" });
-
-  const { data, error } = await request.returns<
-    {
-      id: string;
-      state: ConversationState;
-      last_message_at: string;
-      contacts: ContactRow;
-      handoffs: HandoffRow[];
-      leads: LeadRow[] | LeadRow | null;
-      messages: Pick<MessageRow, "text_content" | "content_type" | "occurred_at">[];
-    }[]
-  >();
+    .limit(MAX_CHATS);
+  const { data, error } = await (onlyWithPerson ? request.in("state", WITH_PERSON) : request).returns<ChatRow[]>();
   if (error) throw new Error(`Could not load conversations: ${error.message}`);
+  return data;
+}
 
-  return data.map((row) => {
-    const lead = Array.isArray(row.leads) ? row.leads[0] : row.leads;
+// The newest chats, and every one that is with the team however old it is. `more`: there are older ones.
+export async function listChats(now = Date.now()): Promise<{ chats: ChatSummary[]; more: boolean }> {
+  const [newest, withPerson] = await Promise.all([loadChats(false), loadChats(true)]);
+  const rows = new Map([...newest, ...withPerson].map((row) => [row.id, row]));
+  const chats = [...rows.values()].map((row): ChatSummary => {
     const last = row.messages[0];
+    const group = groupOf({ state: row.state, handoffs: row.handoffs, lastFrom: last?.direction ?? null });
+    const open = row.handoffs.filter((handoff) => !handoff.resolved_at && !handoff.accepted_at).sort((a, b) => b.requested_at.localeCompare(a.requested_at))[0];
+    const at = last?.occurred_at ?? row.last_message_at;
     return {
       id: row.id,
-      state: row.state,
-      lastMessageAt: row.last_message_at,
-      contactLabel: contactLabel(row.contacts),
+      name: contactLabel(row.contacts),
       phone: contactPhone(row.contacts),
-      openHandoff: openHandoff(row.handoffs),
-      leadStatus: lead?.status ?? null,
+      group,
+      reason: group === "reply" ? (open?.reason ?? null) : null,
       preview: last ? previewOf(last) : null,
+      from: last ? FROM[last.source] : null,
+      at,
+      ago: timeAgo(at, now),
     };
   });
+  return { chats: chats.sort((a, b) => Date.parse(b.at) - Date.parse(a.at)), more: newest.length === MAX_CHATS };
 }
 
 export type ConversationMessage = {
@@ -119,6 +120,7 @@ export type ConversationMessage = {
 export type ConversationDetail = {
   id: string;
   state: ConversationState;
+  group: ChatGroup;
   internalNote: string | null;
   contact: ContactRow & { label: string; phone: string | null };
   lead: (LeadRow & { interestedProducts: { id: string; name: string; sku: string }[] }) | null;
@@ -133,7 +135,7 @@ export async function getConversation(conversationId: string): Promise<Conversat
   const { data, error } = await supabase
     .from("conversations")
     .select(
-      "id, state, internal_note, active_product_id, contacts(*), handoffs(id, reason, requested_at, resolved_at, notification_error), leads(id, status, interested_product_ids, customer_name, location, handoff_reason)",
+      "id, state, internal_note, active_product_id, contacts(*), handoffs(id, reason, requested_at, accepted_at, resolved_at, notification_error), leads(id, status, interested_product_ids, customer_name, location, handoff_reason)",
     )
     .eq("id", conversationId)
     .maybeSingle<{
@@ -181,6 +183,7 @@ export async function getConversation(conversationId: string): Promise<Conversat
   return {
     id: data.id,
     state: data.state,
+    group: groupOf({ state: data.state, handoffs: data.handoffs, lastFrom: messages.findLast((message) => message.source !== "system")?.direction ?? null }),
     internalNote: data.internal_note,
     contact: { ...data.contacts, label: contactLabel(data.contacts), phone: contactPhone(data.contacts) },
     lead: lead ? { ...lead, interestedProducts: lead.interested_product_ids.map((id) => products.get(id)).filter((product) => product !== undefined) } : null,
@@ -203,15 +206,25 @@ export async function getConversation(conversationId: string): Promise<Conversat
   };
 }
 
-export async function countNeedingHuman(): Promise<number> {
+// The chats that need a reply of the team's, as in the list. Once per request: the menu, Today and the orders all ask.
+export const waitingChatIds = cache(async (): Promise<Set<string>> => {
   const supabase = await createSupabaseServerClient();
-  // Same rule as the "Needs a human" list: only chats where a customer has written.
-  const { count } = await supabase
+  const { data, error } = await supabase
     .from("conversations")
-    .select("id, inbound:messages!inner(id)", { count: "exact", head: true })
-    .in("state", NEEDS_PERSON)
-    .eq("inbound.direction", "inbound");
-  return count ?? 0;
+    .select("id, state, handoffs(accepted_at, resolved_at), messages(direction)")
+    .in("state", WITH_PERSON)
+    .neq("messages.source", "system")
+    .order("last_message_at", { ascending: false })
+    .order("occurred_at", { referencedTable: "messages", ascending: false })
+    .limit(1, { referencedTable: "messages" })
+    .limit(MAX_CHATS)
+    .returns<{ id: string; state: ConversationState; handoffs: Pick<HandoffRow, "accepted_at" | "resolved_at">[]; messages: Pick<MessageRow, "direction">[] }[]>();
+  if (error) throw new Error(`Could not count the chats that wait: ${error.message}`);
+  return new Set(data.filter((row) => groupOf({ ...row, lastFrom: row.messages[0]?.direction ?? null }) === "reply").map((row) => row.id));
+});
+
+export async function countNeedingHuman(): Promise<number> {
+  return (await waitingChatIds()).size;
 }
 
 export type RecentProblems = { failedDeliveries: number; aiErrors: number; throttled: number };

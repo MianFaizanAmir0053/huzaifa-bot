@@ -1,6 +1,7 @@
 import { ArrowRight, Check, CircleAlert } from "lucide-react";
 import Link from "next/link";
 import { AutoRefresh } from "./_components/auto-refresh";
+import { CandelaLine } from "@/components/admin/candela-status";
 import { LinkButton } from "@/components/admin/link-button";
 import { PageBody, PageHeader } from "@/components/admin/page-header";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -8,9 +9,9 @@ import { formatPrice } from "@/agent/compose";
 import { requireAdmin } from "@/auth/admin";
 import { loadOverview, type Overview } from "@/dashboard/queries";
 import { timeAgo } from "@/lib/time-ago";
-import { missedWhileOpen } from "@/pos/overview";
+import { loadCandelaStatus } from "@/pos/load-status";
 import type { PosState } from "@/pos/store";
-import { karachiTime, shopStatus, type ShopSettings } from "@/shop/settings";
+import { karachiTime } from "@/shop/settings";
 
 type Fact = { value: string; text: string; href?: string };
 type Check = { done: boolean; label: string; detail: string; href?: string; action?: string };
@@ -37,17 +38,13 @@ function facts(overview: Overview): Fact[] {
   ];
 }
 
-// Candela: is the shop PC still sending, and what does it have that the website doesn't?
-function candelaChecks(pos: PosState, shop: ShopSettings | null): Check[] {
+// What Candela has that the website doesn't. Whether it is connected stands at the top of the page.
+function candelaChecks(pos: PosState): Check[] {
   const href = "/admin/candela";
-  if (!pos.ready || !pos.heardAt) return [{ done: false, label: "Candela not connected", detail: "Stock and prices from the shop don't come in by themselves yet.", href, action: "Open Candela" }];
-  const lastSync = `Last sync ${timeAgo(pos.heardAt)}`;
+  if (!pos.ready || !pos.heardAt) return [];
   const { unmatched, stockDiffers, priceDiffers } = pos.lists;
   const differing = stockDiffers.count + priceDiffers.count;
   return [
-    missedWhileOpen(pos.heardAt, (at) => !shop || shopStatus(shop, at).open)
-      ? { done: false, label: "Nothing comes from Candela", detail: `${lastSync}. The website may show old stock and prices.`, href, action: "Open Candela" }
-      : { done: true, label: "Candela connected", detail: `${lastSync}.` },
     ...(unmatched.inStock ? [{ done: false, label: `${unmatched.inStock} product${unmatched.inStock === 1 ? "" : "s"} in stock not on the website`, detail: "New stock goes online by itself, but these need you: no price in Candela, for example.", href, action: "See which" }] : []),
     ...(differing ? [{ done: false, label: `${differing} difference${differing === 1 ? "" : "s"} from Candela`, detail: "Stock or prices that only you can put right.", href: `${href}?list=${stockDiffers.count ? "stock" : "price"}`, action: "See which" }] : []),
   ];
@@ -64,7 +61,7 @@ function checklist(overview: Overview): Check[] {
         ? { done: true, label: "WhatsApp connected", detail: `${whatsapp.phoneNumber ? `+${whatsapp.phoneNumber}` : "Linked"}${whatsapp.updatedAt ? ` · status checked ${timeAgo(whatsapp.updatedAt)}` : ""}` }
         : { done: false, label: "WhatsApp not connected", detail: overview.whatsappProblem ?? `Now: ${whatsapp?.state ?? "unknown"}. Customers get no replies.`, href: "/admin/whatsapp", action: "Open WhatsApp" },
   );
-  if (pos) checks.push(...candelaChecks(pos, shop));
+  if (pos) checks.push(...candelaChecks(pos));
   if (catalog) {
     checks.push({
       done: catalog.active >= 5,
@@ -130,7 +127,7 @@ function checklist(overview: Overview): Check[] {
 
 export default async function AdminHome() {
   await requireAdmin();
-  const overview = await loadOverview();
+  const [overview, candela] = await Promise.all([loadOverview(), loadCandelaStatus().catch(() => null)]);
   const checks = checklist(overview);
   const todo = checks.filter((check) => !check.done);
   const done = checks.filter((check) => check.done);
@@ -143,6 +140,7 @@ export default async function AdminHome() {
     <PageBody>
       <AutoRefresh intervalMs={30_000} />
       <PageHeader title="Today" description={`Pakistan time ${now.label.slice(4)} · updates every 30 seconds`} />
+      {candela ? <CandelaLine status={candela} /> : null}
 
       <section aria-label="At a glance" className="flex flex-col">
         {first ? (

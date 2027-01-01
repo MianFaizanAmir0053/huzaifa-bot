@@ -68,7 +68,7 @@ Gateway endpoints (HMAC-signed, `x-huzaifa-timestamp` + `x-huzaifa-signature` = 
 - Fill **Admin → Shop info** (delivery, payment, returns, hours, address, delivery charges) and paste 20–30 real chats as tone examples.
 - Run `pnpm --filter @huzaifa/web eval` and keep the score before/after prompt or model changes.
 - Test from a second phone: greeting (bot disclosure appears once), product by name, product by photo, size follow-up ("medium hai?"), sold-out size, "human" → owner alert with wa.me link, owner replies in WhatsApp, bot stays silent, Resume bot in admin, bot answers again.
-- Admin → Conversations shows no red "Last 24 hours" problems.
+- Admin → Conversations shows no red "Problems in the last 24 hours".
 - Change a size's stock to 0 and ask again; the reply must say not in stock.
 - Orders in the chat: under **Admin → Shop info → Orders in the chat** write the account numbers and tick **The bot takes orders and asks for the payment**. From the second phone, ask for a product, pick a size and say you want to order it. The bot asks for the name and address, then sends the total with the delivery charge and the account numbers. Send a picture of a payment: the owner number gets "Payment proof for order #…", and the order is under **Admin → Orders → New**. Write what has arrived in your account and press **Payment received**, then **Dispatched** with a tracking ID; the second phone gets both messages. At the end choose **The parcel came back**, so that the pieces are for sale again.
 - Buying with that switched off: the bot confirms the item and size and says the team will confirm the order there; the owner number gets an alert with "Wants to order: <item>, size <X>" and the product's name, code and price. Asking about delivery gets the charge set in **Shop info** either way.
@@ -95,7 +95,7 @@ Gateway endpoints (HMAC-signed, `x-huzaifa-timestamp` + `x-huzaifa-signature` = 
 | Customers get the "temporary problem" message | Brain unreachable: check Vercel logs; webhook 401 = HMAC mismatch or clock skew, 503 = missing env. |
 | Replies "not delivered" in a chat | WhatsApp not connected at send time; check WhatsApp page. |
 | Support alert failed on a handoff | Same as above; the chat stays paused, call the customer from the Conversations page. |
-| Bot silent for one customer | You (or someone on the bot phone) replied in that chat, so the bot stepped back — press Resume bot; or the chat sent more than 8 messages in a minute. |
+| Bot silent for one customer | You (or someone on the bot phone) replied in that chat, so the bot stepped back — turn "Bot" on at the top of the chat; or the chat sent more than 8 messages in a minute. |
 | "AI errors" in admin | Gemini keys invalid, out of quota, or every model overloaded; the bot answers with keyword rules meanwhile (buyers and order questions go to you). Overloaded models are skipped for 5 minutes, rate-limited ones for 1, used-up daily quotas are rechecked hourly. Each run's model attempts and timings are in `agent_runs.candidate_scores.attempts`. |
 | Website or admin can't load anything | Check that the Supabase project is running: free projects are paused after a week without use, and their address then stops resolving. Restore it in the Supabase dashboard. |
 | The website has no **Chat on WhatsApp** buttons | **Admin → Website** has no WhatsApp number yet: enter the bot's number there. |
@@ -172,13 +172,25 @@ Candela has no sizes, so a product without recorded ones says "Ask us". When one
 - A worker can undo it while the piece is there. Once a customer has ordered it, only you can change it (the product's page), because the customer has to be told.
 - Nobody can notice one case: the piece is sold and another one arrives between two reports, or while the shop PC is off. Candela still says 1, and the old size stays until a worker undoes it.
 
+**Is it working?** The menu shows it next to **Candela** on every admin page, with the time of the last update, and **Today** in its first line. On a phone, the top bar shows a warning sign when something is wrong. It looks again every minute.
+
+| It says | What it means |
+| --- | --- |
+| Candela connected | Reports come in. |
+| Candela paused | No report for 15 minutes or more, outside the hours in **Shop info**. Normal. |
+| No updates from Candela | No report for 15 minutes or more while the shop was open: the shop PC is off, signed out or offline, or the program there can't read Candela. The website can't tell which; the program's log can. |
+| Candela's key is wrong | The shop PC signs with another key than `POS_SYNC_SECRET`. Open `install.cmd` there again. |
+| The website's Candela key is missing | Set `POS_SYNC_SECRET` and redeploy. |
+| Candela's reports can't be read, or can't be saved | The program there is older than the website, or the database didn't answer. |
+| New products can't be added | Stock and prices are saved, the new products aren't yet. The next report tries again. |
+
 **Admin → Candela** shows what is still missing before the first report. After it: when the shop PC last reported, when that last changed something, and what a person has to look at.
 
 - **Missing**: in stock in Candela, but it couldn't go online by itself. Once Candela has the name and the price, it does, with the next report. **Add** makes a draft with what Candela knows, for you to complete and publish; **Add all as drafts** does the whole list. Customers don't see drafts.
 - **Stock differs**: one code in Candela for several sizes here. Set those sizes by hand.
 - **Price differs**: the sizes of one product have different prices in Candela, or Candela has no price.
 
-**Today** counts them, and says "Nothing comes from Candela" when a quarter of an hour passed without a report while the shop was open (the hours in **Shop info**). With the PC off the website keeps the stock and prices it has.
+**Today** counts them. With the PC off the website keeps the stock and prices it has.
 
 **The log** is `%LOCALAPPDATA%\candela-sync\log.txt` on the shop PC. A problem is in it once, and "Works." when it is over; whatever changed in between is sent then.
 

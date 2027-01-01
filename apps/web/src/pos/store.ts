@@ -90,6 +90,13 @@ export async function readPosState(supabase: SupabaseClient, listed: number | nu
   return { ready: true, heardAt: sync.data?.heard_at ?? null, changedAt: sync.data?.changed_at ?? null, lists: report.data as PosReportLists };
 }
 
+// Just when the shop PC last reported. Null: never, or the migration isn't applied.
+export async function readPosHeardAt(supabase: SupabaseClient): Promise<string | null> {
+  const { data, error } = await supabase.from("pos_sync").select("heard_at").maybeSingle<{ heard_at: string }>();
+  if (error && !isMissingSchema(error)) throw new Error(`Could not read when the till last reported: ${error.message}`);
+  return data?.heard_at ?? null;
+}
+
 async function readAll<Row>(what: string, read: Parameters<typeof readPages<Row>>[0]): Promise<Row[]> {
   const { data, error } = await readPages(read);
   if (error) throw new Error(`Could not read ${what}: ${error.message}`);

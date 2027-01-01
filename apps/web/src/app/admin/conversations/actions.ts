@@ -3,6 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireAdmin } from "@/auth/admin";
+import { MAX_REPLY, replyAsTeam, type Replied } from "@/conversations/reply";
+import { sendGatewayMessage } from "@/gateway/admin-client";
 import { NOTE_CHANGED, noteToSave } from "@/lib/note-text";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
@@ -15,17 +17,40 @@ function refresh(conversationId: string) {
   revalidatePath("/admin", "layout");
 }
 
-export async function resumeBot(conversationId: string): Promise<ActionState> {
+// On: the bot answers again, and whatever the customer waited for counts as settled. Off: only the team answers.
+export async function setBot(conversationId: string, on: boolean): Promise<ActionState> {
   await requireAdmin();
   const supabase = await createSupabaseServerClient();
+  if (on !== true) {
+    const { data, error } = await supabase.from("conversations").update({ state: "human_active" }).eq("id", conversationId).select("id");
+    if (error || !data?.length) {
+      console.error("Turning the bot off failed", { conversationId, code: error?.code, message: error?.message });
+      return { error: "The bot couldn't be turned off. Try again." };
+    }
+    refresh(conversationId);
+    return { message: "Bot is off in this chat. You answer now." };
+  }
   // Atomic in the database: resolves open handoffs and sets the chat back to bot_active.
   const { error } = await supabase.rpc("resume_bot", { p_conversation_id: conversationId });
   if (error) {
     console.error("Resume bot failed", { conversationId, code: error.code, message: error.message });
-    return { error: error.code === "PGRST202" ? "Database is missing the resume_bot function. Apply the latest migration." : "Could not resume the bot." };
+    return { error: error.code === "PGRST202" ? "Database is missing the resume_bot function. Apply the latest migration." : "The bot couldn't be turned on. Try again." };
   }
   refresh(conversationId);
-  return { message: "Bot resumed. It will answer this customer's next message." };
+  return { message: "Bot is on. It answers this customer's next message." };
+}
+
+export async function sendReply(conversationId: string, text: string): Promise<Replied> {
+  await requireAdmin();
+  const words = typeof text === "string" ? text.trim() : "";
+  if (!words) return { sent: false, error: "Write something first." };
+  if (words.length > MAX_REPLY) return { sent: false, error: `That's too long for one message. Keep it under ${MAX_REPLY} characters.` };
+  const supabase = await createSupabaseServerClient();
+  const { data } = await supabase.from("conversations").select("contacts(whatsapp_chat_id)").eq("id", conversationId).maybeSingle<{ contacts: { whatsapp_chat_id: string } | null }>();
+  if (!data?.contacts) return { sent: false, error: "This chat isn't there any more." };
+  const replied = await replyAsTeam(createSupabaseServiceClient(), { conversationId, chatId: data.contacts.whatsapp_chat_id }, words, sendGatewayMessage);
+  refresh(conversationId);
+  return replied;
 }
 
 export async function saveInternalNote(conversationId: string, _previous: ActionState, formData: FormData): Promise<ActionState> {
