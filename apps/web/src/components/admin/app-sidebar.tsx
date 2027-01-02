@@ -1,6 +1,6 @@
 "use client";
 
-import { Boxes, ChartColumn, CircleUser, ExternalLink, FileUp, Globe, House, LogOut, MessageSquare, NotebookPen, Package, ScanBarcode, Shirt, Store, Users, X } from "lucide-react";
+import { Boxes, ChartColumn, CircleQuestionMark, CircleUser, ExternalLink, FileUp, Globe, House, LogOut, MessageSquare, NotebookPen, Package, ScanBarcode, Shirt, Store, Users, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ComponentProps, ComponentType, ReactNode } from "react";
@@ -25,6 +25,7 @@ const NAV: NavItem[][] = [
   [
     { href: "/admin/products", label: "Products", icon: Shirt },
     { href: "/admin/facts", label: "Product facts", icon: NotebookPen },
+    { href: "/admin/questions", label: "Bot didn't know", icon: CircleQuestionMark },
     { href: "/admin/inventory", label: "Inventory", icon: Boxes },
     { href: "/admin/import", label: "Import", icon: FileUp },
     { href: "/admin/candela", label: "Candela", icon: ScanBarcode },
