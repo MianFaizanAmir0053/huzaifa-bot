@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ProductFactsSchema } from "../catalog/facts";
 
 const text = (max: number) => z.string().trim().max(max).default("");
 
@@ -69,6 +70,8 @@ export const ShopSettingsSchema = z.object({
   // The team's own WhatsApp (edited in /admin/whatsapp). The bot's alerts go there, and it answers nobody who writes from
   // it. Empty: the server's SUPPORT_WA_ID. Never shown on the website, nor given to the AI.
   adminNumber: whatsappDigits,
+  // What the shop knows about its pieces and the till doesn't record (edited in /admin/facts).
+  productFacts: ProductFactsSchema,
   // The catalog website (edited in /admin/storefront). The policies above (delivery, payment, returns) show there too.
   storefront: StorefrontSettingsSchema.default(() => StorefrontSettingsSchema.parse({})),
 });

@@ -86,6 +86,14 @@ export const FABRIC_CONCEPTS: ConceptTable = {
   wool: ["wool", "woolen", "woollen", "oon", "karandi"],
   velvet: ["velvet", "makhmal"],
   denim: ["denim", "jeans"],
+  fleece: ["fleece", "flees", "fleese", "fleec", "flece", "فلیس"],
+  leather: ["leather", "chamra", "chamre", "لیدر", "چمڑا", "چمڑے"],
+  corduroy: ["corduroy", "cordroy", "corduray"],
+  polyester: ["polyester"],
+  nylon: ["nylon"],
+  terry: ["terry"],
+  sherpa: ["sherpa"],
+  parachute: ["parachute"],
 };
 
 // Words that carry no product meaning in chat ("bhai, apke paas ... hai?").
@@ -137,6 +145,8 @@ const STOP_WORD_LIST = [
   "delivery", "deliver", "delivered", "charge", "charges", "shipping", "courier", "cod", "payment", "payments", "pay", "advance", "address", "location", "shop", "dukan", "dukaan", "store",
   "din", "day", "days", "when", "where", "kidhar", "time", "timing", "timings", "city", "bta", "btado", "batado", "btaen", "btaye",
   "saal", "sal", "year", "years", "yrs", "age", "umar", "umr", "beta", "bete", "betay", "beti", "chal", "chalo", "chalen", "chalein", "chalega", "chalegi",
+  // "Mera kehna tha ke ... mein se bana dein", "brown shades mein", "Nike ka logo".
+  "kehna", "keh", "kaha", "bola", "matlab", "mean", "tha", "thi", "thay", "karein", "karen", "krein", "karain", "kren", "bana", "banao", "bna", "shade", "shades", "logo", "logos", "لوگو", "شیڈ", "شیڈز", "کہنا", "کہا", "مطلب", "بنا",
   "all", "other", "more", "from", "as", "so", "now", "today", "tell", "know", "let", "we", "our", "his", "her", "details", "different", "another", "something", "else",
   // Sizes are read separately; they are not product words.
   "xxs", "xs", "s", "m", "l", "xl", "xxl", "xxxl", "small", "medium", "large", "extra", "free",
@@ -264,6 +274,13 @@ export function sameFamily(families: readonly (readonly string[])[], a: string, 
 
 export function isStopWord(token: string): boolean {
   return STOP_WORDS.has(token) || STOP_WORDS.has(fold(token));
+}
+
+// The colours that a few words name and nothing else ("available in black"), not "white stripes".
+export function coloursSaid(words: string): string[] {
+  const telling = tokenize(words).filter((token) => !isStopWord(token));
+  const colours = telling.map(colorOf);
+  return colours.every((colour) => colour !== undefined) ? colours : [];
 }
 
 // Canonical form used for free-text overlap: concepts collapse synonyms, other words are folded.

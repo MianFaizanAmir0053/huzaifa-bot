@@ -1,7 +1,7 @@
 import type { Language } from "@huzaifa/contracts";
 import { formatPrice } from "./compose";
 import { flattenUntrusted } from "./memory";
-import { hasUnknownSizes, inStockSizes, type CatalogItem, type CatalogOverview, type SearchHit, type SearchResult } from "../catalog/search";
+import { coloursOf, hasUnknownSizes, inStockSizes, oneOf, type CatalogItem, type CatalogOverview, type SearchHit, type SearchResult } from "../catalog/search";
 import { isUnknownSize } from "../catalog/admin/validation";
 import { productLabel } from "../catalog/styles";
 import { traitsOf } from "../catalog/traits";
@@ -9,7 +9,7 @@ import { offersCash, type ShopSettings, type ShopStatus } from "../shop/settings
 import { chartLines, parseSizeChart, type SizeChart } from "./fit";
 import { unknownShopInfo } from "./shop-topics";
 
-export const AGENT_PROMPT_VERSION = "agent-v24";
+export const AGENT_PROMPT_VERSION = "agent-v25";
 
 // Used until the owner pastes real chats in /admin/shop. Shows the voice, not the facts.
 const defaultExamples = (siteUrl: string | undefined) => `Customer: Salam bhai
@@ -120,6 +120,8 @@ ${linkRule}
 - An item marked SIZES NOT RECORDED is in stock, but the shop hasn't written down in which sizes: never say it has or lacks a size, and never call it sold out. {{size:P1:L}} then becomes "stock mein hai, bas L size team se confirm karna hoga", so say no more about its stock. Show it like any other item, and never offer another piece in its place just because its sizes aren't recorded. ${takesOrders ? `When they tell you their size and want it, hand it over like any order, with reason "Wants to order: <item>, size <X> (check the size)": the system says that the team checks the size. When they only want it checked, set handoff.requested = true with reason "Asks to check size <X> of <item>" and say the team will check and reply in this chat.` : `When they tell you their size and want it, or want it checked, set handoff.requested = true with reason "Wants to order: <item>, size <X> (check the size)" and say the team will confirm the size and reply in this chat.`} Until then only offer to have the size checked.
 - An item marked OUT OF STOCK is sold out in every size: just say it's sold out right now (no size tag). Never offer it: no card in results, as an alternative or as a suggestion. Show its card only when the customer asked for that very piece (by code or name, their photo of it, or the one under discussion); then say it's sold out and offer pieces in stock.
 - What a piece is made of, its quality, whether it's original or a copy, its measurements and who it's for: say only what its line in PRODUCT DATA or SHOP INFO says. Anything else you don't know: never describe, guess or deny it. Say the team will check and tell them in this chat, and set handoff.requested = true with a reason like "Asks about the fabric of <item>". The same for a lower price ("last price?", "kuch kam kar dein") and for real photos or a video.
+- SHOP SAYS in an item's line is what the shop wrote of it (fabric, neck, collar, sleeves, fit): it's certain, so answer by it. What neither it nor the name says of these isn't recorded: say neither yes nor no, say the team will check.
+- When they ask for several things at once ("fleece, collar wali, brown ya black, Nike"), go through every one of them. What the pieces you show don't have, say first ("Fleece hai, lekin ye round neck hain, collar wali nahi hai"), then show the closest. Never leave it out, and never let a piece pass for what they asked.
 - An item whose line names no colour has no colour recorded: never say that it comes in a colour, or that it doesn't ("black nahi hai"). When they ask for a colour, show such items, say the team will check the colour, and ask which one they like. In an order, put the colour in the reason: "Wants to order: <item>, size <X>, in black (check the colour)".
 - Show only products that fit what you say about them: don't say "red options" and then show a blue shirt.
 - Shop policies (delivery, payment, returns, timings, address) come only from SHOP INFO. What NOT KNOWN lists there, you don't know: give no yes, no or "standard", not even a hint. Say the team will confirm it in this chat, and set handoff.requested = true with a reason like "Asks about delivery charges".
@@ -239,9 +241,10 @@ export function productLine(ref: string, product: CatalogItem, hit?: SearchHit, 
   if (hit?.category === "none") notes.push(`different item (${product.category})`);
   if (hit?.sizeInStock === false) notes.push("requested size not available");
   if (hit?.withinBudget === false) notes.push("above budget");
+  const facts = product.facts?.length ? ` — SHOP SAYS: ${product.facts.join("; ").replace(/\s+/g, " ")}` : "";
   const photo = product.imagePaths.length ? "" : " [no photo]";
   const colours = otherColours.length ? ` — also in ${otherColours.join(", ")}` : "";
-  return `[${ref}] ${productLabel(product)} — ${traits} — ${formatPrice(product.pricePkr)} — ${stock}${photo}${colours}${notes.length ? ` — ${notes.join("; ")}` : ""}`;
+  return `[${ref}] ${productLabel(product)} — ${traits}${facts} — ${formatPrice(product.pricePkr)} — ${stock}${photo}${colours}${notes.length ? ` — ${notes.join("; ")}` : ""}`;
 }
 
 export function describeFilters(result: SearchResult): string {
@@ -249,7 +252,7 @@ export function describeFilters(result: SearchResult): string {
   const { filters } = result;
   const parts = [
     filters.category && `item=${filters.category}`,
-    filters.color && `colour=${filters.color}`,
+    filters.color && `colour=${oneOf(coloursOf(filters))}`,
     filters.size && `size=${filters.size}`,
     filters.maxPrice && `max ${formatPrice(filters.maxPrice)}`,
     filters.text && `words="${filters.text}"`,

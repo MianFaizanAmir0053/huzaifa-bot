@@ -28,6 +28,20 @@ const maroonKameez = item({ name: "Maroon Kameez", category: "kameez", color: "m
 const blackAbaya = item({ name: "Nida Abaya", category: "abaya", color: "black", variants: [{ size: "L", normalizedSize: "L", stockQty: 0 }] });
 const catalog = [blueShirt, redKurta, greenKurta, maroonKameez, blackAbaya];
 
+describe("several colours, a neck and a fabric in one message", () => {
+  it("keeps every colour, and reads a neck as one wish", () => {
+    expect(extractFilters("round neck shirt brown, green ya black mein")).toEqual({ category: "shirt", color: "brown", moreColors: ["green", "black"], text: "round neck" });
+    // Two words for one garment, not a zipper.
+    expect(extractFilters("half zipper sweater").category).toBe("sweater");
+  });
+
+  it("finds a piece in any of the colours", () => {
+    const found = (text: string) => searchCatalog(catalog, extractFilters(text), 5).matches.map(({ product }) => product.name);
+    expect(found("kurta black ya green")).toEqual(["Emerald Lawn Kurta"]);
+    expect(found("red ya green kurta").sort()).toEqual(["Emerald Lawn Kurta", "Ruby Kurta"]);
+  });
+});
+
 describe("a size in a message", () => {
   it.each([
     ["H&M hoodie hai?", undefined], ["h and m hoodie", undefined], ["H & M jacket", undefined], ["H&M hoodie L size", "L"], ["M size H&M hoodie", "M"], ["M&S sweater", undefined], ["M&S size hai?", "S"],

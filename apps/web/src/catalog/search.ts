@@ -11,6 +11,7 @@ import {
   sameFamily,
   tokenize,
 } from "./vocabulary";
+import { readLooks } from "./looks";
 import { traitsOf } from "./traits";
 import { brandPlaces, garmentsOf, isAudienceTerm, isGenericTerm, readWords, saidForAll, termScore, wordsOf, type Term } from "./words";
 
@@ -33,6 +34,8 @@ export type CatalogItem = {
   variants: { size: string; normalizedSize: string; stockQty: number; last?: true; setAside?: { counted: number; orders: readonly { id: string; number: number; quantity: number }[] } }[];
   imagePaths: string[];
   aiText: string;
+  // What the shop's own lines say of it (catalog/facts.ts): "Round neck, no collar".
+  facts?: readonly string[];
   // Colour group (products.style_group): the other colours of the same design share it. Null for a design in one colour,
   // undefined while the storefront migration that adds it isn't applied.
   styleGroup?: string | null;
@@ -42,9 +45,15 @@ export type SearchFilters = {
   text?: string;
   category?: string;
   color?: string;
+  // "Brown, green ya black": any of them will do. Only with `color`, the first one.
+  moreColors?: string[];
   size?: string;
   maxPrice?: number;
 };
+
+export const coloursOf = (filters: SearchFilters): string[] => (filters.color ? [filters.color, ...(filters.moreColors ?? [])] : []);
+// "brown, green or black"
+export const oneOf = (names: readonly string[]): string => names.join(", ").replace(/, ([^,]*)$/, " or $1");
 
 export type MatchKind = "exact" | "near" | "none";
 
@@ -59,7 +68,8 @@ export type SearchHit = {
   withinBudget: boolean | null;
   // Free-text words shared with the product.
   wordOverlap: number;
-  // Of those, the ones that say which product (a brand, a model, a fabric), not "new" or "style".
+  // Of those, the ones that say which product (a brand, a model, a fabric), not "new" or "style". A neck or sleeves count
+  // half: "fleece with a collar" is fleece first.
   tellingWords: number;
 };
 
@@ -139,8 +149,8 @@ function normalizeConcept(value: string | undefined, resolve: (token: string) =>
 export function scoreProduct(item: CatalogItem, filters: SearchFilters, terms: readonly Term[] = [], comesIn?: SearchOptions["comesIn"]): SearchHit {
   const profile = profileOf(item);
   const category = matchKind(normalizeConcept(filters.category, categoryOf), profile.categories, CATEGORY_FAMILIES);
-  const wantedColour = normalizeConcept(filters.color, colorOf);
-  const color = wantedColour && hasUnknownColour(item) ? "unknown" : matchKind(wantedColour, profile.colors, COLOR_FAMILIES);
+  const shades = coloursOf(filters).map((colour) => matchKind(normalizeConcept(colour, colorOf), profile.colors, COLOR_FAMILIES));
+  const color = shades[0] && hasUnknownColour(item) ? "unknown" : (shades.find((kind) => kind === "exact") ?? shades.find((kind) => kind === "near") ?? shades[0] ?? null);
   const inTheirs = comesIn?.(item);
   const known = inTheirs !== undefined ? inTheirs : filters.size ? hasSizeInStock(item, filters.size) || (hasUnknownSizes(item) ? null : false) : undefined;
   const sizeInStock = known ?? null;
@@ -164,7 +174,7 @@ export function scoreProduct(item: CatalogItem, filters: SearchFilters, terms: r
   if (shared.some((term) => (term.kind === "season" && termScore(item, term) > 1) || (term.kind === "audience" && termScore(item, term) > 3))) score += 0.5;
   score += isInStock(item) ? 0.5 : -1;
 
-  return { product: item, score, category, color, sizeInStock, withinBudget, wordOverlap: overlap, tellingWords: shared.filter((term) => !isGenericTerm(term)).length };
+  return { product: item, score, category, color, sizeInStock, withinBudget, wordOverlap: overlap, tellingWords: shared.reduce((sum, term) => sum + (isGenericTerm(term) ? 0 : term.kind === "look" ? 0.5 : 1), 0) };
 }
 
 function isMatch(hit: SearchHit, filters: SearchFilters): boolean {
@@ -201,10 +211,15 @@ function readText(items: readonly CatalogItem[], filters: SearchFilters): { filt
   const { terms, unknown, corrected } = readWords(items, filters.text, { garmentNamed: Boolean(filters.category?.trim()) && filters.category !== "kids" });
   const known = terms.filter((term) => !unknown.includes(term));
   const garment = corrected && !filters.category ? known.findLast((term) => term.kind === "category") : undefined;
-  const unknownWords = unknown.filter((term) => !isGenericTerm(term)).map((term) => term.value);
+  const unknownWords = unknown.filter((term) => !isGenericTerm(term)).map((term) => (term.kind === "look" ? term.typed : term.value));
   if (!garment) return { filters, terms: known, unknownWords };
   return { filters: { ...filters, category: garment.value }, terms: known.filter((term) => term !== garment), unknownWords };
 }
+
+// "Shirt" is what many call anything worn on top: when they name a fabric, a neck or sleeves ("fleece shirts"), these count
+// as shirts too, as far as they have it.
+const CALLED_SHIRT = ["tshirt", "polo", "sweatshirt"];
+const saysHow = (term: Term): boolean => term.kind === "look" || (term.kind === "word" && Boolean(fabricOf(term.value)));
 
 // Equally good matches: what adults wear before kids' pieces, which would have been asked for, then the one the shop has
 // most of.
@@ -219,7 +234,9 @@ export function searchCatalog(items: readonly CatalogItem[], asked: SearchFilter
     })
     .sort((a, b) => b.score - a.score || forKids(a) - forKids(b) || byStock(a.product, b.product) || a.product.name.localeCompare(b.product.name));
   const hits = styleOf ? firstOfEach(scored, (hit) => styleOf(hit.product)) : scored;
-  const possible = hits.filter((hit) => isMatch(hit, filters));
+  const how = normalizeConcept(filters.category, categoryOf) === "shirt" ? terms.filter(saysHow) : [];
+  const calledShirt = (hit: SearchHit) => CALLED_SHIRT.some((kind) => profileOf(hit.product).categories.has(kind)) && how.some((term) => termScore(hit.product, term) > 0) && isMatch({ ...hit, category: null }, filters);
+  const possible = hits.filter((hit) => isMatch(hit, filters) || calledShirt(hit));
   // Pieces whose colour isn't recorded only when none is known to have it; a kind must be named, or they'd be anything.
   const sure = possible.filter((hit) => hit.color !== "unknown");
   const fitting = sure.length || !filters.category?.trim() ? sure : possible;
@@ -356,13 +373,21 @@ export function extractFilters(message: string): SearchFilters {
   const filters: SearchFilters = {};
   // "Green Coast hoodie" names a brand, not a colour.
   const ofBrand = brandPlaces(tokens);
+  // "Round neck", "half zipper": one wish each, whatever its words mean alone.
+  const looks = readLooks(tokens.map((token, at) => (ofBrand.has(at) ? "" : token)));
+  const ofLook = new Set([...looks].flatMap(([at, { length }]) => Array.from({ length }, (_, word) => at + word)));
+  const colours = new Set<string>();
   for (const [at, token] of tokens.entries()) {
-    if (!ofBrand.has(at)) filters.color ??= colorOf(token);
+    const colour = ofBrand.has(at) || ofLook.has(at) ? undefined : colorOf(token);
+    if (colour) colours.add(colour);
     // The garment is usually the last noun ("dress shirt", "lawn ka jora", "red kurta").
     const garment = categoryOf(token);
     // "Jackets for kids" asks for jackets.
-    if (garment && !(garment === "kids" && filters.category)) filters.category = garment;
+    if (garment && !((garment === "kids" || ofLook.has(at)) && filters.category)) filters.category = garment;
   }
+  const [first, ...others] = colours;
+  if (first) filters.color = first;
+  if (others.length) filters.moreColors = others;
   const sizeValue = findSize(text);
   if (sizeValue) filters.size = normalizeSize(sizeValue);
   const price = text.match(PRICE_PATTERN);
@@ -373,7 +398,11 @@ export function extractFilters(message: string): SearchFilters {
   const byWaist = ["jeans", "shalwar", "shorts"].includes(filters.category ?? "") || (!filters.category && tokens.some(isModel));
   const waist = byWaist ? tokens.find((token) => /^(?:2[6-9]|3\d|4[0-6])$/.test(token)) : undefined;
   if (waist) filters.size ??= normalizeSize(waist);
-  const words = tokens.filter((token, at) => !isStopWord(token) && (ofBrand.has(at) || !colorOf(token)) && !categoryOf(token) && (!/^\d+$/.test(token) || isModel(token)));
+  const isWord = (token: string, at: number) => !isStopWord(token) && (ofBrand.has(at) || !colorOf(token)) && !categoryOf(token) && (!/^\d+$/.test(token) || isModel(token));
+  const words = tokens.flatMap((token, at) => {
+    const said = looks.get(at);
+    return said ? tokens.slice(at, at + said.length) : !ofLook.has(at) && isWord(token, at) ? [token] : [];
+  });
   // "Kids jeans", "jeans jacket": the last word is the garment, the first says which kind.
   if (filters.category !== "kids" && tokens.some((token) => categoryOf(token) === "kids")) words.push("kids");
   if (filters.category !== "jeans" && filters.category !== "kids" && tokens.some((token) => categoryOf(token) === "jeans")) words.push("denim");
@@ -424,7 +453,8 @@ export function separateAsks(text: string): Ask[] {
   const said = new Set(tokens.filter(saidForAll));
   const forAll = [...(said.size === 1 ? said : []), ...(tokens.some((token) => categoryOf(token) === "kids") ? ["kids"] : [])];
   return different.slice(0, 3).map(({ asked, filters }) => {
-    const words = [...new Set([...(filters.text?.split(" ") ?? []), ...forAll])].join(" ");
+    const own = filters.text?.split(" ") ?? [];
+    const words = [...own, ...forAll.filter((word) => !own.includes(word))].join(" ");
     return { asked, filters: { ...filters, ...(words ? { text: words } : {}), ...(maxPrice ? { maxPrice: filters.maxPrice ?? maxPrice } : {}) } };
   });
 }

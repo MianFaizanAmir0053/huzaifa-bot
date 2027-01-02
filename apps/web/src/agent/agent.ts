@@ -4,6 +4,7 @@ import { GeminiError, generateGeminiJson, type GeminiAttempt, type GeminiPart, t
 import { isUnknownSize } from "../catalog/admin/validation";
 import { browseCatalog, isInStock, searchCatalog, type CatalogItem, type SearchOptions } from "../catalog/search";
 import { productLabel, type StyleIndex } from "../catalog/styles";
+import { claimsAny, gapLine, gapsAmongKinds, gapsOf, honest, untold, wishLabel, type Wish } from "../catalog/wishes";
 import { namedAt, nameWords, productsIn } from "../catalog/words";
 import { amountsIn, composeReply, promisesCards, publishedLinks, refFor, withoutOrderLinks, withoutPromises, type ComposeInput, type ComposeResult, type ProductRefs } from "./compose";
 import { clearLanguage, hasRomanUrdu } from "./fallback";
@@ -123,6 +124,10 @@ export type AgentInput = {
   isFor?: { who: string; fits: (piece: CatalogItem) => boolean };
   // The colour they ask for, when it isn't recorded for the pieces that fit: neither a yes nor a no.
   colourToCheck?: string;
+  // What they want it to be besides its kind, colour and size ("fleece", "collar wali", "Nike"): what the pieces it shows
+  // don't have of that, or what isn't recorded, the reply says (catalog/wishes.ts).
+  wishes?: readonly Wish[];
+  severalKinds?: boolean;
   // The pieces their message is about, when that's certain: the card it replies to, "doosri wali", "3000 wali".
   means?: readonly CatalogItem[];
   // The one piece the chat is about.
@@ -192,7 +197,7 @@ async function runTool(call: ToolCall, input: AgentInput): Promise<string> {
     const product = input.refs.byRef.get(call.product_id.trim().toUpperCase());
     if (!product) return `get_product(${call.product_id}): no such product ref.`;
     const sizes = product.variants.map((variant) => (isUnknownSize(variant.size) ? (variant.stockQty > 0 ? "in stock, but not recorded in which sizes" : "sold out") : `${variant.size}: ${variant.stockQty > 0 ? "available" : "sold out"}`)).join(", ") || "no sizes listed";
-    return `get_product(${call.product_id}):\n${productLine(call.product_id.toUpperCase(), product, undefined, colours(product))}\nDescription: ${product.description || "-"}\nFabric: ${product.material || "-"}\nTags: ${[...product.styleTags, ...product.aliases].join(", ") || "-"}\nSizes: ${sizes}`;
+    return `get_product(${call.product_id}):\n${productLine(call.product_id.toUpperCase(), product, undefined, colours(product))}\nDescription: ${product.description || "-"}\nFabric: ${product.material || "-"}\nShop says: ${product.facts?.join("; ") || "-"}\nTags: ${[...product.styleTags, ...product.aliases].join(", ") || "-"}\nSizes: ${sizes}`;
   }
   if (call.name === "browse_catalog") {
     const overview = browseCatalog(input.catalog, call.category || undefined, 6, options);
@@ -407,7 +412,9 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
     // Whether a piece is in stock is never left to the team (stock.ts). Below an order the system says it; any other reply
     // is written once more, and when it still does, that is taken out.
     const onlyStock = toTeam && !buys && asksOnlyStock(reason, input.refs.byRef.values());
-    const stockOpen = !input.picture && !input.colourToCheck && !input.askTeam && !/\b(?:colou?r|bulk|wholesale)\b/i.test(reason) && (onlyStock || leavesStockOpen(output.messages));
+    // "Collar ka team check kar legi" is no word about stock.
+    const leavesWish = input.wishes?.some((wish) => !untold(output.messages.join("\n"), [{ wish, state: "unsure" }]).length) ?? false;
+    const stockOpen = !input.picture && !input.colourToCheck && !leavesWish && !input.askTeam && !/\b(?:colou?r|bulk|wholesale)\b/i.test(reason) && (onlyStock || leavesStockOpen(output.messages));
     const ofStock = !stockOpen || soldOut.length ? [] : buys ? (input.bought?.(reason) ?? []) : spokenOf(output, input);
     const cutsStock = ofStock.length > 0 && (buys || !canRewrite);
     if (cutsStock) {
@@ -543,6 +550,17 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
     if (colourGuessed) {
       issues.push(`colour: they ask for ${input.colourToCheck}, which isn't recorded for these pieces: say neither yes nor no; say the team will check which ones come in ${input.colourToCheck}`);
     }
+    // With a card, whatever else the reply names or hands over counts: "hoodie aur Levi's jeans" may show just the hoodie.
+    const spokenFor = composed.shownProductIds.length ? [...[...composed.shownProductIds, ...composed.namedProductIds].flatMap((id) => input.products.get(id) ?? []), ...productsIn(handoff.reason, input.refs.byRef.values())] : [];
+    const shown = [...new Set(spokenFor)];
+    const gaps = (input.severalKinds ? gapsAmongKinds : gapsOf)(shown, input.wishes ?? []);
+    const silent = untold(said, gaps);
+    const passedOff = silent.length > 0 || claimsAny(said, gaps);
+    if (passedOff) {
+      const about = silent.length ? silent : gaps;
+      const asked = about.map(({ wish }) => wishLabel(wish, "en")).join(", ");
+      issues.push(`wishes: they ask for ${asked}, and by the data the pieces you show don't have that, or it isn't recorded. Say so first, in a few words (like "${gapLine(about, shown, language)}"), then show them; never claim it`);
+    }
     // Neither the reply nor what the team would hear may be about another piece than the one they mean.
     const isMeant = (piece: CatalogItem) => input.means!.some((meant) => meant.id === piece.id || meant.name.trim() === piece.name.trim());
     const inReply = [...[...composed.shownProductIds, ...composed.namedProductIds].flatMap((id) => input.products.get(id) ?? []), ...productsIn(output.messages.join("\n"), input.refs.byRef.values())];
@@ -580,8 +598,8 @@ export async function runAgent(input: AgentInput): Promise<AgentResult> {
     if (offPoint || photoToTeam) throw new AgentRejectedError(issues, undefined, customer);
     if (colourGuessed || strangers.length) throw new AgentRejectedError(issues, output.handoff, customer);
     if (orderProblems.length) throw new AgentRejectedError(issues, output.handoff, customer);
-    // Out of rewrites: keep what's safe and drop invented facts.
-    const sanitized = composeReply(composeInput, { sanitize: true });
+    // Out of rewrites: keep what's safe and drop invented facts, and say what it still passes over.
+    const sanitized = composeReply(passedOff ? { ...composeInput, draft: { ...draft, messages: honest(draft.messages, gaps, shown, language) } } : composeInput, { sanitize: true });
     if (sanitized.actions.length === 0) throw new AgentRejectedError(issues, output.handoff, customer);
     return finish(sanitized, issues);
   }

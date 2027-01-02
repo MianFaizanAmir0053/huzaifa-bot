@@ -68,6 +68,8 @@ describe("what a reply says on a topic only the team knows", () => {
     ["Our team will check the colour and tell you.", [], "black", "left"],
     ["Ji bilkul, ye dekhein 👇", [], "black", undefined],
     ["Ye rahi hoodies 👇 Black ka team check kar ke batayegi.", [], "black", "left"],
+    ["Ye dekhein 👇 Brown, green ya black ka team check kar legi.", [], "brown, green or black", "left"],
+    ["Ye green mein available hai.", [], "brown, green or black", "said"],
   ] as const)("%j", (text, topics, colour, verdict) => {
     expect(saysOn(text, topics, colour)).toBe(verdict);
   });
