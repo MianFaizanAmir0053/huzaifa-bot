@@ -85,6 +85,9 @@ export function searchChatHref(whatsappNumber: string, search: string): string |
   return waLink(whatsappNumber, `Assalam o Alaikum, do you have ${search.trim()}?`);
 }
 
+// Asks the bot about an order; it knows the orders of the chat it is asked in.
+export const trackText = (number: string): string => `Assalam o Alaikum, where is my order${number ? ` #${number}` : ""}?`;
+
 export function shopChatHref(whatsappNumber: string): string | null {
   return whatsappNumber ? `https://wa.me/${whatsappNumber}` : null;
 }

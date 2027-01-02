@@ -117,12 +117,14 @@ export function karachiDayStart(now: Date): Date {
   return new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) - 5 * 60 * 60 * 1_000);
 }
 
+const hoursADay = (shop: Pick<ShopSettings, "openHour" | "closeHour">): number => (shop.closeHour - shop.openHour + 24) % 24;
+// "Closes: 10am", where 10pm was meant. Customers aren't shown such hours.
+export const oddHours = (shop: Pick<ShopSettings, "openHour" | "closeHour">): boolean => hoursADay(shop) > 16;
+
 // What the owner should look at again, said when they save. None of it stops the bot.
 export function settingsHints(shop: ShopSettings): string[] {
   const hints: string[] = [];
-  const hours = (shop.closeHour - shop.openHour + 24) % 24;
-  // "Closes: 10am", where 10pm was meant.
-  if (hours > 16) hints.push(`The shop counts as open from ${hourLabel(shop.openHour)} to ${hourLabel(shop.closeHour)}, ${hours} hours a day: check "Closes".`);
+  if (oddHours(shop)) hints.push(`The shop counts as open from ${hourLabel(shop.openHour)} to ${hourLabel(shop.closeHour)}, ${hoursADay(shop)} hours a day: check "Closes".`);
   if (!botTakesOrders(shop)) return shop.cashOnDelivery ? [...hints, "The bot offers cash on delivery only once it takes orders: tick that too."] : hints;
   if (shop.deliveryFeePkr === null) hints.push("No delivery charge is set: buyers read that your team will tell them.");
   if (!shop.cashOnDelivery && namesCash(shop.payment)) hints.push('Your "Payment" text mentions cash on delivery, but the bot asks buyers to pay first: tick "Cash on delivery", or change the text.');

@@ -9,6 +9,7 @@ import type { StoreItem } from "@/storefront/filter";
 import { shelvesOf } from "@/storefront/shelves";
 import { sizeKey } from "@/catalog/admin/validation";
 import { chestSizes, choiceFor, guideFor, sizePicker, sizeToOpen } from "@/storefront/sizes";
+import { safeJson } from "@/storefront/pages";
 import { categoryName, formatRs, shopCategoryHref, titleCase } from "@/storefront/types";
 import { Garment } from "../../_components/garment";
 import { ProductCard } from "../../_components/product-card";
@@ -49,7 +50,6 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 }
 
 // "</script>" inside a description must not end the script early.
-const safeJson = (value: unknown) => JSON.stringify(value).replace(/</g, "\\u003c");
 
 export default async function ProductPage({ params, searchParams }: Props) {
   const found = await findItem((await params).sku);

@@ -1,10 +1,9 @@
 import { garmentsOf, wordsOf } from "../catalog/words";
 import { byStock, firstOfEach, isInStock } from "../catalog/search";
 import { traitsOf } from "../catalog/traits";
-import { tokenize } from "../catalog/vocabulary";
 import { applyShopQuery, categoryTiles, parseShopQuery, searchItems, shopHref, type SizeGroup, type StoreItem } from "./filter";
 import { sizesOffered } from "./sizes";
-import { shopCategoryHref } from "./types";
+import { formatRs, shopCategoryHref } from "./types";
 
 // What the home page shows, worked out from the catalog as it is today: pieces marked "Featured" in the admin first, then
 // those with a photo that suit the season. Nothing here is written by hand, so it never shows what's gone.
@@ -18,9 +17,11 @@ export const seasonNow = (now: Date): InSeason => (now.getMonth() >= 9 || now.ge
 const BRANDS = [
   ["Zara", "zara"], ["Ralph Lauren", "ralph lauren"], ["Adidas", "adidas"], ["Ellesse", "ellesse"], ["Levi’s", "levis"], ["Nike", "nike"],
   ["Nautica", "nautica"], ["Tommy Hilfiger", "tommy hilfiger"], ["Lacoste", "lacoste"], ["Guess", "guess"], ["Hugo Boss", "hugo boss"], ["Armani", "armani"], ["The North Face", "north face"],
+  ["Pull & Bear", "pull bear"], ["Calvin Klein", "calvin klein"], ["Payper", "payper"], ["Helvetica", "helvetica"], ["Mustang", "mustang"], ["Lonsdale", "lonsdale"],
+  ["Under Armour", "under armour"], ["Puma", "puma"], ["Jack & Jones", "jack jones"], ["Wrangler", "wrangler"], ["Hummel", "hummel"], ["Cruyff", "cruyff"], ["Hoodrich", "hoodrich"], ["Russell", "russell"],
 ] as const;
-const MANY_BRANDS = 6;
-const BRAND_MIN = 5;
+const MANY_BRANDS = 18;
+const BRAND_MIN = 3;
 
 const SEASON_MIN = 12;
 const SIZE_MIN = 3;
@@ -44,7 +45,9 @@ const RAIL_PIECES = 10;
 export type HomeType = { value: string; count: number; fromPkr: number; href: string };
 export type HomeDoor = HomeType & { pictures: { item: StoreItem; path: string }[]; sizes: { label: string; href: string }[] };
 export type HomeShelf = HomeType & { pieces: StoreItem[] };
-export type HomeBrand = { name: string; count: number; href: string };
+// `cover`: the piece that stands for the brand.
+export type HomeBrand = { name: string; count: number; fromPkr: number; href: string; cover: StoreItem };
+export const countLine = ({ count, fromPkr }: Pick<HomeType, "count" | "fromPkr">): string => `${count.toLocaleString("en")} pieces, from ${formatRs(fromPkr)}`;
 export type HomeSize = { value: string; label: string; href: string; total: number; inStock: number; pieces: StoreItem[] };
 export type Home = {
   // Null when there is too little for the time of year to open the page with it.
@@ -126,13 +129,27 @@ function build(all: readonly StoreItem[], now: Date): Home {
   const shelves = kinds.filter((kind) => left.get(kind)! >= SHELF_PHOTOS).sort((a, b) => left.get(b)! - left.get(a)!).slice(0, MANY_SHELVES);
   const rail = kinds.filter((kind) => !shelves.includes(kind)).slice(0, MANY_RAILS);
 
-  const brands = BRANDS.flatMap(([name, q]): HomeBrand[] => {
-    const words = ` ${tokenize(q).join(" ")} `;
-    // Cheaper than a search for each: most aren't here.
-    if (pieces.filter((item) => wordsOf(item).name.includes(words)).length < BRAND_MIN) return [];
+  const brands = BRANDS.flatMap(([name, q]): (Omit<HomeBrand, "cover"> & { own: StoreItem[] })[] => {
+    // Cheaper than a search for each: most aren't here. Without the spaces, as "Levi’s" is read as two words.
+    const letters = q.replaceAll(" ", "");
+    if (pieces.filter((item) => wordsOf(item).name.replaceAll(" ", "").includes(letters)).length < BRAND_MIN) return [];
     const found = searchItems(all, q);
-    return found.closest ? [] : [{ name, count: found.items.length, href: shopHref({ ...EMPTY, q }) }];
+    const own = found.items.filter(isInStock).sort(best);
+    if (found.closest || !own.length) return [];
+    return [{ name, count: found.items.length, fromPkr: Math.min(...own.map(({ pricePkr }) => pricePkr)), href: shopHref({ ...EMPTY, q }), own }];
   }).sort((a, b) => b.count - a.count).slice(0, MANY_BRANDS);
+  // A photo where there is one. Otherwise what the brand is here for most, as long as the one before isn't the same.
+  const drawn = new Set<string>();
+  const coverOf = (own: readonly StoreItem[]): StoreItem => {
+    if (hasPhoto(own[0]!)) return own[0]!;
+    const grown = own.filter((item) => !isKids(item));
+    const many = new Map<string, number>();
+    for (const item of grown) many.set(kindOf(item), (many.get(kindOf(item)) ?? 0) + 1);
+    const usual = [...many].sort((a, b) => b[1] - a[1]).map(([kind]) => kind);
+    const kind = usual.find((value) => !drawn.has(value)) ?? usual[0];
+    if (kind) drawn.add(kind);
+    return grown.find((item) => kindOf(item) === kind) ?? own[0]!;
+  };
 
   const sizes = applyShopQuery(all, EMPTY).facets.sizes.map(({ kind: scale, sizes: list }) => ({
     kind: scale,
@@ -161,7 +178,7 @@ function build(all: readonly StoreItem[], now: Date): Home {
     types: kinds.map(({ type }) => type),
     shelves: shelves.map(({ type, own }) => ({ ...type, pieces: take(own, SHELF_PIECES) })),
     rail: rail.map(({ type, own }) => ({ ...type, pieces: take(own, RAIL_PIECES) })),
-    brands,
+    brands: brands.map(({ own, ...brand }) => ({ ...brand, cover: coverOf(own) })),
     sizes,
   };
 }

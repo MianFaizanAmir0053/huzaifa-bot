@@ -298,41 +298,19 @@ export function TagRail({ title, rails }: { title: React.ReactNode; rails: Rail[
 
 /* ---- Brands ---- */
 
-// Large names in one line that moves along with the page, and by hand.
-export function BrandStrip({ brands }: { brands: { name: string; count: number; href: string }[] }) {
-  const strip = useRef<HTMLUListElement>(null);
-  useEffect(() => {
-    const row = strip.current;
-    if (!row || calm()) return;
-    let last = 0;
-    let frame = 0;
-    const move = () => {
-      frame = 0;
-      // Moved by hand: theirs from now on.
-      if (Math.abs(row.scrollLeft - last) > 2) return stop();
-      const { top, height } = row.getBoundingClientRect();
-      // At its start when it comes up, and at its end well before it leaves.
-      const way = (window.innerHeight - top) / (window.innerHeight + height);
-      row.scrollLeft = Math.max(0, Math.min(1, (way - 0.25) / 0.5)) * (row.scrollWidth - row.clientWidth);
-      last = row.scrollLeft;
-    };
-    const onScroll = () => {
-      frame ||= requestAnimationFrame(move);
-    };
-    const stop = () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener("scroll", onScroll);
-    };
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return stop;
-  }, []);
-  return (
-    <ul ref={strip} className="brand-strip">
-      {brands.map((brand) => (
-        <li key={brand.href}><StoreLink href={brand.href} aria-label={`${brand.name}, ${brand.count} pieces`}>{brand.name}<sup>{brand.count}</sup></StoreLink></li>
-      ))}
+const Hanger = () => (
+  <svg className="hanger" viewBox="0 0 40 28" aria-hidden="true"><path d="M16.4 6.2a3.6 3.6 0 1 1 5.6 3c-1.3.9-2 1.7-2 3.3L2.5 23.5a1.5 1.5 0 0 0 .8 2.8h33.4a1.5 1.5 0 0 0 .8-2.8L20 12.5" /></svg>
+);
+
+// The brands in the shop, passing by without end: the line is there twice, and when the first has gone by the second is
+// where it started.
+export function BrandBanner({ brands }: { brands: { name: string; href: string }[] }) {
+  const line = (again: boolean) => (
+    <ul aria-hidden={again || undefined}>
+      {brands.map((brand) => <li key={brand.href}><StoreLink href={brand.href} tabIndex={again ? -1 : undefined}>{brand.name}</StoreLink><Hanger /></li>)}
     </ul>
   );
+  return <nav className="brand-banner" aria-label="Brands" style={{ "--brands": brands.length } as React.CSSProperties}>{line(false)}{line(true)}</nav>;
 }
 
 /* ---- Sizes ---- */

@@ -5,11 +5,12 @@ import type { ShopSettings } from "@/shop/settings";
 import { colorwaysOf, toStoreProduct } from "@/storefront/catalog";
 import type { StoreItem } from "@/storefront/filter";
 import { drawingOf, garmentFor } from "@/storefront/garments";
-import { homeOf, type HomeType } from "@/storefront/home";
+import { countLine, homeOf } from "@/storefront/home";
 import { recordedSizes, sizeToOpen } from "@/storefront/sizes";
 import { categoryName, EVERYTHING, formatRs, productHref } from "@/storefront/types";
+import { BrandWall } from "./brand-wall";
 import { Garment } from "./garment";
-import { BrandStrip, Doors, SizeShelf, SlidingShelf, TagRail, type Door, type Piece } from "./home-parts";
+import { BrandBanner, type Door, Doors, type Piece, SizeShelf, SlidingShelf, TagRail } from "./home-parts";
 import { ProductCard } from "./product-card";
 import { StoreLink } from "./store-link";
 
@@ -27,11 +28,13 @@ const pieceOf = (item: StoreItem, size: string | null = null, path = item.imageP
   };
 };
 
+// One large and six small (store.css).
+const BRANDS_ON_WALL = 7;
+
 const drawnAs = (category: string) => ({ garment: garmentFor(category), cloth: null, pale: false });
 
 // In the middle of a line: "jackets", but "T-shirts".
 const inLine = (name: string) => name.replace(/^[A-Z](?=[a-z])/, (letter) => letter.toLowerCase());
-const countLine = ({ count, fromPkr }: Pick<HomeType, "count" | "fromPkr">) => `${count.toLocaleString("en")} pieces, from ${formatRs(fromPkr)}`;
 
 function TypeTile({ label, note, href, garment }: { label: string; note: string; href: string; garment: string }) {
   return (
@@ -73,6 +76,7 @@ export function Home({ items, shop, origin }: { items: StoreItem[]; shop: ShopSe
     <ViewTransition enter="page" exit="page" default="none">
       <main className="home">
         <Doors doors={[opening, ...kinds]} />
+        {brands.length > 3 ? <BrandBanner brands={brands.map(({ name, href }) => ({ name, href }))} /> : null}
 
         {types.length ? (
           <section className="home-part wrap">
@@ -121,9 +125,9 @@ export function Home({ items, shop, origin }: { items: StoreItem[]; shop: ShopSe
         ) : null}
 
         {brands.length > 1 ? (
-          <section className="home-part brand-part">
-            <div className="wrap home-head" data-rise=""><h2>By <em>brand</em></h2></div>
-            <BrandStrip brands={brands} />
+          <section className="home-part wrap">
+            <div className="home-head" data-rise=""><h2>Pick <em>your brand</em></h2>{brands.length > BRANDS_ON_WALL ? <StoreLink href="/brands" className="more-link">All brands</StoreLink> : null}</div>
+            <BrandWall brands={brands.slice(0, BRANDS_ON_WALL)} />
           </section>
         ) : null}
       </main>

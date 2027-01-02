@@ -131,7 +131,10 @@ export function StoreHeader({ shopName, categories, tiles, brands, total, hasNew
           </nav>
           {brands.length ? <ul className="menu-brands" aria-label="Brands">{brands.map((brand) => <li key={brand.href}><StoreLink href={brand.href}>{brand.label}</StoreLink></li>)}</ul> : null}
           <ul className="sheet-help">
-            <li><StoreLink href="/help">Delivery, returns and contact</StoreLink></li>
+            <li><StoreLink href="/help">Help</StoreLink></li>
+            <li><StoreLink href="/delivery">Delivery and payment</StoreLink></li>
+            {chatHref ? <li><StoreLink href="/track">Track your order</StoreLink></li> : null}
+            <li><StoreLink href="/contact">Contact</StoreLink></li>
           </ul>
           {chatHref ? <a href={chatHref} className="button go wide" target="_blank" rel="noreferrer"><WhatsAppIcon size={20} /> Chat on WhatsApp</a> : null}
         </div>
