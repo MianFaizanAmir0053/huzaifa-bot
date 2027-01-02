@@ -77,6 +77,7 @@ import { chartToPickFrom, chestInvite, measuresOf, sizeGuideText, sizeMeasures }
 import { ASKS_SIZE_REASON, piecesLeft, soldOutAnswer, stockForOwner, stockLine, type Wish } from "./stock";
 import { firstLook, suggestionFor, type Suggestion } from "./suggestions";
 import { shouldRefreshSummary, summarizeConversation } from "./summary";
+import { askedOf, colourless, inTheirWords, together, unwritten } from "../unanswered/record";
 import { UNOPENED_REASON, unopenedLine, whereItIs } from "./unopened";
 import { joined, pauseAfter, willAnswerLater, type Waiting, type WaitingStore } from "./waiting";
 
@@ -2376,6 +2377,23 @@ async function answer(message: InboundMessage, ingested: IngestResult, waited: W
     actions.push(alert);
     run.outcome = "handoff";
   }
+
+  // What nobody wrote down for the bot, for /admin/questions: about the piece they ask of, of a wish that the pieces they got
+  // may or may not have, and about the shop. Else the question as the model handed it to the team.
+  const gotten = [...new Set([...composed.shownProductIds, ...composed.namedProductIds])].flatMap((id) => products.get(id) ?? []).slice(0, 5);
+  const wantedOf = order ? [] : gotten.length ? gotten : pieceWishes.length || colourToCheck ? (search?.matches ?? []).slice(0, 3).map((hit) => hit.product) : [];
+  const ofShop = asksAboutOrder(text) || saysPaid(words) || order || took ? [] : answerShopTopics(shopTopicsIn(words).filter(aboutTheShop), shop, deliveryCharge(shop), words, offersCash(shop) ? cashTerms(shop.codUpToPkr, language) : "").unknown;
+  const unwrittenHere = together([
+    ...(photoWanted.length ? [askedOf("photos", photoWanted)] : []),
+    ...unseen.flatMap(({ wish }) => unwritten(wish, about)),
+    ...pieceAnswer.unknown.map((topic) => askedOf(topic, topicPieces)),
+    ...(asksItsColour ? colourless(about, filters.color) : []),
+    ...gapsIn(wantedOf).flatMap(({ wish, state }) => (state === "unsure" ? unwritten(wish, wantedOf) : [])),
+    ...(colourToCheck && !asksItsColour ? colourless(wantedOf, colourToCheck) : []),
+    ...ofShop.map((topic) => askedOf(topic)),
+  ]);
+  const didntKnow = unwrittenHere.length ? unwrittenHere : handoff.requested && !order && !took && !wantsHuman ? inTheirWords(handoff.reason) : [];
+  if (didntKnow.length) run.diagnostics = { ...run.diagnostics, unanswered: didntKnow };
 
   // They settled their size and the answer has no card or link: the piece's page with that size picked, so the order is
   // one tap away. Asked for the size of one of several pieces: each one's page, to pick it there.

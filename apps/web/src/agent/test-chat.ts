@@ -1,9 +1,10 @@
 import type { InboundMessage, Language, OutboundAction } from "@huzaifa/contracts";
-import type { BrainRepository } from "../catalog/repository";
+import type { AgentRunRecord, BrainRepository } from "../catalog/repository";
 import type { CatalogItem } from "../catalog/search";
 import { holdsOf, withoutHeld } from "../orders/holds";
 import type { MemoryOrderStore } from "../orders/test-store";
 import { DEFAULT_SHOP_SETTINGS, type ShopSettings } from "../shop/settings";
+import { readUnanswered } from "../unanswered/record";
 import type { StoredMessage } from "./memory";
 import { processInboundMessage } from "./orchestrator";
 
@@ -64,13 +65,14 @@ type More = Around & { teamStays?: boolean; message?: Partial<InboundMessage>; u
 export async function turn(text: string, history: StoredMessage[], answers?: Response[], guide = true, catalog = [hoodie, kidsTee, jeans], siteUrl?: string, quoted?: string[], request?: string, more: More = {}) {
   const bodies: string[] = [];
   const handoffs: string[] = [];
+  let diagnostics: Record<string, unknown> = {};
   let { activeProductId } = more;
   const now = new Date("2026-09-28T16:00:00Z");
   const holds = holdsOf([...(more.orders?.others ?? []), ...(more.orders?.orders ?? [])], now);
   const repository = {
     ingestInbound: async () => ({ duplicate: false, conversation: { id: "c", state: more.paused ? "human_active" : request ? "handoff_requested" : "bot_active", activeProductId: activeProductId ?? null, summary: null }, contact: more.usuallyWrites ? { preferredLanguage: more.usuallyWrites } : null, inboundMessageId: "now", firstContact: more.firstContact ?? false, recentInboundCount: more.tooFast ? 9 : 1 }),
     loadRecentMessages: async () => history, loadCatalog: async () => catalog.map((product) => ({ ...product, variants: withoutHeld(product.id, product.variants, holds) })), matchProducts: async () => [], matchProductImages: async () => [],
-    saveActions: async () => {}, beginHandoff: async (_id: string, reason: string) => void handoffs.push(reason), markHandoffPending: async () => {}, rememberProduct: async (_id: string, productId: string) => void (activeProductId = productId), saveCustomerDetails: async () => {}, saveSummary: async () => {}, recordAgentRun: async () => {},
+    saveActions: async () => {}, beginHandoff: async (_id: string, reason: string) => void handoffs.push(reason), markHandoffPending: async () => {}, rememberProduct: async (_id: string, productId: string) => void (activeProductId = productId), saveCustomerDetails: async () => {}, saveSummary: async () => {}, recordAgentRun: async (run: AgentRunRecord) => void (diagnostics = run.diagnostics ?? {}),
     ownerRepliedSince: async () => more.ownerWrites ?? false, stockHeardAt: async () => (more.tillAt instanceof Error ? Promise.reject(more.tillAt) : (more.tillAt ?? null)), openHandoff: async () => (request ? { requestedAt: new Date().toISOString(), notificationError: null, reason: request } : null), replayPendingActions: async () => [],
   } as unknown as BrainRepository;
   const message: InboundMessage = { eventId: "e", messageId: "m", chatId: CUSTOMER, occurredAt: "2026-09-28T16:00:00.000Z", type: "text", text, quoted, ...more.message };
@@ -83,7 +85,7 @@ export async function turn(text: string, history: StoredMessage[], answers?: Res
   const replies = actions.filter((action) => action.recipientChatId === CUSTOMER);
   // As the chat keeps them.
   const sent = replies.map((action): StoredMessage => (action.type === "text" ? bot(action.text) : { ...bot(action.caption ?? ""), contentType: "image", mediaPath: action.objectPath }));
-  return { said: text_(replies), alert: text_(actions.filter((action) => action.recipientChatId === SUPPORT)), bodies, sent, handoffs, activeProductId };
+  return { said: text_(replies), alert: text_(actions.filter((action) => action.recipientChatId === SUPPORT)), bodies, sent, handoffs, activeProductId, unanswered: readUnanswered(diagnostics.unanswered) };
 }
 
 // A picture of theirs, as one message of a chat.

@@ -3,6 +3,9 @@ import { ProductFactsSchema } from "../catalog/facts";
 
 const text = (max: number) => z.string().trim().max(max).default("");
 
+const MAX_PUT_AWAY = 300;
+const PutAwaySchema = z.object({ key: z.string().min(1).max(200), at: z.iso.datetime() });
+
 const webAddress = z
   .string()
   .trim()
@@ -72,6 +75,9 @@ export const ShopSettingsSchema = z.object({
   adminNumber: whatsappDigits,
   // What the shop knows about its pieces and the till doesn't record (edited in /admin/facts).
   productFacts: ProductFactsSchema,
+  // Questions of /admin/questions that somebody put away, the newest last: they are listed again when a customer asks
+  // after that. One that can't be read is dropped, not the whole file.
+  questionsPutAway: z.array(z.unknown()).default([]).catch([]).transform((list) => list.flatMap((one) => PutAwaySchema.safeParse(one).data ?? []).slice(-MAX_PUT_AWAY)),
   // The catalog website (edited in /admin/storefront). The policies above (delivery, payment, returns) show there too.
   storefront: StorefrontSettingsSchema.default(() => StorefrontSettingsSchema.parse({})),
 });
