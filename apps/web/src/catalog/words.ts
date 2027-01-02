@@ -1,4 +1,5 @@
-import { KNOWN_WORDS, categoryOf, canonicalToken, colorOf, fabricOf, fold, isStopWord, normalizeText, sameFamily, tokenize, CATEGORY_FAMILIES, COLOR_FAMILIES } from "./vocabulary";
+import { KNOWN_WORDS, categoryOf, canonicalToken, colorOf, coloursSaid, fabricOf, fold, isStopWord, normalizeText, sameFamily, tokenize, CATEGORY_FAMILIES, COLOR_FAMILIES } from "./vocabulary";
+import { addLooks, clausesOf, lookWord, looksSaid, noLooks, readLooks, stateIn, wordsSaid, type Look, type Looks } from "./looks";
 import type { CatalogItem } from "./search";
 import { KIDS, seasonAsked, traitsOf } from "./traits";
 
@@ -24,11 +25,17 @@ const BRANDS: Record<string, readonly string[]> = {
   cruyff: ["cruyff", "gruyff", "ruyff"],
   fredperry: ["fred perry", "fread perry"],
   levis: ["levi s", "levis", "levi", "levys", "livis"],
-  // The colour in these names says nothing about the piece.
+  // The colour or the fabric in these names says nothing about the piece.
+  cottonon: ["cotton on"],
+  denimtears: ["denim tears"],
+  wamdenim: ["wam denim"],
   greencoast: ["green coast"],
   blackhawk: ["black hawk", "black hawks"],
   mrblue: ["mr blue"],
 };
+// Brands that are one word, which the search reads like any other word of a name ("Addidas"). Known as brands all the same,
+// so that a piece of one is surely not of another.
+const ONE_WORD_BRANDS = new Set("nike adidas puma gucci zara reebok lacoste champion guess diesel mango bershka versace prada burberry balenciaga converse vans fila umbro timberland superdry columbia patagonia carhartt dickies wrangler ellesse kappa asics supreme stussy moncler givenchy fendi hermes chanel oakley cortefiel sfera uniqlo gap".split(" "));
 const BRAND_PHRASES = new Map(Object.entries(BRANDS).flatMap(([brand, names]) => names.map((name) => [name, brand] as const)));
 const LONGEST_BRAND = 3;
 
@@ -71,6 +78,9 @@ type Words = {
   // The garment its category label names, and those its name does.
   label: string | undefined;
   garments: Set<string>;
+  // Only what the shop wrote: in the name, in its fabric, or in a line of /admin/facts. Not what the AI saw in a photo.
+  fabrics: Set<string>;
+  looks: Looks;
   sku: string;
 };
 
@@ -115,14 +125,42 @@ export function garmentsOf(item: Pick<CatalogItem, "category" | "name" | "aliase
   return new Set([...tokenize(item.category), ...named].map(categoryOf).filter((value): value is string => Boolean(value)));
 }
 
+// A shirt or a zipper may have anything; a hoodie and a polo shirt have it by what they are. "Polo" is a brand too: a "US Polo
+// Sweat Shirt" and a "Polo Cotton Trouser" say nothing of a collar, a "Rugby Polo" and a "(Polo) Shirt" do.
+function looksByKind(item: CatalogItem, name: readonly string[], garments: ReadonlySet<string>): Looks {
+  const label = garmentIn(item.category);
+  const namesPolo = name.some((token, at) => categoryOf(token) === "polo" && (at === name.length - 1 || categoryOf(name[at + 1]!) === "shirt"));
+  const has: Look[] = [];
+  if (label === "polo" || (namesPolo && (!label || label === "shirt"))) has.push("collar");
+  if (garments.has("hoodie")) has.push("hood");
+  return { has: new Set(has), hasNot: new Set() };
+}
+
+// How it is cut, the surest first: what the shop wrote of it, its name, then what every piece of its kind has.
+function looksFor(item: CatalogItem, name: readonly string[], garments: ReadonlySet<string>): Looks {
+  const ofBrand = brandPlaces(name);
+  const inName = noLooks();
+  for (const { look, not } of readLooks(name.map((token, at) => (ofBrand.has(at) ? "" : token)), true).values()) (not ? inName.hasNot : inName.has).add(look);
+  // The till's own letters for full and half sleeves.
+  if (name.includes("fs")) inName.has.add("fullsleeves");
+  // A jacket with them may have none at all.
+  if (name.includes("hs")) {
+    if (garmentIn(item.category) === "jacket") inName.hasNot.add("fullsleeves");
+    else inName.has.add("halfsleeves");
+  }
+  return [...(item.facts ?? []).map(looksSaid), inName, ...[item.category, item.description, ...item.styleTags, ...item.aliases].map(looksSaid), looksByKind(item, name, garments)].reduce(addLooks, noLooks());
+}
+
 export function wordsOf(item: CatalogItem): Words {
   const cached = cache.get(item);
   if (cached) return cached;
   const name = tokenize(item.name);
   const ofBrand = brandPlaces(name);
   const category = tokenize(item.category);
+  const facts = item.facts ?? [];
   const titleTokens = [...name, ...category, ...item.aliases.flatMap(tokenize)];
-  const extraTokens = [item.name, item.description, item.category, item.color ?? "", item.material ?? "", ...item.styleTags, ...item.aliases, item.aiText].flatMap(tokenize).filter((token) => !isStopWord(token));
+  const extraTokens = [item.name, item.description, item.category, item.color ?? "", item.material ?? "", ...item.styleTags, ...item.aliases, item.aiText].flatMap(tokenize).concat(facts.flatMap(wordsSaid)).filter((token) => !isStopWord(token));
+  const garments = garmentsOf(item);
   const words: Words = {
     name: ` ${name.join(" ")} `,
     raw: new Set(titleTokens),
@@ -132,13 +170,42 @@ export function wordsOf(item: CatalogItem): Words {
     // Jeans are denim too: "denim" finds them, though "jeans" is a kind of garment of its own.
     extra: new Set(extraTokens.flatMap((token) => [canonicalToken(token), fabricOf(token) ?? canonicalToken(token)])),
     brands: brandsIn(name),
-    colours: new Set([...name.filter((_, at) => !ofBrand.has(at)), ...[item.color ?? "", ...item.styleTags, ...item.aliases, item.aiText].flatMap(tokenize)].map(colorOf).filter((value): value is string => Boolean(value))),
+    colours: new Set([...name.filter((_, at) => !ofBrand.has(at)), ...[item.color ?? "", ...item.styleTags, ...item.aliases, item.aiText].flatMap(tokenize)].map(colorOf).concat(item.color ? [] : facts.flatMap(clausesOf).flatMap(coloursSaid)).filter((value): value is string => Boolean(value))),
     label: garmentIn(item.category),
-    garments: garmentsOf(item),
+    garments,
+    fabrics: new Set([...titleTokens.filter((_, at) => !ofBrand.has(at)), ...[item.material ?? "", item.description, ...item.styleTags, ...facts].flatMap(wordsSaid)].flatMap((token) => fabricOf(token) ?? [])),
+    looks: looksFor(item, name, garments),
     sku: squash(item.sku),
   };
   cache.set(item, words);
   return words;
+}
+
+export const looksOf = (item: CatalogItem): Looks => wordsOf(item).looks;
+
+// Whether a piece is of this fabric: false only when the shop wrote which one it is, undefined when nobody did.
+export function isOfFabric(item: CatalogItem, fabric: string): boolean | undefined {
+  if (wordsOf(item).fabrics.has(fabric)) return true;
+  return item.material?.trim() || item.facts?.some((fact) => wordsSaid(fact).some(fabricOf)) ? false : undefined;
+}
+
+// Whether it is of this brand. A name without any brand ("Casual Shirt") leaves it open.
+export function isOfBrand(item: CatalogItem, brand: string): boolean | undefined {
+  const brands = brandsNamed(nameWords(item.name)).map((named) => named.brand);
+  return brands.includes(brand) ? true : brands.length ? false : undefined;
+}
+
+// The brands a text names, as written there.
+export function brandsNamed(tokens: readonly string[]): { brand: string; typed: string }[] {
+  const found: { brand: string; typed: string }[] = [];
+  for (let at = 0; at < tokens.length; at += 1) {
+    const word = squeeze(tokens[at]!);
+    const hit = brandAt(tokens, at) ?? (ONE_WORD_BRANDS.has(word) ? { brand: word, length: 1 } : null);
+    if (!hit) continue;
+    found.push({ brand: hit.brand, typed: tokens.slice(at, at + hit.length).join(" ") });
+    at += hit.length - 1;
+  }
+  return found;
 }
 
 // How many letters to add, drop, change or swap to get from one word to the other; anything over `limit` is limit + 1.
@@ -176,15 +243,18 @@ export type Term =
   | { kind: "brand"; value: string; typed: string }
   | { kind: "category"; value: string; typed: string }
   | { kind: "color"; value: string }
+  // A neck, sleeves, a zip or a fit (looks.ts), or that it must not have one.
+  | { kind: "look"; value: string; look: Look; not: boolean; typed: string }
   | { kind: "shelf"; value: string }
   | { kind: "audience"; value: "kids" | "adult" | "women" | "men" | "boys" | "girls" }
   // `alone`: no garment was named, so only pieces made for that season fit. "Winter jeans" also means all-year jeans.
   | { kind: "season"; value: "winter" | "summer"; alone: boolean };
 
 // `partial`: the start or middle of a word counts ("hood", "track"), for a search box. In a chat sentence it doesn't.
-export type WordOptions = { partial?: boolean; minPrefix?: number };
+// `asWritten`: no typo is put right.
+export type WordOptions = { partial?: boolean; minPrefix?: number; asWritten?: boolean };
 
-function wordScore(words: Words, word: string, { partial = false, minPrefix = 3 }: WordOptions): number {
+function wordScore(words: Words, word: string, { partial = false, minPrefix = 3, asWritten = false }: WordOptions): number {
   const folded = fold(word);
   const code = squash(word);
   if (code.length > 2 && words.sku === code) return 5;
@@ -197,7 +267,7 @@ function wordScore(words: Words, word: string, { partial = false, minPrefix = 3 
     if (word.length >= minPrefix && [...words.raw].some((own) => own.startsWith(word))) return 2.5;
     if (word.length >= 4 && [...words.raw].some((own) => own.includes(word))) return 2;
   }
-  if ([...words.raw].some((own) => misspelt(word, own))) return 2;
+  if (!asWritten && [...words.raw].some((own) => misspelt(word, own))) return 2;
   return words.extra.has(canonicalToken(word)) || words.extra.has(fabricOf(word) ?? "") ? 1.5 : 0;
 }
 
@@ -220,6 +290,8 @@ export function termScore(item: CatalogItem, term: Term, options: WordOptions = 
     }
     case "color":
       return words.colours.has(term.value) ? 4 : SHADES[term.value]?.some((shade) => words.colours.has(shade)) ? 3 : 0;
+    case "look":
+      return stateIn(words.looks, term.look) === !term.not ? 4 : 0;
     case "shelf":
       return SHELVES[term.value]?.includes(words.label ?? "") ? 4 : 0;
     case "audience":
@@ -334,17 +406,30 @@ export function readWords(items: readonly CatalogItem[], text: string, options: 
     return vocabulary.joined.has(a + b) ? ([a, b] as [string, string]) : null;
   };
 
+  // A brand's name is no look of a piece: "Hood Rich".
+  const looksAt = (tokens: readonly string[]) => {
+    const ofBrand = brandPlaces(tokens);
+    return readLooks(tokens.map((token, at) => (ofBrand.has(at) ? "" : token)));
+  };
+
   const typed = tokenize(text);
+  const typedLooks = looksAt(typed);
   let changed = false;
   const tokens: string[] = [];
   for (let at = 0; at < typed.length; at += 1) {
     const token = typed[at]!;
+    const look = typedLooks.get(at);
+    if (look) {
+      tokens.push(...typed.slice(at, at + look.length));
+      at += look.length - 1;
+      continue;
+    }
     const brand = brandHere(typed, at);
     const span = brand?.length ?? (togetherAt(typed, at) ? 2 : 1);
     const plain = span === 1 && !brand && !options.skip?.(token) && !isStopWord(token) && !isGarmentOrColour(token) && !shelfOf(token) && !isAudience(token) && !seasonAsked(token) && !GENERIC.has(fold(token));
     // "Hodie" is the garment itself, not a word in a name that happens to look like it.
     const garment = plain && !vocabulary.counts.has(token) ? KNOWN_WORDS.find((word) => categoryOf(word) && word.length > 3 && vocabulary.counts.has(word) && squeeze(word) === squeeze(token)) : undefined;
-    const fix = garment ?? (plain && !isKnown({ kind: "word", value: token }) ? corrected(token, vocabulary) : null);
+    const fix = options.asWritten ? null : garment ?? (plain && !isKnown({ kind: "word", value: token }) ? corrected(token, vocabulary) : null);
     if (fix) changed = true;
     tokens.push(...(fix ? [fix] : typed.slice(at, at + span)));
     at += span - 1;
@@ -352,8 +437,16 @@ export function readWords(items: readonly CatalogItem[], text: string, options: 
 
   const named = options.garmentNamed || tokens.some((token) => Boolean(shelfOf(token)) || (categoryOf(token) ?? "kids") !== "kids");
   const terms: Term[] = [];
+  const looks = looksAt(tokens);
   for (let at = 0; at < tokens.length; at += 1) {
     const token = tokens[at]!;
+    const said = looks.get(at);
+    if (said) {
+      const { look, not, length } = said;
+      terms.push({ kind: "look", value: lookWord(look, not), look, not, typed: tokens.slice(at, at + length).join(" ") });
+      at += length - 1;
+      continue;
+    }
     if (options.skip?.(token)) continue;
     const brand = brandHere(tokens, at);
     const together = brand ? null : togetherAt(tokens, at);

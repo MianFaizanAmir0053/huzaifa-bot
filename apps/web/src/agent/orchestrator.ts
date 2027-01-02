@@ -3,11 +3,14 @@ import type { BrainResponse, InboundMessage, Language, OutboundAction } from "@h
 import { embedImage, embedText, GeminiError } from "../ai/gemini";
 import type { AgentRunRecord, BrainRepository, IngestResult } from "../catalog/repository";
 import { productsByCode } from "../catalog/codes";
+import { withFacts } from "../catalog/facts";
+import { claimsAny, gapLine, gapNote, gapsAmongKinds, gapsOf, grants, onlyWishes, wishesIn, wishLabel, type Gap } from "../catalog/wishes";
 import { hasPhotoWords, narrowPhotoHits, photoWords, type PhotoWords } from "../catalog/photo-words";
 import { CATEGORY_FAMILIES, sameFamily, tokenize } from "../catalog/vocabulary";
 import { bestPicks, cheaperInstead, goesWith, roleOf } from "../catalog/outfit";
-import { garmentsOf, isAudienceTerm, isGenericTerm, namedAt, nameWords, productsIn, readWords, termScore } from "../catalog/words";
-import { browseCatalog, extractFilters, garmentSaid, hasProductIntent, hasSizeInStock, hasUnknownColour, hasUnknownSizes, inStockSizes, isInStock, namedParts, namesKind, productsNamedIn, searchCatalog, searchEach, separateAsks, type CatalogItem, type SearchFilters, type SearchHit, type SearchResult } from "../catalog/search";
+import { LOOKS } from "../catalog/looks";
+import { garmentsOf, isAudienceTerm, isGenericTerm, looksOf, namedAt, nameWords, productsIn, readWords, termScore } from "../catalog/words";
+import { browseCatalog, coloursOf, extractFilters, garmentSaid, hasProductIntent, hasSizeInStock, hasUnknownColour, hasUnknownSizes, inStockSizes, isInStock, namedParts, namesKind, oneOf, productsNamedIn, searchCatalog, searchEach, separateAsks, type CatalogItem, type SearchFilters, type SearchHit, type SearchResult } from "../catalog/search";
 import {
   confidentHit,
   confidentPhotoHit,
@@ -41,7 +44,7 @@ import { AgentRejectedError, policyAmountsOf, runAgent, shopLinks, type AgentRes
 import { asksAgain, asksForSomethingElse, asksToSeeAgain, composeReply, createProductRefs, formatPrice, orderLine, refFor, type ComposeResult, type DraftReply, type ProductRefs } from "./compose";
 import { asksForAnything, asksHowToOrder, clearLanguage, detectLanguage, disclosure, fallbackDraft, lateApology, mixesLanguages, onlyGreets, openYours, pictureTooLine, PLACED_ALREADY, teamTopicLine, type SizeAskedBy } from "./fallback";
 import { ASKS_CHEST_TOO, asksForUpper, asksSize, customerFit, fitLine, needsSize, parseSizeChart, readChest, readWaist, UNSURE, usesChart, withoutChest } from "./fit";
-import { answerPieceTopics, asksForPhoto, asksWhatGoesWith, followUpIn, PIECE_TOPICS, pieceTopicsIn, POINTS_AT, saysOn } from "./follow-ups";
+import { answerPieceTopics, asksAboutIt, asksForPhoto, asksWhatGoesWith, followUpIn, PIECE_TOPICS, pieceTopicsIn, POINTS_AT, saysOn } from "./follow-ups";
 import {
   cardNameIndex,
   deliveredMessages,
@@ -590,7 +593,7 @@ async function answer(message: InboundMessage, ingested: IngestResult, waited: W
   const loadingOrders = deps.orders?.load(conversation.id);
   const [recent, catalog, chatOrders, tillHeardAt] = await Promise.all([
     repository.loadRecentMessages(conversation.id, HISTORY_LIMIT),
-    repository.loadCatalog(),
+    repository.loadCatalog().then((items) => withFacts(items, shop.productFacts)),
     loadingOrders?.catch(() => null),
     repository.stockHeardAt?.().catch(() => null),
   ]);
@@ -944,6 +947,13 @@ async function answer(message: InboundMessage, ingested: IngestResult, waited: W
       delete filters.text;
     } else if (onlyWho) filters.category = "kids";
   }
+  // "Iska collar hai?", "ye fleece hai?": what those pieces are like, and no search for others.
+  const itsKind = !filters.category || about.every((product) => garmentsOf(product).has(filters.category!));
+  const asksLook = !site && !byCode.length && !hasPhoto && about.length > 0 && about.length <= 3 && itsKind && !filters.color && !filters.size && !filters.maxPrice && asksAboutIt(words) && onlyWishes(filters.text ?? "") ? wishesIn(searchText) : [];
+  if (asksLook.length) {
+    delete filters.category;
+    delete filters.text;
+  }
   // "Zara ki dikhao", "bachon ke liye?" after hoodies: those hoodies, if there are any.
   const forKids = filters.category === "kids" && !ANY_CLOTHES.test(searchText);
   // The kind they named themselves ("jacket", which puffer jackets are too), else the one kind they were shown.
@@ -1163,10 +1173,13 @@ async function answer(message: InboundMessage, ingested: IngestResult, waited: W
   const said = search && !search.kinds && !coded.length ? readWords(catalog, searchText) : null;
   const [wearer, ...otherWearers] = said ? said.terms.filter((term) => isAudienceTerm(term) && !said.unknown.includes(term)) : [];
   const audience = wearer && !otherWearers.length ? { who: wearer.value === "women" ? "ladies" : wearer.value, fits: (product: CatalogItem) => termScore(product, wearer) > 0 } : undefined;
+  // What they want it to be besides its kind, colour and size: "fleece", "collar wali", "Nike".
+  const pieceWishes = search && !more && !coded.length ? wishesIn(searchText) : [];
+  const gapsIn = (pieces: readonly CatalogItem[]) => (search?.kinds ? gapsAmongKinds : gapsOf)(pieces, pieceWishes);
   // Another colour of the very design they were shown comes before other designs.
   if (followUp === "colours" && search) search.matches.sort((a, b) => Number(designs.has(styleOf(b.product))) - Number(designs.has(styleOf(a.product))));
   // No piece is recorded in the colour they want, and some have no colour recorded at all.
-  const colourToCheck = filters.color && !search?.matches.some((hit) => hit.color === "exact") && (search?.matches.some((hit) => hit.color === "unknown") || about.some(hasUnknownColour)) ? filters.color : undefined;
+  const colourToCheck = filters.color && !search?.matches.some((hit) => hit.color === "exact") && (search?.matches.some((hit) => hit.color === "unknown") || about.some(hasUnknownColour)) ? oneOf(coloursOf(filters)) : undefined;
   // Cards (with or without a photo) the customer got in the last two replies: listed, and marked so the model
   // doesn't send the same card again unasked.
   const recentCards = recentCardProductIds(rows, cardNames);
@@ -1207,7 +1220,12 @@ async function answer(message: InboundMessage, ingested: IngestResult, waited: W
   const asksItsColour =
     followUp === "colours" && (asksColours || about.length === 1) && about.some(hasUnknownColour) &&
     !search?.matches.some((hit) => hit.color === "exact" || (designs.has(styleOf(hit.product)) && !about.includes(hit.product)));
-  const forTeamOnly = [...(photoWanted.length ? ["a photo"] : []), ...pieceAnswer.unknown.map((topic) => PIECE_TOPICS[topic]), ...(asksItsColour ? [filters.color ? `whether it comes in ${filters.color}` : "its colours"] : [])];
+  // What they ask of a piece's look: its own words when they're recorded, else the team looks. Its fabric is a topic above.
+  const looksAsked = order ? [] : asksLook.filter((wish) => wish.kind === "look");
+  const unseen: Gap[] = looksAsked.filter((wish) => about.some((product) => grants(product, wish) === undefined)).map((wish) => ({ wish, state: "unsure" }));
+  const lookOf = (product: CatalogItem) => `${productLabel(product)}: ${product.facts?.join(", ") || [...looksOf(product).has].map((look) => LOOKS[look].short).join(", ")}`;
+  if (looksAsked.length > unseen.length) pieceAnswer.known.push(...about.map(lookOf).filter((line) => !pieceAnswer.known.includes(line)));
+  const forTeamOnly = [...(photoWanted.length ? ["a photo"] : []), ...unseen.map(({ wish }) => `its ${wishLabel(wish, "en")}`), ...pieceAnswer.unknown.map((topic) => PIECE_TOPICS[topic]), ...(asksItsColour ? [filters.color ? `whether it comes in ${filters.color}` : "its colours"] : [])];
   if (followUp) run.diagnostics = { ...run.diagnostics, followUp };
   // Who wants to be shown something and hasn't said what gets the shop window: one of a kind, in season, those with a
   // photo first, for whom they shop for.
@@ -1900,6 +1918,11 @@ async function answer(message: InboundMessage, ingested: IngestResult, waited: W
       notes.push(
         `They ask for ${colourToCheck}, but no piece here is recorded in it and some have no colour recorded: never answer "yes" ("ji bilkul") or "no". Show those by their kind alone ("ye hoodies"), never as "${colourToCheck} hoodies"; say the team will check which ones come in ${colourToCheck}, and ask which one they like and their size.`,
       );
+    if (looksAsked.length > unseen.length)
+      notes.push(`They ask about a piece they were shown. ${about.map((product) => looksAsked.flatMap((wish) => (grants(product, wish) === undefined ? [] : [`${refFor(refs, product)}: ${wishLabel(wish, "en")}? ${grants(product, wish) ? "yes" : "no"}`])).join(", ")).filter(Boolean).join("; ")} (${about.map(lookOf).join("; ")}). Tell them that in a few words.`);
+    const closestFound = (search?.matches.length ? search.matches : (search?.alternatives ?? [])).slice(0, 3).map(({ product }) => product);
+    const missing = forTeamOnly.length ? [] : gapsIn(closestFound);
+    if (missing.length) notes.push(gapNote(missing, closestFound, detectedLanguage));
     if (more)
       notes.push(
         more.matches.length
@@ -2030,7 +2053,7 @@ async function answer(message: InboundMessage, ingested: IngestResult, waited: W
         fromVideo,
         askTeam:
           !handoffPending && !wantsHuman && !asksWhichPiece && !hasPhoto && forTeamOnly.length
-            ? { about: forTeamOnly.join(" and "), promise: photoWanted.length && forTeamOnly.length === 1 ? "that there's no photo here yet and the team will send one in this chat" : undefined, answered: (said) => saysOn(said, pieceAnswer.unknown, asksItsColour ? (filters.color ?? "") : undefined) === "said" }
+            ? { about: forTeamOnly.join(" and "), promise: photoWanted.length && forTeamOnly.length === 1 ? "that there's no photo here yet and the team will send one in this chat" : undefined, answered: (said) => saysOn(said, pieceAnswer.unknown, asksItsColour ? (filters.color ?? "") : undefined) === "said" || claimsAny(said, unseen) }
             : undefined,
         priceOf: priced.length && priced.length <= 3 ? priced.map((product) => refFor(refs, product)) : undefined,
         named: namedNow.length ? namedNow.map((product) => refFor(refs, product)) : undefined,
@@ -2041,6 +2064,8 @@ async function answer(message: InboundMessage, ingested: IngestResult, waited: W
         comesIn,
         isFor: audience,
         colourToCheck: forTeamOnly.length ? undefined : colourToCheck,
+        wishes: forTeamOnly.length ? undefined : pieceWishes,
+        severalKinds: Boolean(search?.kinds),
         means: meansThese.length && !namesOther && !filters.color && !more ? meansThese : undefined,
         onAttempt: (attempt) => void attempts.push(`${attempt.model} ${attempt.outcome} ${attempt.ms}ms`),
         fetchImpl: deps.agent.fetchImpl,
@@ -2143,6 +2168,10 @@ async function answer(message: InboundMessage, ingested: IngestResult, waited: W
       // "Last price?" has the price already.
       followUp: followUp ? { kind: oneColour ? "one_colour" : followUp === "price" && !priced.length ? "this" : followUp, refs: about.map((product) => refFor(refs, product)) } : undefined,
       colourToCheck,
+      lacks: (shown) => {
+        const pieces = shown.flatMap((ref) => refs.byRef.get(ref) ?? []);
+        return gapLine(gapsIn(pieces), pieces, language) || undefined;
+      },
       noneForAge: noneForAge ? childsAge : undefined,
       photosToCome,
       sizeFirst: asksSizeFirst

@@ -21,6 +21,12 @@ describe("shop settings", () => {
     expect(parseShopSettings(saved)).toStrictEqual({ ...DEFAULT_SHOP_SETTINGS, deliveryFeePkr: 250, storefront: { ...DEFAULT_SHOP_SETTINGS.storefront, heroTitle: "Eid edit" } });
   });
 
+  it("reads settings saved before there were product facts, and drops only a broken line", () => {
+    expect(parseShopSettings({ about: "Test shop" }).productFacts).toEqual([]);
+    const line = { id: "a", covers: "sweatshirts", fact: "Fleece, round neck" };
+    expect(parseShopSettings({ about: "Test shop", productFacts: [line, { id: "b", covers: 5 }] })).toMatchObject({ about: "Test shop", productFacts: [line] });
+  });
+
   it("sends alerts to the admin number, or to the server's while none is saved", () => {
     // Settings saved before there was a field for it.
     const before = parseShopSettings({ shopName: "Test Shop" });

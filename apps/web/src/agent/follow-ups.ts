@@ -1,5 +1,6 @@
 import type { CatalogItem } from "../catalog/search";
 import type { ShopSettings } from "../shop/settings";
+import { fabricOf, tokenize } from "../catalog/vocabulary";
 import { shopTopicsIn } from "./shop-topics";
 
 // Messages about pieces the customer was just shown (or replied to) that name no product themselves.
@@ -86,6 +87,10 @@ const POINTED: Partial<Record<PieceTopic, RegExp>> = {
 // "Achay fabric ki shirt dikhao" looks for a piece as well.
 const LOOKS_FOR = /\b(?:dikh\w*|dekhn\w*|chah\w+|chaiy?e\w*|show|looking|need|want)\b|دکھا|چاہیے/iu;
 
+// "Iska collar hai?", "is this fleece?": what this very piece is like, not a wish for others ("collar wali dikhao").
+const THIS_ONE = /\b(?:ye|yeh|yh|iss?\s*(?:k[aieoy]|me|mein|men|main)|in\s*(?:k[aieoy]|me|mein|men|main)|this|these|it|its)\b|یہ|اس\s|ان\s/iu;
+export const asksAboutIt = (text: string): boolean => THIS_ONE.test(text) && !LOOKS_FOR.test(text) && /[?؟]|\b(?:hai|hain|he|hy|kya|does|has|have|is|are)\b|ہے|ہیں|کیا/iu.test(text);
+
 export function pieceTopicsIn(text: string, pointed: boolean): PieceTopic[] {
   const looks = LOOKS_FOR.test(text);
   const asked = (topic: PieceTopic) => {
@@ -111,9 +116,12 @@ const clausesOf = (text: string) => text.split(/[.!?۔؟,،;\n]+|\p{Extended_Pic
 // How a reply treats such a topic: "said" something itself ("Iska fabric soft hai"), "left" it to the team ("fabric ka team
 // batayegi"), or neither. Colours: a colour's name, or "" for any.
 export function saysOn(text: string, topics: readonly PieceTopic[], colour?: string): "said" | "left" | undefined {
+  // "Brown or green": any of them, and "brown, green ya black" is one thing said.
+  const colours = (colour ?? "").toLowerCase().split(/, | or /).filter(Boolean);
+  const whole = colours.length > 1 ? text.replace(new RegExp(`(${colours.join("|")})\\s*[,،]\\s*(?=${colours.join("|")})`, "giu"), "$1 / ") : text;
   const onTopic = (clause: string) =>
-    topics.some((topic) => ASKED[topic].test(clause) || POINTED[topic]?.test(clause) || CLAIMED[topic]?.test(clause)) || (colour !== undefined && (COLOUR.test(clause) || Boolean(colour && clause.toLowerCase().includes(colour.toLowerCase()))));
-  const clauses = clausesOf(text).filter(onTopic);
+    topics.some((topic) => ASKED[topic].test(clause) || POINTED[topic]?.test(clause) || CLAIMED[topic]?.test(clause)) || (colour !== undefined && (COLOUR.test(clause) || colours.some((name) => clause.toLowerCase().includes(name))));
+  const clauses = clausesOf(whole).filter(onTopic);
   return clauses.some((clause) => !LEFT_OPEN.test(clause)) ? "said" : clauses.length ? "left" : undefined;
 }
 
@@ -129,10 +137,12 @@ export const withholdsPrice = (text: string): boolean => clausesOf(text).some((c
 
 // The shop's own lines on what they ask (About, other info, a piece's description or fabric), and what no line answers.
 export function answerPieceTopics(topics: readonly PieceTopic[], shop: ShopSettings, pieces: readonly CatalogItem[], nameOf: (piece: CatalogItem) => string): { known: string[]; unknown: PieceTopic[] } {
-  const lines = [shop.about, shop.otherFaq, ...pieces.map((piece) => piece.description)].flatMap((text) => text.split(/\n+|(?<=[.!?۔])\s+/)).map((line) => line.trim());
+  const facts = pieces.flatMap((piece) => (piece.facts ?? []).map((fact) => ({ fact, line: `${nameOf(piece)}: ${fact}` })));
+  const lines = [...facts.map(({ line }) => line), ...[shop.about, shop.otherFaq, ...pieces.map((piece) => piece.description)].flatMap((text) => text.split(/\n+|(?<=[.!?۔])\s+/)).map((line) => line.trim())];
   const answer = { known: [] as string[], unknown: [] as PieceTopic[] };
   for (const topic of topics) {
-    const fabrics = topic === "fabric" ? pieces.flatMap((piece) => (piece.material ? [`${nameOf(piece)}: ${piece.material}`] : [])) : [];
+    const ofFabric = facts.filter(({ fact }) => tokenize(fact).some((word) => fabricOf(word)));
+    const fabrics = topic === "fabric" ? [...pieces.flatMap((piece) => (piece.material ? [`${nameOf(piece)}: ${piece.material}`] : [])), ...ofFabric.map(({ line }) => line)] : [];
     const said = fabrics.length ? fabrics : lines.filter((line) => ASKED[topic].test(line) || POINTED[topic]?.test(line));
     if (said.length) answer.known.push(...new Set(said));
     else answer.unknown.push(topic);

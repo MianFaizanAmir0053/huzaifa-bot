@@ -13,6 +13,8 @@ export type StoreProduct = {
   category: string;
   color: string | null;
   material: string | null;
+  // The shop's own lines on it: "Round neck, no collar".
+  facts: string[];
   tags: string[];
   pricePkr: number;
   // The struck-through price; null unless it's a real discount.

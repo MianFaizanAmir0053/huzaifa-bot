@@ -1,5 +1,6 @@
 import "server-only";
 import { cache } from "react";
+import { withFacts } from "@/catalog/facts";
 import { isMissingSchema } from "@/catalog/repository";
 import { hasUnknownSizes, isInStock } from "@/catalog/search";
 import { createSupabaseServiceClient, productImagePublicUrl } from "@/lib/supabase/service";
@@ -101,10 +102,18 @@ async function fetchItems(columns: string): Promise<StoreItem[]> {
   return items;
 }
 
+// What the shop's own lines say of each piece (/admin/facts) belongs to it here too.
+let told: { items: StoreItem[]; lines: ShopSettings["productFacts"]; result: StoreItem[] } | undefined;
+
 // Every published product.
 export async function loadStoreItems(options: { fresh?: boolean } = {}): Promise<StoreItem[]> {
-  return loadAllItems(options.fresh ?? false);
+  const [items, { productFacts }] = await Promise.all([loadAllItems(options.fresh ?? false), getShop()]);
+  if (told?.items !== items || told.lines !== productFacts) told = { items, lines: productFacts, result: [...withFacts(items, productFacts)] };
+  return told.result;
 }
+
+// Without them, for the page that writes them.
+export const loadPlainItems = (): Promise<StoreItem[]> => loadAllItems(false);
 
 async function loadAllItems(fresh: boolean): Promise<StoreItem[]> {
   if (fresh) {
@@ -140,6 +149,7 @@ export function toStoreProduct(item: StoreItem): StoreProduct {
     category: item.category,
     color: item.color,
     material: item.material,
+    facts: [...(item.facts ?? [])],
     tags: item.styleTags,
     pricePkr: item.pricePkr,
     wasPkr: isOnSale(item) ? item.compareAtPricePkr : null,

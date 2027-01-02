@@ -58,6 +58,8 @@ export default async function ProductPage({ params, searchParams }: Props) {
   const [shop, origin, { size: wanted }] = await Promise.all([getShop(), siteOrigin(), searchParams]);
   const product = toStoreProduct(item);
   const colorways = colorwaysOf(items, item);
+  // The shop's own lines on it, then its tags.
+  const details = [...product.facts.map((fact) => fact.replace(/[.\s]+$/, "")), product.tags.join(", ")].filter(Boolean).join(". ");
   const { wornWith, related } = shelvesOf(items, item);
   const { whatsappNumber, sizeGuide } = shop.storefront;
   const askHref = productChatHref(whatsappNumber, product, origin);
@@ -164,7 +166,7 @@ export default async function ProductPage({ params, searchParams }: Props) {
           {product.description ? <p className="product-description" data-rise="">{product.description}</p> : null}
           <dl className="spec" data-rise="">
             {product.material ? <div><dt>Fabric</dt><dd>{titleCase(product.material)}</dd></div> : null}
-            {product.tags.length ? <div><dt>Details</dt><dd>{product.tags.join(", ")}</dd></div> : null}
+            {details ? <div><dt>Details</dt><dd>{details}</dd></div> : null}
             <div><dt>Code</dt><dd>{product.sku}</dd></div>
           </dl>
 

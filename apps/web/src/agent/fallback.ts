@@ -161,6 +161,8 @@ export type FallbackInput = {
   followUp?: { kind: FollowUp | "one_colour"; refs: string[] };
   // The colour asked for isn't recorded for any of the matches: the team checks it.
   colourToCheck?: string;
+  // What has to be said before these pieces are shown: of what they asked for, they don't have it all.
+  lacks?: (refs: readonly string[]) => string | undefined;
   // Nothing of the kind comes in the age of the child it's for.
   noneForAge?: number;
   // They ask for pictures of the matches, which have none yet: once they pick one, the team sends it.
@@ -784,8 +786,11 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
     // Several kinds asked for at once: each card has its own size, and a kind the shop doesn't have is said first.
     const size = search.kinds ? undefined : input.filters.size;
     const missing = (search.kinds ?? []).filter(({ result }) => !result.matches.length).map(({ asked }) => asked).join(", ");
+    const lacks = input.lacks?.(showProducts);
     messages.push(
-      missing
+      lacks && !missing
+        ? `${lacks} ${pick({ en: "These are the closest 👇", roman_ur: "Ye dekhein 👇", ur: "یہ دیکھیں 👇" }, language)}`
+        : missing
         ? pick({ en: `Sorry, no ${missing} right now, but here's the rest 👇`, roman_ur: `Sorry, ${missing} abhi nahi hai, baaki ye dekhein 👇`, ur: `معذرت، ${missing} ابھی نہیں ہے، باقی یہ دیکھیں 👇` }, language)
         : pick({ en: "Here's what we have 👇", roman_ur: "Ji, ye dekhein 👇", ur: "جی، یہ دیکھیں 👇" }, language),
     );
@@ -805,8 +810,8 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
         ? pick(
             {
               en: `Their colours aren't on record here: tell me which one you like and your size, and our team will check it in ${input.colourToCheck}.`,
-              roman_ur: `In ke colours yahan likhe nahi hain: jo pasand aaye wo aur apna size bata dein, team ${input.colourToCheck} check kar ke batayegi.`,
-              ur: `ان کے رنگ یہاں لکھے نہیں ہیں: جو پسند آئے وہ اور اپنا سائز بتا دیں، ٹیم ${input.colourToCheck} چیک کر کے بتائے گی۔`,
+              roman_ur: `In ke colours yahan likhe nahi hain: jo pasand aaye wo aur apna size bata dein, team ${input.colourToCheck.replace(" or ", " ya ")} check kar ke batayegi.`,
+              ur: `ان کے رنگ یہاں لکھے نہیں ہیں: جو پسند آئے وہ اور اپنا سائز بتا دیں، ٹیم ${input.colourToCheck.replace(" or ", " یا ").replaceAll(", ", "، ")} چیک کر کے بتائے گی۔`,
             },
             language,
           )
@@ -830,6 +835,8 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
     const forWhom = search.unmatchedWords.map((word) => FOR_WHOM[word]).find(Boolean);
     const kind = garmentSaid(input.text, input.filters.category);
     const asked = [forWhom ?? (input.noneForAge && kind !== "kids" ? "kids" : undefined), input.filters.color, kind].filter(Boolean).join(" ");
+    const sameKind = search.alternatives.some((hit) => hit.category === "exact" && hit.color !== "none" && hit.withinBudget !== false);
+    const lacks = sameKind && !input.noneForAge ? input.lacks?.(showProducts) : undefined;
     const overBudget = Boolean(input.filters.maxPrice) && search.alternatives.some((hit) => hit.withinBudget === false && hit.category !== "none" && hit.color !== "none");
     if (input.noneForAge) {
       const age = input.noneForAge;
@@ -853,6 +860,10 @@ export function fallbackDraft(input: FallbackInput): DraftReply {
             ),
       );
       if (showProducts.length) messages.push(pick({ en: "Any of these work for you?", roman_ur: "Inmein se koi pasand aye?", ur: "ان میں سے کوئی پسند آئے؟" }, language));
+    } else if (lacks) {
+      // Nothing of the kind has it, and why is said in place of "isn't available".
+      messages.push(`${lacks} ${pick({ en: "These are the closest 👇", roman_ur: "Ye milti julti hain 👇", ur: "یہ ملتی جلتی ہیں 👇" }, language)}`);
+      messages.push(pick({ en: "Any of these work for you?", roman_ur: "Inmein se koi pasand aye?", ur: "ان میں سے کوئی پسند آئے؟" }, language));
     } else if (showProducts.length && overBudget) {
       messages.push(
         pick(
