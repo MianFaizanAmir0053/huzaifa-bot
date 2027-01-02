@@ -8,6 +8,7 @@ import { categoryTiles, hasNewArrivals, isOnSale } from "@/storefront/filter";
 import { drawingOf } from "@/storefront/garments";
 import { homeOf } from "@/storefront/home";
 import { categoryName, formatRs, shopCategoryHref } from "@/storefront/types";
+import { Motion } from "./_components/motion";
 import { StoreHeader, type MenuTile } from "./_components/store-header";
 import { StoreLink } from "./_components/store-link";
 import { WhatsAppIcon } from "./_components/whatsapp-icon";
@@ -64,8 +65,9 @@ export default async function StoreLayout({ children }: Readonly<{ children: Rea
         chatHref={chat}
       />
       <div id="content" tabIndex={-1}>{children}</div>
+      <Motion />
       <footer className="store-footer wrap">
-        {chat ? <a href={chat} className="footer-ask" target="_blank" rel="noreferrer">Can’t find it? Ask us on WhatsApp</a> : null}
+        {chat ? <a href={chat} className="footer-ask" data-rise="" target="_blank" rel="noreferrer">Can’t find it? Ask us on WhatsApp</a> : null}
         {shop.about || shop.address ? (
           <div className="footer-about">
             {shop.about ? <p>{shop.about}</p> : null}

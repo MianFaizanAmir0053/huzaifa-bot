@@ -22,23 +22,39 @@ const BRANDS = [
 const MANY_BRANDS = 6;
 const BRAND_MIN = 5;
 
-const MANY_CATEGORIES = 6;
-// Kinds with fewer pieces than this are only in the menu.
-const CATEGORY_MIN = 3;
 const SEASON_MIN = 12;
 const SIZE_MIN = 3;
+const SIZE_PIECES = 4;
 
-export type HomeCategory = { value: string; count: number; href: string; cover: StoreItem | null };
-export type HomeBrand = { name: string; count: number; href: string; pieces: StoreItem[] };
+// Kinds with fewer pieces than this are only in the menu.
+const TYPE_MIN = 5;
+// The large slides at the top, after the season's own.
+const MANY_DOORS = 5;
+const DOOR_MIN = 10;
+const DOOR_PICTURES = 2;
+const DOOR_SIZES = 6;
+// A kind with this many photos gets a row of its own; the others share the rail.
+const SHELF_PHOTOS = 4;
+const MANY_SHELVES = 4;
+const SHELF_PIECES = 12;
+const MANY_RAILS = 8;
+const RAIL_PIECES = 10;
+
+// A kind of clothing. `fromPkr`: what the cheapest piece in stock costs.
+export type HomeType = { value: string; count: number; fromPkr: number; href: string };
+export type HomeDoor = HomeType & { pictures: { item: StoreItem; path: string }[]; sizes: { label: string; href: string }[] };
+export type HomeShelf = HomeType & { pieces: StoreItem[] };
+export type HomeBrand = { name: string; count: number; href: string };
 export type HomeSize = { value: string; label: string; href: string; total: number; inStock: number; pieces: StoreItem[] };
 export type Home = {
   // Null when there is too little for the time of year to open the page with it.
   season: { value: InSeason; count: number; href: string; cover: StoreItem | null } | null;
   kids: { count: number; href: string } | null;
   hero: StoreItem[];
-  row: { category: string; count: number; href: string; pieces: StoreItem[] } | null;
-  categories: HomeCategory[];
-  moreCategories: HomeCategory[];
+  doors: HomeDoor[];
+  types: HomeType[];
+  shelves: HomeShelf[];
+  rail: HomeShelf[];
   brands: HomeBrand[];
   sizes: { kind: SizeGroup["kind"]; sizes: HomeSize[] }[];
 };
@@ -49,6 +65,14 @@ const isKids = (item: StoreItem) => traitsOf(item).age === "kids";
 const kindOf = (item: StoreItem) => item.category.toLowerCase();
 // The best of each kind of clothing first, then the others.
 const mixed = (list: readonly StoreItem[]): StoreItem[] => [...new Set([...firstOfEach(list, kindOf), ...list])];
+
+// The sizes most of these come in, each with the pieces of this kind that come in it.
+function sizesOf(all: readonly StoreItem[], category: string): { label: string; href: string }[] {
+  const pieces = (group: SizeGroup) => group.sizes.reduce((sum, { count }) => sum + count, 0);
+  const [group] = applyShopQuery(all, { ...EMPTY, category }).facets.sizes.filter(({ kind }) => kind !== "age").sort((a, b) => pieces(b) - pieces(a));
+  const usual = new Set([...(group?.sizes ?? [])].sort((a, b) => b.count - a.count).slice(0, DOOR_SIZES));
+  return (group?.sizes ?? []).filter((size) => usual.has(size)).map(({ value, label }) => ({ label, href: shopHref({ ...EMPTY, category, sizes: [value] }) }));
+}
 
 function build(all: readonly StoreItem[], now: Date): Home {
   const time = seasonNow(now);
@@ -65,37 +89,50 @@ function build(all: readonly StoreItem[], now: Date): Home {
     return taken;
   };
 
-  const tiles = categoryTiles(all);
-  const covers = new Map<string, StoreItem>();
-  for (const { value } of tiles.slice(0, MANY_CATEGORIES)) {
-    // "Puffer jacket" may stand for jackets; a hoodie filed under jackets may not.
-    const [cover] = take(pieces.filter((item) => hasPhoto(item) && !isKids(item) && garmentsOf(item).size <= 1 && ` ${kindOf(item)} `.includes(` ${value} `)), 1);
-    if (cover) covers.set(value, cover);
-  }
-  const category = ({ value, count }: { value: string; count: number }): HomeCategory => ({ value, count, href: shopCategoryHref(value), cover: covers.get(value) ?? null });
+  // Different kinds of clothing first. Only with photos: the page opens with them.
+  const hero = take(mixed(pieces.filter((item) => !isKids(item) && hasPhoto(item))), 3);
 
-  // Different kinds of clothing first, as far as there are photos of them.
-  const seasonal = pieces.filter((item) => !isKids(item));
-  const shown = seasonal.filter((item) => item.featured || hasPhoto(item));
-  const hero = take([...new Set([...mixed(shown), ...seasonal.filter(fits), ...seasonal])], 4);
+  const tiles = categoryTiles(all).filter(({ count }) => count >= TYPE_MIN);
+  const named = new Set(tiles.map(({ value }) => value));
+  const kinds = tiles.map(({ value, count, fromPkr }) => {
+    // The few puffer jackets, too few for a place of their own, are shown with the jackets. A hoodie filed under jackets
+    // isn't.
+    const own = pieces.filter((item) => (kindOf(item) === value || (!named.has(kindOf(item)) && ` ${kindOf(item)} `.includes(` ${value} `))) && garmentsOf(item).size <= 1);
+    const grown = own.filter((item) => !isKids(item));
+    return {
+      type: { value, count, fromPkr, href: shopCategoryHref(value) },
+      // Children's pieces only where there is nothing else.
+      own: grown.length ? grown : own,
+      photos: grown.filter(hasPhoto).length,
+      // Shorts in winter.
+      offSeason: own.filter((item) => ![time, "all"].includes(traitsOf(item).season)).length * 2 > own.length,
+    };
+  }).sort((a, b) => Number(a.offSeason) - Number(b.offSeason));
+
+  const doors = kinds
+    .filter(({ type }) => type.count >= DOOR_MIN)
+    .sort((a, b) => Number(a.offSeason) - Number(b.offSeason) || Number(b.photos > 0) - Number(a.photos > 0))
+    .slice(0, MANY_DOORS)
+    .map(({ type, own }): HomeDoor => {
+      const covers = take(own.filter(hasPhoto), DOOR_PICTURES);
+      // One piece alone shows its second photo too.
+      const pictures = covers.length === 1 ? covers[0]!.imagePaths.slice(0, DOOR_PICTURES).map((path) => ({ item: covers[0]!, path })) : covers.map((item) => ({ item, path: item.imagePaths[0]! }));
+      return { ...type, pictures, sizes: sizesOf(all, type.value) };
+    });
 
   const inSeason = all.filter((item) => traitsOf(item).season === time).length;
-  // The sliding row: the season's kind of clothing with the most photos.
-  const kinds = tiles.map(({ value, count }) => {
-    const own = seasonal.filter((item) => kindOf(item) === value);
-    return { value, count, own, photos: own.filter(hasPhoto).length, fitting: own.filter(fits).length };
-  });
-  const [kind] = kinds.filter(({ own, fitting }) => own.length >= 5 && fitting * 2 >= own.length).sort((a, b) => b.photos - a.photos || b.fitting - a.fitting);
-  const row = kind ? { category: kind.value, count: kind.count, href: shopCategoryHref(kind.value), pieces: take(kind.own, 10) } : null;
+  // The photos that aren't at the top of the page already.
+  const left = new Map(kinds.map((kind) => [kind, kind.own.filter((item) => hasPhoto(item) && !used.has(item)).length]));
+  const shelves = kinds.filter((kind) => left.get(kind)! >= SHELF_PHOTOS).sort((a, b) => left.get(b)! - left.get(a)!).slice(0, MANY_SHELVES);
+  const rail = kinds.filter((kind) => !shelves.includes(kind)).slice(0, MANY_RAILS);
 
   const brands = BRANDS.flatMap(([name, q]): HomeBrand[] => {
     const words = ` ${tokenize(q).join(" ")} `;
     // Cheaper than a search for each: most aren't here.
     if (pieces.filter((item) => wordsOf(item).name.includes(words)).length < BRAND_MIN) return [];
     const found = searchItems(all, q);
-    const own = found.items.filter(isInStock).sort(best);
-    return found.closest ? [] : [{ name, count: found.items.length, href: shopHref({ ...EMPTY, q }), pieces: mixed(firstOfEach(own, (item) => item.styleGroup || item.id)).slice(0, 4) }];
-  }).sort((a, b) => Number(hasPhoto(b.pieces[0]!)) - Number(hasPhoto(a.pieces[0]!)) || b.count - a.count).slice(0, MANY_BRANDS);
+    return found.closest ? [] : [{ name, count: found.items.length, href: shopHref({ ...EMPTY, q }) }];
+  }).sort((a, b) => b.count - a.count).slice(0, MANY_BRANDS);
 
   const sizes = applyShopQuery(all, EMPTY).facets.sizes.map(({ kind: scale, sizes: list }) => ({
     kind: scale,
@@ -108,8 +145,9 @@ function build(all: readonly StoreItem[], now: Date): Home {
         href: shopHref({ ...EMPTY, sizes: [value] }),
         total: count,
         inStock: own.filter(known).length,
-        // What's known to be there before what has to be checked.
-        pieces: [...new Set([1, 0].flatMap((sure) => mixed(firstOfEach(own.filter((item) => known(item) === sure).sort(best), (item) => item.styleGroup || item.id))))].slice(0, 3),
+        // Different kinds of clothing, those with a photo first, then what's known to be there before what has to be
+        // checked.
+        pieces: mixed(firstOfEach([...own].sort((a, b) => Number(hasPhoto(b)) - Number(hasPhoto(a)) || known(b) - known(a) || best(a, b)), (item) => item.styleGroup || item.id)).slice(0, SIZE_PIECES),
       };
     }),
   })).filter((group) => group.sizes.length);
@@ -119,10 +157,10 @@ function build(all: readonly StoreItem[], now: Date): Home {
     season: inSeason >= SEASON_MIN ? { value: time, count: inSeason, href: shopHref({ ...EMPTY, seasons: [time] }), cover: pieces.find((item) => hasPhoto(item) && fits(item) && !used.has(item)) ?? hero[0] ?? null } : null,
     kids: children ? { count: children, href: shopHref({ ...EMPTY, age: "kids" }) } : null,
     hero,
-    row,
-    // Those with a photo first: the first two are the large ones.
-    categories: tiles.slice(0, MANY_CATEGORIES).map(category).sort((a, b) => Number(b.cover !== null) - Number(a.cover !== null)),
-    moreCategories: tiles.slice(MANY_CATEGORIES).filter(({ count }) => count >= CATEGORY_MIN).slice(0, 7).map(category),
+    doors,
+    types: kinds.map(({ type }) => type),
+    shelves: shelves.map(({ type, own }) => ({ ...type, pieces: take(own, SHELF_PIECES) })),
+    rail: rail.map(({ type, own }) => ({ ...type, pieces: take(own, RAIL_PIECES) })),
     brands,
     sizes,
   };
@@ -137,4 +175,3 @@ export function homeOf(all: readonly StoreItem[], now = new Date()): Home {
   built.set(all, home);
   return home;
 }
-

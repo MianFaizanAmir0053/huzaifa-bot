@@ -21,10 +21,11 @@ export function ProductLayout({ initial, children }: { initial: string | null; c
 
 export const useSizeChoice = () => useContext(Choice);
 
-// Another colour of the same design, opened with the size that's picked here.
+// Another colour of the same design, opened with the size that's picked here. The page stays as it is around it.
+const COLOUR = ["colour"];
 export function ColourLink({ href, ...props }: ComponentProps<typeof StoreLink>) {
   const [picked] = useSizeChoice();
-  return <StoreLink href={picked && picked !== UNSURE ? `${href}?size=${encodeURIComponent(picked)}` : href} {...props} />;
+  return <StoreLink href={picked && picked !== UNSURE ? `${href}?size=${encodeURIComponent(picked)}` : href} transitionTypes={COLOUR} {...props} />;
 }
 
 // The picked size on the photo, like the sticker on new clothes.
