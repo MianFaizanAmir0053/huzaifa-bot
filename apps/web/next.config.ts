@@ -39,7 +39,7 @@ const nextConfig: NextConfig = {
   // online ordering, collections and influencer links, already shared or saved, open the catalog instead of a 404.
   // Admin sections that were removed open Today instead.
   async redirects() {
-    const retired = ["/checkout", "/track", "/saved", "/collections", "/collections/:slug", "/order/:token", "/r/:code"];
+    const retired = ["/checkout", "/saved", "/collections", "/collections/:slug", "/order/:token", "/r/:code"];
     const retiredAdmin = ["team", "landing-pages", "influencers"].map((section) => `/admin/${section}/:path*`);
     return [
       { source: "/shop", destination: "/", permanent: true },

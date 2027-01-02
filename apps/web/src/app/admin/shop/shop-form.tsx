@@ -111,7 +111,8 @@ export function ShopForm({ settings, action }: { settings: ShopSettings; action:
           </Field>
           <Field>
             <FieldLabel htmlFor="shop-returns">Returns / exchange</FieldLabel>
-            <Textarea id="shop-returns" name="returns" defaultValue={settings.returns} rows={2} maxLength={800} />
+            <Textarea id="shop-returns" name="returns" defaultValue={settings.returns} rows={3} maxLength={800} placeholder="Within how many days? In what condition? Exchange only, or money back? Who pays the courier?" aria-describedby="shop-returns-help" />
+            <FieldDescription id="shop-returns-help">Shown on the website&apos;s page for returns and quoted by the bot. Empty: customers are told to ask.</FieldDescription>
           </Field>
           <Field>
             <FieldLabel htmlFor="shop-other-faq">Other questions customers ask</FieldLabel>

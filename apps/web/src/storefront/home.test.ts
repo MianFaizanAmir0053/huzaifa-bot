@@ -89,8 +89,22 @@ describe("home page", () => {
   it("offers brands and sizes with something in them, counted like the page they open", () => {
     const all = [...many(6), ...many(2, { name: "Nike Hoodie" }), ...many(3, { variants: [{ size: "M", normalizedSize: "M", stockQty: 1 }] })];
     const { brands, sizes } = homeOf(all, winter);
-    expect(brands.map(({ name, count, href }) => [name, count, href])).toEqual([["Zara", 9, "/?q=zara"]]);
+    expect(brands.map(({ name, count, fromPkr, href }) => [name, count, fromPkr, href])).toEqual([["Zara", 9, 2_000, "/?q=zara"]]);
     expect(sizes.map(({ kind, sizes: list }) => [kind, list.map(({ value, total, inStock, pieces }) => [value, total, inStock, pieces.length])])).toEqual([["letter", [["M", 3, 3, 3], ["L", 8, 8, 4]]]]);
+  });
+
+  it("knows a brand however the till writes it, and shows each with a photo or what it is here for most", () => {
+    const photo = item({ name: "Zara Hoodie", imagePaths: ["a"] });
+    const all = [
+      ...many(4, { name: "Levi's 511 Jeans", category: "jeans" }), item({ name: "Levis Polo Shirt", category: "polo shirt" }),
+      ...many(3, { name: "Pull & Bear Jeans", category: "jeans" }), item({ name: "Pull&Bear Hoodie" }),
+      ...many(2, { name: "Zara Trouser", category: "trouser" }), photo, ...many(2, { name: "Nike Hoodie" }),
+    ];
+    const { brands } = homeOf(all, winter);
+    expect(brands.map(({ name, count }) => [name, count])).toEqual([["Levi’s", 5], ["Pull & Bear", 4], ["Zara", 3]]);
+    // Not jeans twice.
+    expect(brands.map(({ cover }) => cover.category)).toEqual(["jeans", "hoodie", "hoodie"]);
+    expect(brands[2]!.cover).toBe(photo);
   });
 
   it("has nothing to show for an empty shop, and no season with only a few pieces", () => {
