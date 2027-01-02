@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Image from "next/image";
 import { notFound } from "next/navigation";
-import { cache } from "react";
+import { cache, ViewTransition } from "react";
 import { siteOrigin } from "@/lib/site-origin";
 import { colorwaysOf, getShop, loadStoreItems, toStoreProduct } from "@/storefront/catalog";
 import { productChatHref } from "@/storefront/chat";
@@ -70,6 +70,7 @@ export default async function ProductPage({ params, searchParams }: Props) {
   const card = (other: StoreItem) => <ProductCard key={other.id} product={toStoreProduct(other)} colorways={colorwaysOf(items, other)} size={sizeToOpen(other, size)} whatsapp={{ number: whatsappNumber, origin }} />;
 
   return (
+    <ViewTransition enter={{ colour: "none", default: "page" }} exit={{ colour: "none", default: "page" }} default="none">
     <main className="product-page">
       <script
         type="application/ld+json"
@@ -96,7 +97,7 @@ export default async function ProductPage({ params, searchParams }: Props) {
         }}
       />
       <ProductLayout key={product.id} initial={asked}>
-        <Gallery images={product.images} name={product.name} drawing={product.drawing}>
+        <Gallery id={product.id} images={product.images} name={product.name} drawing={product.drawing}>
           {picker ? <SizeTag choices={picker.choices} /> : null}
         </Gallery>
 
@@ -160,14 +161,14 @@ export default async function ProductPage({ params, searchParams }: Props) {
             </div>
           )}
 
-          {product.description ? <p className="product-description">{product.description}</p> : null}
-          <dl className="spec">
+          {product.description ? <p className="product-description" data-rise="">{product.description}</p> : null}
+          <dl className="spec" data-rise="">
             {product.material ? <div><dt>Fabric</dt><dd>{titleCase(product.material)}</dd></div> : null}
             {product.tags.length ? <div><dt>Details</dt><dd>{product.tags.join(", ")}</dd></div> : null}
             <div><dt>Code</dt><dd>{product.sku}</dd></div>
           </dl>
 
-          <div className="folds">
+          <div className="folds" data-rise="">
             {guide.length ? <details id="size-guide"><summary>Size chart</summary><SizeGuide blocks={guide} /></details> : null}
             {shop.payment ? <details><summary>Payment</summary><p className="pre">{shop.payment}</p></details> : null}
             {shop.delivery || shop.deliveryFeePkr !== null ? (
@@ -199,5 +200,6 @@ export default async function ProductPage({ params, searchParams }: Props) {
         </section>
       ) : null}
     </main>
+    </ViewTransition>
   );
 }

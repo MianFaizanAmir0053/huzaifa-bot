@@ -1,7 +1,7 @@
 import { X } from "lucide-react";
 import type { Metadata } from "next";
 import Form from "next/form";
-import { Suspense } from "react";
+import { Suspense, ViewTransition } from "react";
 import { siteOrigin } from "@/lib/site-origin";
 import { colorwaysOf, getShop, loadStoreItems, toStoreProduct } from "@/storefront/catalog";
 import { searchChatHref } from "@/storefront/chat";
@@ -199,6 +199,7 @@ export default async function CatalogPage({ searchParams }: Props) {
   );
 
   return (
+    <ViewTransition key="shop" enter="page" exit="page" default="none">
     <main className="shop">
       <div className="shop-head wrap">
         <h1 className={query.q ? "searched" : undefined}>{heading(query)}</h1>
@@ -257,7 +258,7 @@ export default async function CatalogPage({ searchParams }: Props) {
 
       {result.items.length ? (
         <div className="card-grid">
-          {result.items.map((item, index) => <ProductCard key={item.id} product={toStoreProduct(item)} colorways={colorwaysOf(items, item)} eager={index < 4} whatsapp={{ number: whatsappNumber, origin }} size={sizeToOpen(item, result.size)} />)}
+          {result.items.map((item, index) => <ProductCard key={item.id} product={toStoreProduct(item)} colorways={colorwaysOf(items, item)} eager={index < 4} rise whatsapp={{ number: whatsappNumber, origin }} size={sizeToOpen(item, result.size)} />)}
         </div>
       ) : items.length === 0 ? (
         <div className="empty-shop wrap">
@@ -282,5 +283,6 @@ export default async function CatalogPage({ searchParams }: Props) {
         </div>
       ) : null}
     </main>
+    </ViewTransition>
   );
 }

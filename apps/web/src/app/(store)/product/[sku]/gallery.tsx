@@ -2,18 +2,18 @@
 
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import Image from "next/image";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, ViewTransition } from "react";
 import type { Drawing } from "@/storefront/garments";
 import { Garment } from "../../_components/garment";
 
-type Props = { images: string[]; name: string; drawing: Drawing; children?: React.ReactNode };
+type Props = { id: string; images: string[]; name: string; drawing: Drawing; children?: React.ReactNode };
 
 // The same for the photo and its small copy, so the browser loads one file for both.
 const SIZES = "(min-width: 900px) 50vw, 100vw";
 
 // One photo at a time: swiped on phones, with arrows and small copies to click on wider screens.
 // `children` lie over the photo.
-export function Gallery({ images, name, drawing, children }: Props) {
+export function Gallery({ id, images, name, drawing, children }: Props) {
   const [current, setCurrent] = useState(0);
   const strip = useRef<HTMLDivElement>(null);
   const thumbs = useRef<HTMLUListElement>(null);
@@ -26,10 +26,12 @@ export function Gallery({ images, name, drawing, children }: Props) {
     if (row && picked) row.scrollLeft = picked.offsetLeft - (row.clientWidth - picked.offsetWidth) / 2;
   }, [current]);
 
+  // The picture of the card that was tapped grows into the first one here (product-card.tsx).
+  const grown = (picture: React.ReactNode) => <ViewTransition key="first" name={`piece-${id}`} share="piece" default="none">{picture}</ViewTransition>;
   if (!images.length) {
     return (
       <figure className="gallery drawn">
-        <Garment drawing={drawing} />
+        {grown(<Garment drawing={drawing} />)}
         <figcaption>Photo coming soon</figcaption>
         {children}
       </figure>
@@ -65,9 +67,10 @@ export function Gallery({ images, name, drawing, children }: Props) {
             else if (Math.abs(scrollLeft - aim.current * clientWidth) < 2) letGo();
           }}
         >
-          {images.map((image, index) => (
-            <Image key={image} src={image} alt={index === 0 ? name : `${name}, photo ${index + 1}`} width={900} height={1200} sizes={SIZES} loading={index === 0 ? "eager" : "lazy"} fetchPriority={index === 0 ? "high" : undefined} />
-          ))}
+          {images.map((image, index) => {
+            const photo = <Image key={image} src={image} alt={index === 0 ? name : `${name}, photo ${index + 1}`} width={900} height={1200} sizes={SIZES} loading={index === 0 ? "eager" : "lazy"} fetchPriority={index === 0 ? "high" : undefined} />;
+            return index === 0 ? grown(photo) : photo;
+          })}
         </div>
         {children}
         {several ? (

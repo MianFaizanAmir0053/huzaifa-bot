@@ -1,4 +1,5 @@
 import Image from "next/image";
+import { ViewTransition } from "react";
 import type { Colorway } from "@/storefront/catalog";
 import { productChatHref, productOrderHref } from "@/storefront/chat";
 import { swatch } from "@/storefront/colors";
@@ -16,24 +17,28 @@ const DOTS = 5;
 // "10-12Y" stays on one line: a word joiner after the hyphen.
 const oneLine = (size: string) => size.replace("-", "-\u2060");
 
-// `size`: the one the customer is looking for (filter.ts), picked already on the page the card opens.
-type Props = { product: StoreProduct; colorways?: Colorway[]; eager?: boolean; whatsapp: { number: string; origin: string }; size?: string | null };
+// `size`: the one the customer is looking for (filter.ts), picked already on the page the card opens. `rise`: comes in by
+// itself while they scroll (motion.tsx); the cards of a sliding row come in together.
+type Props = { product: StoreProduct; colorways?: Colorway[]; eager?: boolean; whatsapp: { number: string; origin: string }; size?: string | null; rise?: boolean };
 
 // One thing to tap under each piece: its sizes, which open its page with that size picked, or the order itself for a
 // piece that comes in one size.
-export function ProductCard({ product, colorways = [], eager = false, whatsapp, size = null }: Props) {
+export function ProductCard({ product, colorways = [], eager = false, whatsapp, size = null, rise = false }: Props) {
   const picks = product.inStock && product.needsSize;
   const withSize = (href: string, value = picks ? size : null) => (value ? `${href}?size=${encodeURIComponent(value)}` : href);
   // The colour on the card first.
   const colours = [...colorways].sort((a, b) => Number(b.current) - Number(a.current));
   const dots = colours.slice(0, colours.length > DOTS ? DOTS - 1 : DOTS);
   return (
-    <article className={`card${product.inStock ? "" : " sold-out"}`}>
+    <article className={`card${product.inStock ? "" : " sold-out"}`} data-rise={rise ? "" : undefined}>
       <div className="card-media">
+        {/* Grows into the picture on the product's page (gallery.tsx). */}
+        <ViewTransition name={`piece-${product.id}`} share="piece" default="none">
         <StoreLink href={withSize(product.href)} tabIndex={-1} aria-hidden="true">
           {product.images[0] ? <Image src={product.images[0]} alt="" width={600} height={800} sizes={CARD_SIZES} loading={eager ? "eager" : "lazy"} /> : <Garment drawing={product.drawing} />}
           {product.images[1] ? <Image src={product.images[1]} alt="" width={600} height={800} sizes={CARD_SIZES} className="card-back" /> : null}
         </StoreLink>
+        </ViewTransition>
         {product.inStock ? null : <span className="tag">Sold out</span>}
       </div>
       <div className="card-text">

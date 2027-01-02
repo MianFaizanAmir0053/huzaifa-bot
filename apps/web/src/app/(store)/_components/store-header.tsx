@@ -2,7 +2,7 @@
 
 import { Menu, Search, X } from "lucide-react";
 import { usePathname, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useRef } from "react";
+import { Suspense, useEffect, useLayoutEffect, useRef } from "react";
 import { ThemeIcon, ThemeLabel } from "@/components/theme-switch";
 import { switchTheme } from "@/lib/theme";
 import { EVERYTHING } from "@/storefront/types";
@@ -32,7 +32,8 @@ function CloseOnNavigate({ onNavigate }: { onNavigate: () => void }) {
   useEffect(() => {
     ref.current = onNavigate;
   });
-  useEffect(() => ref.current(), [pathname, search]);
+  // Before the new page is shown: an effect would run after the page's transition, with the menu in the way until then.
+  useLayoutEffect(() => ref.current(), [pathname, search]);
   return null;
 }
 
